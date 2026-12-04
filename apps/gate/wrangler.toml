@@ -1,0 +1,6 @@
+# Cloudflare Pages project serving every page as a branch alias (docs/ARCHITECTURE.md §4.3, §4.5).
+# The final project name is chosen in task T1.7 (it must be globally unique on pages.dev).
+name = "docs-hub-pages"
+pages_build_output_dir = "./site"
+compatibility_date = "2026-11-29"
+compatibility_flags = ["nodejs_compat"]

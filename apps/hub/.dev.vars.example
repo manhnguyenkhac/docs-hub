@@ -1,0 +1,11 @@
+# Local secrets for `wrangler dev` / `vite dev` of the hub Worker. Copy to `.dev.vars` (gitignored).
+# Production values are set with `npx wrangler secret put <NAME>` (docs/ARCHITECTURE.md §6).
+BETTER_AUTH_SECRET=
+GITHUB_APP_ID=
+GITHUB_APP_PRIVATE_KEY=
+GITHUB_APP_CLIENT_ID=
+GITHUB_APP_CLIENT_SECRET=
+GITHUB_WEBHOOK_SECRET=
+OWNER_GITHUB_ID=
+GRANT_SECRET=
+PASSWORD_PEPPER=

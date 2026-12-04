@@ -1,0 +1,5 @@
+# Keep LF everywhere (Biome formats with LF; avoids CRLF churn on Windows)
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.woff2 binary

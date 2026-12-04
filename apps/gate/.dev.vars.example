@@ -1,0 +1,6 @@
+# Local secrets for `wrangler pages dev` of the gate. Copy to `.dev.vars` (gitignored).
+# Production values are set on the Pages project (docs/ARCHITECTURE.md §6).
+GRANT_SECRET=
+COOKIE_SECRET=
+PASSWORD_PEPPER=
+HUB_URL=http://localhost:5173

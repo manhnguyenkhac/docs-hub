@@ -1,0 +1,136 @@
+# PLAN — docs-hub
+
+> Cập nhật: 04/12/2026
+>
+> Quy ước:
+> - Trạng thái: `- [ ]` chưa làm · `- [~]` đang làm · `- [x]` xong. Hook SessionStart đọc các dòng `- [~]`.
+> - Khi bắt đầu một task: tạo issue GitHub, ghi số issue vào cuối dòng (`#12`), đổi sang `[~]`, gắn nhãn `status:doing`.
+> - Mỗi task chỉ được đánh `[x]` khi tiêu chí **Xong khi** đã được kiểm chứng.
+> - Task ghi **(bạn)** là việc chủ sở hữu tự làm; Claude hướng dẫn từng bước.
+
+## M0 — Nền móng (phiên thiết lập)
+
+- [ ] **T0.1** Duyệt PRD, ARCHITECTURE, DECISIONS, PLAN.
+      Xong khi: chủ sở hữu xác nhận.
+- [ ] **T0.2** Khung monorepo (`apps/hub`, `apps/gate`, `packages/db`, `packages/shared`) chạy được.
+      Xong khi: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` đều xanh trên máy; có commit đầu tiên.
+- [ ] **T0.3** Cấu hình Claude Code: CLAUDE.md, AGENTS.md, rules, settings, hooks, subagents, skills, `.mcp.json`.
+      Xong khi: mọi file JSON hợp lệ; từng hook pass khi chạy với JSON mẫu; sửa thử một file thì được format.
+- [ ] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý).
+      Xong khi: repo public trên GitHub; bật branch protection cho `main`, secret scanning + push protection, CodeQL, Dependabot; push thẳng vào `main` bị từ chối; một PR thử chạy CI xanh.
+
+## M1 — Hạ tầng và cứu dữ liệu
+
+- [ ] **T1.1** (bạn) Tạo tài khoản Cloudflare gói Free, chọn subdomain `workers.dev`; không gắn thanh toán.
+      Xong khi: `npx wrangler whoami` hiện đúng tài khoản.
+- [ ] **T1.2** Tạo repo private `docs-hub-content` theo cấu trúc trong ARCHITECTURE §3; chuyển `.private/INVENTORY.md` sang đó.
+      Xong khi: repo có `pages/`, `INVENTORY.md`, schema `page.json`; thư mục `.private/` trên máy đã xoá.
+- [ ] **T1.3** Sao lưu bản đang chạy của P1–P8 vào `pages/<slug>/site/`, gồm cả manifest, service worker, icon (qua Vercel API hoặc tải trực tiếp).
+      Xong khi: mỗi `site/` chạy bằng `npx serve` giống bản đang chạy (đối chiếu ảnh chụp màn hình); danh sách file khớp file tree của bản deploy.
+- [ ] **T1.4** Viết `page.json` cho 8 trang và script `validate` trong repo nội dung.
+      Xong khi: `npm run validate` xanh cho 8/8 trang.
+- [ ] **T1.5** (bạn) Quyết định tạm thời cho các runbook đang công khai có thông tin hạ tầng: giữ, gỡ, hoặc thay bằng trang thông báo.
+      Xong khi: đã thực hiện theo quyết định và ghi vào `INVENTORY.md`.
+- [ ] **T1.6** (bạn) Tạo GitHub App `docs-hub-bot` theo D-09, cài vào `docs-hub-content` và `docs-hub-backup`; tạo repo private `docs-hub-backup`.
+      Xong khi: script kiểm tra tạo được token cài đặt và đọc được HEAD của `docs-hub-content`.
+- [ ] **T1.7** Tạo D1 `docs-hub-db` (`--location apac`) và Pages project `<pages-project>` (production branch `main`, Functions fail closed).
+      Xong khi: `wrangler d1 list` và `wrangler pages project list` hiện đúng; tên project ghi vào `INVENTORY.md`.
+- [ ] **T1.8** (tuỳ chọn, bạn) Nộp đơn eu.org dùng DNS tạm miễn phí, email không phải Gmail.
+      Xong khi: đã nộp; ghi ngày nộp vào `INVENTORY.md`.
+
+## M2 — Hub: đăng nhập và danh mục
+
+- [ ] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên.
+      Xong khi: `npm run db:migrate:local` tạo đủ bảng; test CRUD cho `pages`, `page_access`, `page_versions` xanh.
+- [ ] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`.
+      Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập.
+- [ ] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`).
+      Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
+- [ ] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`.
+      Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại.
+- [ ] **T2.5** Cron đối soát 15 phút.
+      Xong khi: test: bỏ một webhook, sau một lượt cron danh mục vẫn đúng.
+- [ ] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client.
+      Xong khi: test API xanh; typecheck phía client xanh.
+- [ ] **T2.7** Màn hình danh mục: tìm kiếm `viFold`, bộ lọc trên URL, thẻ trang, cảnh báo trang cũ (`verifiedAt` > 90 ngày).
+      Xong khi: e2e trên khung iPhone: gõ "cai dat" thấy trang có tiêu đề "Cài đặt…"; từ mở hub tới mở trang ≤ 10 s.
+- [ ] **T2.8** PWA cho hub: manifest, icon, service worker app shell, lưu danh mục để xem khi mất mạng.
+      Xong khi: e2e kiểm manifest và service worker; ở chế độ offline vẫn thấy danh mục đã lưu.
+- [ ] **T2.9** Deploy hub lên production lần đầu (cần bạn đồng ý).
+      Xong khi: đăng nhập được trên điện thoại tại `docs-hub.<acct>.workers.dev`.
+
+## M3 — Gate: phục vụ trang và phân quyền
+
+- [ ] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`.
+      Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
+- [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
+      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh.
+- [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
+      Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
+- [ ] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử.
+      Xong khi: test: lần sai thứ 6 trong 15 phút bị chặn; đổi mật khẩu thì cookie cũ không còn hiệu lực.
+- [ ] **T3.5** Link chia sẻ có hạn: tạo, liệt kê, thu hồi.
+      Xong khi: e2e: link hết hạn hoặc đã thu hồi bị từ chối; token không xuất hiện trong DB.
+- [ ] **T3.6** Workflow `deploy-pages` trong repo nội dung + `POST /api/deploys`.
+      Xong khi: push sửa một trang → bản mới chạy ≤ 3 phút và hub hiện trạng thái `live`; `page.json` sai làm workflow dừng.
+- [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
+      Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
+- [ ] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
+      Xong khi: không còn phát hiện mức cao hoặc nghiêm trọng.
+
+## M4 — Đăng nhanh và phiên bản
+
+- [ ] **T4.1** Màn hình Đăng trang: chọn file/thư mục/.zip, dán HTML, kiểm tra, form thông tin mô tả.
+      Xong khi: e2e trên khung iPhone đăng trang mới; đo thủ công trên điện thoại thật từ mở form tới trang chạy ≤ 5 phút.
+- [ ] **T4.2** Chuyển tiếp blob qua hub + tạo commit bằng một tree; xử lý `main` vừa đổi.
+      Xong khi: test commit 60 file trong một lần đăng mà mỗi request Worker < 50 subrequest; test xung đột HEAD.
+- [ ] **T4.3** Danh sách phiên bản của trang (nguồn, thời gian, trạng thái deploy).
+      Xong khi: e2e hiện đủ phiên bản của trang mẫu có 3 commit.
+- [ ] **T4.4** So sánh hai phiên bản (bỏ data URI, định dạng HTML, diff2html).
+      Xong khi: so sánh file 3,5 MB trên khung iPhone hiển thị trong < 3 s.
+- [ ] **T4.5** Khôi phục phiên bản bằng tree SHA cũ.
+      Xong khi: e2e: khôi phục → bản cũ chạy lại, lịch sử có commit `restore`.
+- [ ] **T4.6** Sửa thông tin mô tả, lưu trữ trang, gỡ trang (deploy bản thông báo đã gỡ).
+      Xong khi: trang gỡ trả 410 cho mọi người, kể cả qua URL bản deploy cũ.
+- [ ] **T4.7** Token API (tạo, hiện một lần, thu hồi) + CLI `docs-hub push`.
+      Xong khi: `npx docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối.
+
+## M5 — Dữ liệu ứng dụng
+
+- [ ] **T5.1** `sync.js`: ghi nhận localStorage và IndexedDB, tạo snapshot, đẩy khi ẩn trang.
+      Xong khi: test trên trình duyệt với app mẫu dùng cả hai loại lưu trữ; dữ liệu Blob và Date giữ đúng kiểu.
+- [ ] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản.
+      Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra.
+- [ ] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột.
+      Xong khi: e2e hai trình duyệt: dữ liệu nhập ở máy A hiện ở máy B; sửa đồng thời thì bản mới hơn thắng, có thông báo, bản thua còn trong lịch sử.
+- [ ] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu.
+      Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
+- [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
+      Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
+
+## M6 — Chuyển 8 trang
+
+- [ ] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật.
+      Xong khi: mỗi trang có ít nhất một phiên bản nguồn `import`.
+- [ ] **T6.2** Trang trợ giúp chuyển dữ liệu: deploy tạm lên project Vercel cũ, đẩy dữ liệu sang hub (cần bạn đồng ý từng project).
+      Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
+- [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
+      Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.
+- [ ] **T6.4** Đặt mức truy cập cho từng trang.
+      Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.
+- [ ] **T6.5** Repo app riêng (P7, P8): workflow build và commit vào repo nội dung.
+      Xong khi: push vào repo app thì trang cập nhật trên địa chỉ mới.
+- [ ] **T6.6** Thay 8 địa chỉ cũ bằng trang chuyển hướng (cần bạn đồng ý).
+      Xong khi: 8 địa chỉ cũ chuyển hướng tới địa chỉ mới; ghi vào `INVENTORY.md`.
+
+## M7 — MCP cho trợ lý AI
+
+- [ ] **T7.1** MCP server stdio `tools/mcp`: `list_pages`, `search_pages`, `get_page`, `publish_page`, `restore_version`, dùng token API.
+      Xong khi: Claude Code gọi `publish_page` tạo được phiên bản mới của trang thử.
+
+## Sau MVP
+
+- Domain riêng (eu.org được duyệt hoặc domain khác), nếu kiểm chứng gắn được vào Pages branch.
+- Passkey cho chủ sở hữu.
+- Màn hình xem nhật ký truy cập.
+- Tự động cập nhật `gate-ref` khi phát hành gate mới.

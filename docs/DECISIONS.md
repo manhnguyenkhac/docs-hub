@@ -1,0 +1,251 @@
+# DECISIONS — docs-hub
+
+> Chốt qua phỏng vấn ngày 03/12/2026. Phiên bản thư viện tra trên npm và docs chính thức cùng ngày.
+> Thêm quyết định mới ở cuối file; khi đổi một quyết định, đánh dấu cái cũ là **Thay thế bởi D-xx**, không xoá.
+
+## Sản phẩm
+
+### D-01 · Loại sản phẩm: web app + PWA
+
+- **Bối cảnh:** chủ sở hữu dùng nhiều trên điện thoại, cần mở trang trong ≤ 10 giây.
+- **Lựa chọn:** web app responsive, cài được như PWA; giao diện tiếng Việt.
+- **Lý do:** một codebase, không cần lên store, có biểu tượng trên màn hình chính.
+- **Đã loại:** web app thường (phải mở qua bookmark); site tĩnh từ Git không có trang quản trị (khó thao tác trên điện thoại, khó làm đăng nhanh và đồng bộ dữ liệu); thêm app native (gấp đôi công sức).
+
+### D-02 · Quy mô: công cụ cá nhân dùng thật
+
+- **Bối cảnh:** một quản trị viên; khách và đồng nghiệp chỉ đọc một số trang.
+- **Lựa chọn:** một tài khoản chủ sở hữu; người khác truy cập bằng mật khẩu hoặc link chia sẻ, không có tài khoản.
+- **Lý do:** đúng nhu cầu, giảm hẳn độ phức tạp về auth và dữ liệu.
+- **Đã loại:** MVP thử nghiệm; SaaS nhiều người dùng; dự án học tập.
+
+### D-03 · Ưu tiên và ràng buộc chi phí
+
+- **Bối cảnh:** một người bảo trì, ít thời gian; không có thẻ thanh toán hay PayPal.
+- **Lựa chọn:** ưu tiên số 1 là dễ bảo trì; mọi dịch vụ phải dùng được ở mức 0đ mà không cần gắn phương thức thanh toán.
+- **Lý do:** kiểm toán chi phí 03/12/2026 xác nhận khi không gắn thẻ, vượt hạn mức chỉ bị chặn, không bị tính tiền.
+- **Đã loại:** ưu tiên ra mắt nhanh; ưu tiên chi phí thấp nhất bằng cách tự vận hành.
+
+### D-04 · Phạm vi MVP
+
+- **Lựa chọn:** F1–F10 trong PRD: danh mục và tìm kiếm, PWA, đăng trang, lịch sử phiên bản, phân quyền, đồng bộ dữ liệu app, đồng bộ hai chiều GitHub, CLI, chuyển 8 trang; MCP làm sau cùng.
+- **Lý do:** mỗi nhóm gắn với một tiêu chí thành công.
+- **Đã loại:** cắt đồng bộ dữ liệu khỏi MVP (vi phạm tiêu chí "không mất dữ liệu").
+
+### D-05 · Cách đăng trang
+
+- **Bối cảnh:** trang được tạo bằng Claude.ai, ChatGPT/Gemini (copy hoặc tải file) và Claude Code/Cursor/Codex (file trên máy).
+- **Lựa chọn:** tải file/thư mục/.zip, dán HTML, `git push` vào repo nội dung, CLI; MCP sau cùng.
+- **Lý do:** khớp mọi cách tạo trang hiện có; điện thoại dùng dán/tải, máy tính dùng push/CLI.
+
+## Kiến trúc lõi
+
+### D-06 · Mỗi trang một địa chỉ gốc riêng
+
+- **Bối cảnh:** quét kỹ thuật 03/12/2026: 3 trang có service worker riêng, 5 trang lưu dữ liệu trong trình duyệt, một app Angular dùng `base href="/"`.
+- **Lựa chọn:** mỗi trang có một origin riêng, phục vụ tại `/`.
+- **Lý do:** service worker, localStorage, IndexedDB không đụng nhau và không đụng hub; trang chạy y như trên Vercel (N8).
+- **Đã loại:** phục vụ theo đường dẫn `/p/<slug>/` (service worker tranh phạm vi, dữ liệu trộn lẫn, phải build lại Angular); iframe sandbox (mất localStorage).
+
+### D-07 · GitHub là nguồn sự thật
+
+- **Lựa chọn:** mã hub ở `docs-hub`; nội dung mọi trang ở `docs-hub-content` (`pages/<slug>/page.json` + `site/`); app cần build giữ repo riêng và commit bản build vào repo nội dung; sao lưu dữ liệu ở `docs-hub-backup`.
+- **Lý do:** có sẵn lịch sử, diff, khôi phục; hub hỏng vẫn còn đủ dữ liệu; làm việc được bằng Claude Code trên máy.
+- **Đã loại:** mỗi trang một repo (nhiều repo, tạo trang mới chậm); một monorepo gồm cả mã app (nặng dần); chỉ lưu phiên bản trong storage của hub.
+
+### D-08 · Đồng bộ hai chiều qua một đường deploy
+
+- **Lựa chọn:** hub commit qua API, người dùng push từ máy; cả hai cùng kích hoạt workflow `deploy-pages` và webhook về hub; cron 15 phút đối soát HEAD.
+- **Lý do:** một nguồn sự thật, hai cửa vào, không có đường tắt bỏ qua Git.
+- **Đã loại:** hub là gốc, GitHub chỉ là bản sao (sửa trên GitHub không vào hub); chỉ đi qua Git (không đăng được bằng điện thoại).
+
+### D-09 · Một GitHub App `docs-hub-bot`
+
+- **Lựa chọn:** một App cho commit, webhook và đăng nhập OAuth; quyền Contents RW, Metadata R, Actions R; cài vào `docs-hub-content`, `docs-hub-backup`.
+- **Lý do:** token cài đặt ngắn hạn tự cấp, quyền tối thiểu đúng repo, không phải thay token định kỳ.
+- **Đã loại:** fine-grained PAT (sống lâu, hết hạn phải thay tay, webhook cấu hình riêng).
+
+### D-10 · Nhập lịch sử từ Vercel
+
+- **Lựa chọn:** thử lấy file của các bản deploy còn lưu qua Vercel REST API (`/v6/deployments/{id}/files`), tạo commit theo ngày thật.
+- **Lý do:** có lịch sử phiên bản ngay từ đầu.
+- **Lưu ý:** gói Hobby chỉ giữ bản deploy dưới 30 ngày và 3 bản production gần nhất, nên phải sao lưu sớm (T1.3).
+
+## Hạ tầng
+
+### D-11 · Hosting: Cloudflare gói Free
+
+- **Lựa chọn:** Workers + Pages + D1 trên một tài khoản Cloudflare chỉ dùng cho docs-hub.
+- **Lý do:** 0đ; không cấm dùng cho công việc với khách; file tĩnh miễn phí không giới hạn.
+- **Đã loại:** Vercel Hobby (chỉ cho dùng cá nhân/phi thương mại, Blob 1 GB và 2.000 thao tác/tháng, nội dung mặc định được dùng huấn luyện AI); VPS tự host (tự vá, tự sao lưu); Supabase Free (tự dừng sau 7 ngày, không sao lưu).
+- **Không dùng:** R2, Zero Trust/Access, Workers Paid (đều cần thẻ).
+
+### D-12 · Trang ở Cloudflare Pages (branch alias), hub ở workers.dev — **thay thế phương án 2 domain eu.org**
+
+- **Bối cảnh:** không có domain; eu.org duyệt thủ công, nhiều báo cáo 2025–2026 chờ từ 18 tháng tới 3 năm; Workers Custom Domains không hỗ trợ wildcard.
+- **Lựa chọn:** mỗi trang là một branch của một Pages project: `<slug>.<pages-project>.pages.dev`; hub ở `docs-hub.<acct>.workers.dev`.
+- **Lý do:** chạy được ngay, 0đ; `pages.dev` và `workers.dev` là hai mục riêng trong Public Suffix List, nên hub và trang là hai site khác nhau; Pages phục vụ file tĩnh miễn phí; middleware Pages Functions chạy trước cả file tĩnh.
+- **Đánh đổi:** Cloudflare khuyên dự án mới dùng Workers (Pages vẫn được hỗ trợ, docs không cấm dùng branch cho production); URL dài; mỗi lần đăng mất ~1–2 phút deploy; bản deploy cũ tự xoá sau 30 ngày.
+- **Đã loại:** chờ eu.org; `.id.vn` (chỉ cho người 18–23 tuổi, chưa xác nhận trỏ được nameserver về Cloudflare); domain miễn phí DigitalPlat (đuôi hay bị lạm dụng, chi phí chưa rõ); mỗi trang một Worker trên workers.dev (tối đa ~95 trang, cùng site với hub); mua domain (tốn tiền).
+- **Sau này:** có thể nộp eu.org song song; gắn domain riêng cần kiểm chứng lại lúc đó.
+
+### D-13 · Không dùng KV; file trang là file tĩnh của Pages
+
+- **Lựa chọn:** file được phục vụ từ bản deploy Pages; snapshot dữ liệu app lưu trong D1 (chunk ≤ 1,9 MB).
+- **Lý do:** KV gói Free chỉ cho 1.000 lần ghi/ngày, không đủ cho đồng bộ; file tĩnh của Pages không tốn CPU Worker.
+- **Đã loại:** KV + GitHub dự phòng (phương án trước khi đổi sang Pages); phục vụ thẳng từ GitHub API (chậm, phụ thuộc GitHub lúc xem).
+
+### D-14 · Giới hạn 10 ms CPU
+
+- **Lựa chọn:** giải nén zip, định dạng HTML, diff làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron chia việc nhỏ.
+- **Lý do:** gói Free giới hạn 10 ms CPU mỗi request; Workers Paid cần thẻ.
+
+### D-15 · Repo mã công khai
+
+- **Bối cảnh:** GitHub Free không có branch protection, required checks, environments, secret scanning, CodeQL cho repo private; phút Actions của repo private dùng chung 12 USD/tháng với 24 repo khác.
+- **Lựa chọn:** `docs-hub` public; `docs-hub-content`, `docs-hub-backup`, repo app vẫn private.
+- **Lý do:** mở các tính năng bảo vệ trên mà không tốn tiền; CI không giới hạn phút.
+- **Hệ quả:** docs và mã không chứa tên khách, địa chỉ trang cũ, IP, dữ liệu cá nhân; danh sách trang thật nằm ở `docs-hub-content/INVENTORY.md`.
+- **Đã loại:** repo private (luật "không push main" chỉ thực thi được phía Claude Code; PR CI đỏ vẫn merge được).
+
+## Công nghệ
+
+### D-16 · Framework: Hono + React SPA trên Workers
+
+- **Lựa chọn:** Hono 4.13.23 (API) + React 19.3.1 SPA build bằng Vite 8.4.1, phục vụ qua Workers Static Assets; `@cloudflare/vite-plugin` 1.70.2, Wrangler 4.170.0.
+- **Lý do:** mẫu chính thức của Cloudflare, một Worker, không SSR; ít khái niệm nhất.
+- **Đã loại:** React Router v8 SSR (xung đột phiên bản với Wrangler); TanStack Start (mới ổn định 10/2026); Next.js (chỉ chạy trên Workers qua adapter beta); Vite plugin v2 và CLI `cf` (còn RC).
+
+### D-17 · Phía client
+
+- **Lựa chọn:** TanStack Router 1.170 (+ router-plugin), TanStack Query 5.108, Hono RPC client, zod 4.6.
+- **Lý do:** bộ lọc lưu trên URL có kiểu chặt; cache và mutation sẵn có; kiểu dữ liệu dùng chung với API.
+
+### D-18 · Database: D1 + Drizzle
+
+- **Lựa chọn:** D1 `docs-hub-db` (location hint `apac`, không đổi được sau khi tạo); drizzle-orm 0.45.4 + drizzle-kit 0.31.11 ghim chính xác; migration SQL tạo bằng `drizzle-kit generate`, áp bằng `wrangler d1 migrations apply`.
+- **Lý do:** có sẵn trong gói Free (5 GB); Drizzle nhẹ (~75 KB); migration là file SQL dễ review.
+- **Đã loại:** Drizzle 1.0 (còn RC, rc.5 và rc.6 vẫn có thay đổi phá vỡ); Prisma (~3,5 MB bundle, Prisma 8 chưa hỗ trợ D1); Neon (thêm nhà cung cấp, quota CU-giờ); SQL thuần.
+- **Không làm:** chạy `drizzle-kit migrate` lên cùng DB (hai bảng lịch sử migration khác nhau).
+
+### D-19 · Đăng nhập: Better Auth + GitHub
+
+- **Bối cảnh:** không dùng được Cloudflare Access (cần thẻ).
+- **Lựa chọn:** better-auth 1.7.29, provider GitHub dùng client ID/secret của GitHub App; chỉ chấp nhận `OWNER_GITHUB_ID`; phiên lưu trong D1; khởi tạo ở module scope; bật `nodejs_compat`.
+- **Lý do:** thư viện đang được bảo trì tích cực; không phải tự viết OAuth/phiên; không băm mật khẩu nên không vượt CPU.
+- **Đã loại:** Hono OAuth + phiên tự viết; passkey là chính; Arctic và @oslojs/crypto (ngừng hỗ trợ từ 07/2026); Auth.js; Clerk.
+
+### D-20 · Phân quyền trang
+
+- **Lựa chọn:** 4 mức `private | password | link | public`, mặc định `private`, lưu trong D1 (không vào Git). Middleware gate kiểm tra trước mọi file; cookie `__Host-dh` ký HMAC theo từng origin; vé từ hub sống 60 s, dùng một lần; mật khẩu do hub sinh (~60 bit), băm PBKDF2-SHA256 + pepper; giới hạn thử; link chia sẻ chỉ lưu hash; fail closed.
+- **Lý do:** đúng nhu cầu "phân quyền hoặc nhập đúng mật khẩu"; mật khẩu ngẫu nhiên mạnh cho phép số vòng băm thấp vừa 10 ms CPU.
+- **Đã loại:** mã hoá đầu-cuối kiểu StatiCrypt (link chứa khoá vĩnh viễn, không thu hồi được); lưu trong nước (cần tự host).
+
+### D-21 · Đồng bộ dữ liệu ứng dụng
+
+- **Lựa chọn:** script `/__hub/sync.js` chèn lúc deploy (khi `sync: true`); ghi nhận localStorage + IndexedDB; snapshot đẩy về gate; khôi phục bằng cách ghi đè rồi tải lại trang một lần; xung đột thì bản mới nhất thắng, bản thua giữ trong lịch sử, có thông báo; chỉ đồng bộ cho phiên chủ sở hữu.
+- **Lý do:** không phải sửa ứng dụng (N8); hoạt động cả với IndexedDB (bất đồng bộ).
+- **Đã loại:** chỉ sao lưu thủ công; sửa từng app gọi API của hub; chèn snapshot vào HTML lúc phục vụ (tốn CPU, không hợp IndexedDB).
+
+### D-22 · Sao lưu
+
+- **Lựa chọn:** D1 Time Travel 7 ngày; 30 snapshot gần nhất mỗi trang; cron của hub commit snapshot mới vào `docs-hub-backup` qua GitHub App; xuất thủ công từ hub hoặc CLI.
+- **Lý do:** điều khoản GitHub Actions coi việc dùng Actions để sao lưu là vùng xám; cron Worker không tốn phút Actions.
+
+### D-23 · Tìm kiếm, so sánh, giải nén
+
+- **Lựa chọn:** MiniSearch 7.2.0 với `viFold` (NFD, bỏ dấu, đ→d, chữ thường) trên trình duyệt; diff 9.0.0 + diff2html 3.5.0 (theo dòng); fflate 0.8.3 trên trình duyệt.
+- **Lý do:** vài trăm mục chỉ cần tìm phía client; diff nhẹ (~20 KB) chạy tốt trên điện thoại; tránh giới hạn CPU.
+- **Đã loại:** Orama (tokenizer làm vỡ từ tiếng Việt); Monaco diff (không hỗ trợ mobile, > 1 MB); giải nén trong Worker.
+
+### D-24 · UI
+
+- **Lựa chọn:** Tailwind CSS 4.3.5 + shadcn/ui (CLI 4.23.1, nền Base UI 1.9.0, style **Maia**, màu nền neutral); font Be Vietnam Pro (@fontsource 5.3.0); icon lucide-react; sáng/tối theo hệ thống.
+- **Lý do:** component nằm trong code nên sửa được; style Maia thoáng, hợp cảm ứng; font hiển thị tốt tiếng Việt.
+- **Lưu ý:** style và màu nền không đổi được sau khi `shadcn init`; khởi tạo với `-b base`. Tailwind 4 cần Safari 16.4+/Chrome 111+.
+- **Đã loại:** Tailwind thuần; Mantine.
+
+### D-25 · PWA
+
+- **Lựa chọn:** vite-plugin-pwa 2.0.0, chế độ `injectManifest` với `sw.ts` tự viết; chỉ cho hub.
+- **Lý do:** plugin đang ở chế độ chỉ bảo trì; giữ logic service worker trong code của mình để dễ đổi plugin.
+
+## Chất lượng
+
+### D-26 · Test
+
+- **Lựa chọn:** Vitest 5.1.2 + @cloudflare/vitest-plugin 1.10.2 (chạy trong workerd với D1 local) cho unit/integration; @playwright/test 1.65.2 cho e2e với khung iPhone và Pixel.
+- **Không dùng:** @cloudflare/vitest-pool-workers (đã ngừng, chỉ hỗ trợ Vitest ≤ 4.1).
+- **Đã loại:** chỉ Vitest; thêm so ảnh chụp màn hình.
+
+### D-27 · Môi trường
+
+- **Lựa chọn:** local (Miniflare) + production. Không có staging.
+- **Lý do:** staging cần thêm một bộ Pages/D1 và cấu hình gấp đôi; CI + e2e local đủ cho một người.
+
+### D-28 · CI/CD
+
+- **Lựa chọn:** GitHub Actions. Repo mã: CI mỗi PR; `main` được bảo vệ (bắt buộc PR, CI xanh, cấm force push); merge vào `main` thì deploy hub (environment `production`; ghi bookmark Time Travel trước khi migrate). Repo nội dung: `deploy-pages` trên `ubuntu-slim`.
+- **Lý do:** chủ sở hữu bấm merge chính là duyệt deploy; Claude không bao giờ tự merge hay deploy.
+- **Đã loại:** deploy thủ công; thêm staging.
+
+### D-29 · Quy ước Git và theo dõi task
+
+- **Lựa chọn:** trunk-based; nhánh `feat|fix|chore/<issue>-<tên>`; Conventional Commits tiếng Anh; PR squash có `Closes #n`; mỗi task trong PLAN có một issue GitHub; trạng thái bằng nhãn `status:todo`, `status:doing`, `status:review`, `status:blocked`.
+- **Đã loại:** thêm GitHub Project board; chỉ theo dõi trong PLAN.md.
+
+### D-30 · Mặc định kỹ thuật
+
+| Hạng mục          | Lựa chọn                                                                                               | Lý do                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Ngôn ngữ          | TypeScript 7.0.2, `strict` + `noUncheckedIndexedAccess` + `verbatimModuleSyntax`; không dùng `baseUrl` | Mặc định mới của Vite, nhanh hơn 8–12 lần; nếu công cụ nào chưa tương thích thì lùi về `@typescript/typescript6` |
+| Lint/format       | Biome 2.6.9                                                                                            | Một công cụ, không phụ thuộc phiên bản TS                                                                        |
+| Package manager   | npm 10 workspaces                                                                                      | Có sẵn trên máy                                                                                                  |
+| Node              | Khuyên nâng lên 24 LTS; `engines` ≥ 22.22                                                              | Node 22 hết hỗ trợ 30/04/2027; Node 24 tương thích các dự án Angular hiện có                                     |
+| Git hooks         | lefthook 2.2.4 (Biome cho file staged, kiểm tra commit message)                                        | Một binary, chạy tốt trên Windows                                                                                |
+| Cập nhật thư viện | Dependabot hằng tuần, gom nhóm                                                                         | Better Auth và Wrangler ra bản vá thường xuyên                                                                   |
+| Giám sát          | Workers Logs (gói Free, giữ 7 ngày)                                                                    | Đủ cho một người dùng                                                                                            |
+
+## Cách làm việc với AI
+
+### D-31 · Ngôn ngữ
+
+- **Lựa chọn:** docs tiếng Việt; AGENTS.md, CLAUDE.md, rules, skills, subagent, commit tiếng Anh; Claude trả lời chủ sở hữu bằng tiếng Việt; UI tiếng Việt.
+
+### D-32 · Dùng chung với Cursor/Codex
+
+- **Lựa chọn:** AGENTS.md chứa quy ước chung; CLAUDE.md bắt đầu bằng `@AGENTS.md` rồi thêm phần riêng cho Claude.
+- **Lý do:** theo docs Claude Code: khi có CLAUDE.md thì AGENTS.md không tự được đọc; import không gây đọc trùng. Trên Windows không dùng symlink.
+
+### D-33 · Mức tự chủ của Claude
+
+- **Tự làm:** commit khi verify xanh; migration trên DB local; push nhánh feature và mở PR nháp; tạo issue và cập nhật nhãn trạng thái.
+- **Luôn hỏi:** push vào `main`, deploy, migration DB thật, xoá dữ liệu, đổi secret, cài package mới.
+
+### D-34 · MCP
+
+- **Lựa chọn:** Context7 (free 1.000 lượt/tháng); Playwright MCP 0.0.86 (local); Cloudflare API MCP `https://mcp.cloudflare.com/mcp` (OAuth, đã có công cụ tra docs); GitHub dùng `gh` CLI.
+- **Đã loại:** Cloudflare Docs MCP riêng (trùng chức năng); GitHub MCP (tốn ngữ cảnh hơn `gh`).
+
+### D-35 · Không dùng tính năng cần usage credits
+
+- **Bối cảnh:** Claude Code chạy trên gói Claude trả phí sẵn có; usage credits cần thẻ.
+- **Lựa chọn:** không cấu hình Fable, model `[1m]`, fast mode; subagent dùng `sonnet`, `haiku` hoặc `inherit`. Hết hạn mức thì chờ reset.
+
+### D-36 · Hooks, subagents, skills
+
+- **Hooks:** format file vừa sửa; chặn lệnh nguy hiểm + bảo vệ file (match cả Bash và PowerShell); Stop chạy lint + typecheck khi có thay đổi (kiểm tra `stop_hook_active`); SessionStart in nhánh, file đang đổi, task đang làm; thông báo Windows. Script viết bằng Node.
+- **Subagents:** code-reviewer (có bộ nhớ), security-auditor, ui-reviewer, debugger, planner.
+- **Skills:** `verify` (cố ý thay `/verify` có sẵn), `new-feature`, `fix-bug`, `db-migration`.
+
+## Khung dự án (04/12/2026)
+
+### D-37 · Chi tiết khi dựng khung
+
+- **Khởi tạo:** hub tạo bằng `create-cloudflare@2.75.3 --framework=react --platform=workers` (create-vite 9.4: Vite 8.4.1, React 19.3.1, TypeScript 7.0.2) + `@cloudflare/vite-plugin` 1.72.0 + Wrangler 4.171.0 (bản ổn định mới nhất lúc cài, mới hơn số liệu nghiên cứu). Giữ bố cục của template: `apps/hub/src` (SPA) và `apps/hub/worker` (Hono).
+- **shadcn:** `shadcn init -t vite -b base -p maia` → `components.json` style `base-maia`, màu nền `neutral`. Preset tự thêm font Figtree và icon hugeicons; đã gỡ để giữ Be Vietnam Pro và lucide (D-24). Giữ package `cn` (của shadcn, thay clsx + tailwind-merge) và `shadcn` (cung cấp `shadcn/tailwind.css`).
+- **Biome:** dùng `linter.rules.preset = "recommended"`. Lệnh `biome migrate` của 2.6.9 đổi nhầm thành `"none"` (tắt hết luật), đã sửa tay. Biome cũng format Markdown: giữ để docs đồng nhất.
+- **File sinh tự động:** `worker-configuration.d.ts` không commit, sinh bằng `wrangler types` trong `npm run typecheck`; `routeTree.gen.ts` được commit để typecheck không phụ thuộc bước build.
+- **npm audit:** ép `ws` ≥ 8.23.1 qua `overrides` (lỗ hổng mức cao trong miniflare). Chấp nhận 8 lỗ hổng mức trung bình chỉ nằm trong công cụ dev/build (esbuild cũ trong drizzle-kit 0.31; glob/minimatch trong workbox của vite-plugin-pwa) vì bản sửa là hạ cấp phá vỡ; Dependabot theo dõi.
+- **e2e:** Playwright chạy Chromium với khung Pixel 7 và iPhone 15 (giả lập trên Chromium); WebKit thêm vào CI sau nếu cần độ chính xác Safari.
+- **Git hooks:** lefthook (`pre-commit`: Biome trên file staged; `commit-msg`: `scripts/check-commit-msg.mjs`), cài tự động qua script `prepare`.

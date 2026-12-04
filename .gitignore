@@ -1,0 +1,40 @@
+# Private notes that must never reach the public repo (moved to docs-hub-content in T1.2)
+.private/
+
+# Dependencies and builds
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+coverage/
+
+# Cloudflare / Wrangler local state and secrets
+.wrangler/
+worker-configuration.d.ts
+.dev.vars*
+!.dev.vars.example
+
+# Environment files
+.env*
+!.env.example
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Claude Code personal config
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/agent-memory-local/
+
+# Logs and OS/editor files
+logs/
+*.log
+*.local
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

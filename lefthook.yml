@@ -1,0 +1,12 @@
+# Git hooks (installed by `npx lefthook install`). Same checks as CI, scoped to staged files.
+pre-commit:
+  commands:
+    biome:
+      glob: "*.{js,mjs,cjs,ts,tsx,jsx,json,jsonc,css,md}"
+      run: npx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {staged_files}
+      stage_fixed: true
+
+commit-msg:
+  commands:
+    conventional:
+      run: node scripts/check-commit-msg.mjs {1}

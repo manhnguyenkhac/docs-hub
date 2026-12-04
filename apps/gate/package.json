@@ -1,0 +1,13 @@
+{
+  "name": "@docs-hub/gate",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "wrangler types && tsc -p tsconfig.json",
+    "cf-typegen": "wrangler types"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}
