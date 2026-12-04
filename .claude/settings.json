@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL": "0"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(npm run lint)",
+      "Bash(npm run lint:fix)",
+      "Bash(npm run format)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run build)",
+      "Bash(npm run verify)",
+      "Bash(npm test *)",
+      "Bash(npm run test:watch *)",
+      "Bash(npm run test:e2e *)",
+      "Bash(npm run dev *)",
+      "Bash(npm run db:generate *)",
+      "Bash(npm run cf-typegen *)",
+      "Bash(npm ci)",
+      "Bash(npx vitest *)",
+      "Bash(npx playwright test *)",
+      "Bash(npx playwright show-trace *)",
+      "Bash(npx biome *)",
+      "Bash(npx tsc *)",
+      "Bash(npx wrangler types *)",
+      "Bash(npx wrangler whoami)",
+      "Bash(npx wrangler d1 migrations list *)",
+      "Bash(npx wrangler d1 migrations apply * --local)",
+      "Bash(npx wrangler d1 execute * --local *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git switch *)",
+      "Bash(git checkout -b *)",
+      "Bash(git stash *)",
+      "Bash(git fetch *)",
+      "Bash(git pull --ff-only *)",
+      "Bash(git push -u origin feat/*)",
+      "Bash(git push -u origin fix/*)",
+      "Bash(git push -u origin chore/*)",
+      "Bash(git push origin feat/*)",
+      "Bash(git push origin fix/*)",
+      "Bash(git push origin chore/*)",
+      "Bash(gh issue *)",
+      "Bash(gh label *)",
+      "Bash(gh pr create --draft *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list *)",
+      "Bash(gh pr diff *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr ready *)",
+      "Bash(gh run list *)",
+      "Bash(gh run view *)",
+      "Bash(gh repo view *)",
+      "WebSearch",
+      "WebFetch(domain:code.claude.com)",
+      "WebFetch(domain:developers.cloudflare.com)",
+      "WebFetch(domain:hono.dev)",
+      "WebFetch(domain:tanstack.com)",
+      "WebFetch(domain:orm.drizzle.team)",
+      "WebFetch(domain:www.better-auth.com)",
+      "WebFetch(domain:ui.shadcn.com)",
+      "WebFetch(domain:base-ui.com)",
+      "WebFetch(domain:tailwindcss.com)",
+      "WebFetch(domain:vite.dev)",
+      "WebFetch(domain:vitest.dev)",
+      "WebFetch(domain:playwright.dev)",
+      "WebFetch(domain:biomejs.dev)",
+      "WebFetch(domain:docs.github.com)",
+      "mcp__context7__*",
+      "mcp__playwright__*",
+      "mcp__cloudflare__search",
+      "mcp__cloudflare__docs",
+      "mcp__cloudflare__whoami"
+    ],
+    "ask": [
+      "Bash(git push * main)",
+      "Bash(git push * main *)",
+      "Bash(git push * HEAD:main*)",
+      "Bash(git branch -D *)",
+      "Bash(npm install *)",
+      "Bash(npm i *)",
+      "Bash(npm uninstall *)",
+      "Bash(npx shadcn* add *)",
+      "Bash(npm run deploy *)",
+      "Bash(npx wrangler deploy *)",
+      "Bash(npx wrangler versions *)",
+      "Bash(npx wrangler pages deploy *)",
+      "Bash(npx wrangler secret *)",
+      "Bash(npx wrangler pages secret *)",
+      "Bash(npx wrangler * --remote *)",
+      "Bash(npx wrangler * --remote)",
+      "Bash(gh repo edit *)",
+      "Bash(gh repo create *)",
+      "Bash(gh secret *)",
+      "mcp__cloudflare__execute"
+    ],
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(.dev.vars)",
+      "Read(.dev.vars.*)",
+      "Read(!.env.example)",
+      "Read(!.dev.vars.example)",
+      "Read(*.pem)",
+      "Read(*private-key*)",
+      "Edit(package-lock.json)",
+      "Edit(.git/**)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f *)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(gh pr merge *)",
+      "Bash(gh repo delete *)",
+      "Bash(npx wrangler delete*)",
+      "Bash(npx wrangler d1 delete *)",
+      "Bash(npx wrangler pages project delete *)",
+      "Bash(npx wrangler kv namespace delete *)",
+      "Bash(printenv*)",
+      "PowerShell(Remove-Item * -Recurse *)",
+      "PowerShell(git push --force*)",
+      "PowerShell(git reset --hard*)",
+      "PowerShell(gh pr merge *)"
+    ]
+  },
+  "enabledMcpjsonServers": ["context7", "playwright", "cloudflare"],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session-context.mjs"],
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Read|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.mjs"],
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/format-file.mjs"],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-check.mjs"],
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/notify.mjs"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

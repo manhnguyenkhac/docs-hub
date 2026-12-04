@@ -10,11 +10,11 @@
 
 ## M0 — Nền móng (phiên thiết lập)
 
-- [ ] **T0.1** Duyệt PRD, ARCHITECTURE, DECISIONS, PLAN.
+- [x] **T0.1** Duyệt PRD, ARCHITECTURE, DECISIONS, PLAN.
       Xong khi: chủ sở hữu xác nhận.
-- [ ] **T0.2** Khung monorepo (`apps/hub`, `apps/gate`, `packages/db`, `packages/shared`) chạy được.
+- [x] **T0.2** Khung monorepo (`apps/hub`, `apps/gate`, `packages/db`, `packages/shared`) chạy được.
       Xong khi: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` đều xanh trên máy; có commit đầu tiên.
-- [ ] **T0.3** Cấu hình Claude Code: CLAUDE.md, AGENTS.md, rules, settings, hooks, subagents, skills, `.mcp.json`.
+- [x] **T0.3** Cấu hình Claude Code: CLAUDE.md, AGENTS.md, rules, settings, hooks, subagents, skills, `.mcp.json`.
       Xong khi: mọi file JSON hợp lệ; từng hook pass khi chạy với JSON mẫu; sửa thử một file thì được format.
 - [ ] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý).
       Xong khi: repo public trên GitHub; bật branch protection cho `main`, secret scanning + push protection, CodeQL, Dependabot; push thẳng vào `main` bị từ chối; một PR thử chạy CI xanh.

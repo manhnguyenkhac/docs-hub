@@ -28,6 +28,7 @@ playwright/.cache/
 CLAUDE.local.md
 .claude/settings.local.json
 .claude/agent-memory-local/
+.claude/.cache/
 
 # Logs and OS/editor files
 logs/

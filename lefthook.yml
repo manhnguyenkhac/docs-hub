@@ -2,7 +2,7 @@
 pre-commit:
   commands:
     biome:
-      glob: "*.{js,mjs,cjs,ts,tsx,jsx,json,jsonc,css,md}"
+      glob: "*.{js,mjs,cjs,ts,tsx,jsx,json,jsonc,css}"
       run: npx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {staged_files}
       stage_fixed: true
 

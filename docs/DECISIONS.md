@@ -244,8 +244,17 @@
 
 - **Khởi tạo:** hub tạo bằng `create-cloudflare@2.75.3 --framework=react --platform=workers` (create-vite 9.4: Vite 8.4.1, React 19.3.1, TypeScript 7.0.2) + `@cloudflare/vite-plugin` 1.72.0 + Wrangler 4.171.0 (bản ổn định mới nhất lúc cài, mới hơn số liệu nghiên cứu). Giữ bố cục của template: `apps/hub/src` (SPA) và `apps/hub/worker` (Hono).
 - **shadcn:** `shadcn init -t vite -b base -p maia` → `components.json` style `base-maia`, màu nền `neutral`. Preset tự thêm font Figtree và icon hugeicons; đã gỡ để giữ Be Vietnam Pro và lucide (D-24). Giữ package `cn` (của shadcn, thay clsx + tailwind-merge) và `shadcn` (cung cấp `shadcn/tailwind.css`).
-- **Biome:** dùng `linter.rules.preset = "recommended"`. Lệnh `biome migrate` của 2.6.9 đổi nhầm thành `"none"` (tắt hết luật), đã sửa tay. Biome cũng format Markdown: giữ để docs đồng nhất.
+- **Biome:** dùng `linter.rules.preset = "recommended"`. Lệnh `biome migrate` của 2.6.9 đổi nhầm thành `"none"` (tắt hết luật), đã sửa tay. Biome **không** format Markdown (`!**/*.md`): formatter Markdown của 2.6.9 phá frontmatter YAML của rules/skills/agents (chèn dòng trống, bỏ thụt lề).
 - **File sinh tự động:** `worker-configuration.d.ts` không commit, sinh bằng `wrangler types` trong `npm run typecheck`; `routeTree.gen.ts` được commit để typecheck không phụ thuộc bước build.
 - **npm audit:** ép `ws` ≥ 8.23.1 qua `overrides` (lỗ hổng mức cao trong miniflare). Chấp nhận 8 lỗ hổng mức trung bình chỉ nằm trong công cụ dev/build (esbuild cũ trong drizzle-kit 0.31; glob/minimatch trong workbox của vite-plugin-pwa) vì bản sửa là hạ cấp phá vỡ; Dependabot theo dõi.
 - **e2e:** Playwright chạy Chromium với khung Pixel 7 và iPhone 15 (giả lập trên Chromium); WebKit thêm vào CI sau nếu cần độ chính xác Safari.
 - **Git hooks:** lefthook (`pre-commit`: Biome trên file staged; `commit-msg`: `scripts/check-commit-msg.mjs`), cài tự động qua script `prepare`.
+
+### D-38 · Cấu hình Claude Code
+
+- **Shell:** tắt PowerShell tool cho dự án (`CLAUDE_CODE_USE_POWERSHELL_TOOL=0` trong `.claude/settings.json`) để mọi lệnh chạy qua Git Bash, giống CI và README; permission rule và hook chỉ cần một loại cú pháp. Hook guard vẫn bắt cả `Bash|PowerShell` phòng khi bật lại.
+- **Hook:** viết bằng Node (`.claude/hooks/*.mjs`), gọi ở exec form `"command": "node", "args": ["${CLAUDE_PROJECT_DIR}/…"]` (không qua shell, không lỗi quoting trên Windows); chuẩn hoá đường dẫn `\` → `/`. Stop hook bỏ qua khi `stop_hook_active` và nhớ kết quả theo dấu vân tay nội dung file (`.claude/.cache/`).
+- **Permissions:** rule ask/deny được xét trước allow, nên không đặt ask rộng cho `git push`; chỉ ask khi push liên quan `main`. Guard hook là lớp chính xác (chặn `rm -rf` trừ thư mục sinh tự động, force push, `reset --hard`, đọc `.env`/`.dev.vars`, sửa lockfile, `.git/`; hỏi trước khi deploy hoặc thao tác `--remote`).
+- **Subagent:** memory `local` (`.claude/agent-memory-local/`, gitignore) vì repo công khai. Agent chỉ đọc (code-reviewer, security-auditor, ui-reviewer, planner) dùng hook `agent-readonly.mjs`: lệnh shell trong danh sách đọc/kiểm tra, chỉ ghi vào memory của chính mình. Model: code-reviewer và ui-reviewer `sonnet`, còn lại `inherit`.
+- **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
+- **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
