@@ -258,3 +258,12 @@
 - **Subagent:** memory `local` (`.claude/agent-memory-local/`, gitignore) vì repo công khai. Agent chỉ đọc (code-reviewer, security-auditor, ui-reviewer, planner) dùng hook `agent-readonly.mjs`: lệnh shell trong danh sách đọc/kiểm tra, chỉ ghi vào memory của chính mình. Model: code-reviewer và ui-reviewer `sonnet`, còn lại `inherit`.
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
+
+### D-40 · Sao lưu bản đang chạy của 8 trang (T1.3, 07/12/2026)
+
+- **Bối cảnh:** chưa có `VERCEL_TOKEN`. Vercel Hobby luôn giữ bản deploy đang gắn domain production; chỉ lịch sử cũ hơn 30 ngày bị xoá dần (đính chính so với PRD bản đầu).
+- **Lựa chọn:** tải trực tiếp bản đang chạy bằng `tools/migrate` (không thêm thư viện; Node chạy thẳng TypeScript): theo mọi tham chiếu cùng nguồn trong HTML, CSS, JS, manifest, service worker và `ngsw.json`; ghi `snapshot.json` (mã băm từng file). Kiểm tra bằng server tĩnh cục bộ + so chữ hiển thị, request lỗi và ảnh chụp trên khung iPhone/desktop. Đối chiếu file tree qua Vercel API khi có token rồi mới đóng task.
+- **Slug:** giữ tên dự án Vercel cũ (bỏ hậu tố); trang P4 đổi tên vì slug là tên máy chủ công khai, không được chứa tên khách.
+- **Repo nội dung:** thư mục `pages/*/site/` đánh dấu `-text` trong `.gitattributes` để lưu nguyên byte (git từng đổi CRLF→LF làm lệch mã băm service worker/SRI).
+- **Phát hiện:** một trang (P7) có API phía server trên Vercel ghi dữ liệu vào kho Redis bên ngoài; bản tĩnh không chép được phần này và API đang lỗi → thêm task T1.9 (xuất dữ liệu) trước khi gỡ trang cũ.
+- **Đã loại:** đợi token (chậm, trong khi bản tĩnh đã đủ để kiểm tra); dùng thư viện HTML parser (thêm phụ thuộc cho công cụ dùng một lần).
