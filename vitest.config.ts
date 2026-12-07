@@ -5,6 +5,7 @@ export default defineConfig({
     projects: [
       { test: { name: 'packages', include: ['packages/*/src/**/*.test.ts'], environment: 'node' } },
       'apps/hub/vitest.config.ts',
+      { test: { name: 'tools', include: ['tools/*/src/**/*.test.ts'], environment: 'node' } },
     ],
   },
 })
