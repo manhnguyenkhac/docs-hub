@@ -10,6 +10,9 @@ coverage/
 
 # Cloudflare / Wrangler local state and secrets
 .wrangler/
+# Deploy folder made by prepare-site (pages_build_output_dir of apps/gate/wrangler.toml):
+# private page content, never commit it to this public repo.
+apps/gate/site/
 worker-configuration.d.ts
 .dev.vars*
 !.dev.vars.example

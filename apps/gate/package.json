@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "wrangler types && tsc -p tsconfig.json && tsc -p tsconfig.build.json",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "prepare-site": "node --disable-warning=ExperimentalWarning src/build/main.ts"
   },
   "devDependencies": {
     "wrangler": "^4.171.0"
