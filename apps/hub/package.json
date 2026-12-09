@@ -9,7 +9,8 @@
     "typecheck": "wrangler types && tsc -b",
     "preview": "npm run build && vite preview",
     "deploy": "npm run build && wrangler deploy",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "db:migrate:local": "wrangler d1 migrations apply docs-hub-db --local"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
