@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryKvCache, type KvCache } from '../lib/kv-cache.ts'
-import { deriveSealKey, unseal } from '../lib/seal.ts'
+import { deriveSealKey, seal, unseal } from '../lib/seal.ts'
 import {
   createFakeGitHubApi,
   type FakeGitHubApi,
@@ -211,9 +211,24 @@ describe('installationToken()', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       expect(await makeApp({ cache: broken }).installationToken()).toBe('ghs_fake_1')
+      // One warning for the failed read and one for the failed write, neither with a secret or the error.
+      expect(warn).toHaveBeenCalledTimes(2)
+      const logged = JSON.stringify(warn.mock.calls)
+      expect(logged).not.toContain('ghs_')
+      expect(logged).not.toContain('D1 down')
+      expect(logged).not.toContain('PRIVATE KEY')
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('mints when a validly sealed cached token is inside the refresh margin, even if the cache returns it', async () => {
+    const key = await deriveSealKey(decodeAppPrivateKeyPem(appKey.privateKeyPem), 'github-installation-token')
+    const stale = { token: 'ghs_stale', expiresAt: clock + 2 * 60_000 }
+    // expiresAt null: the cache itself never expires it, so only the freshness check stops it.
+    await cache.put(CACHE_KEY, await seal(key, JSON.stringify(stale), CACHE_KEY), null)
+    expect(await makeApp().installationToken()).toBe('ghs_fake_1')
+    expect(fake.mintCount).toBe(1)
   })
 })
 
@@ -228,6 +243,12 @@ describe('request()', () => {
     expect(call?.headers.accept).toBe('application/vnd.github+json')
     expect(call?.headers['x-github-api-version']).toBe(GITHUB_API_VERSION)
     expect(call?.headers['user-agent']).toBe('docs-hub')
+  })
+
+  it('allows dots inside path segments and in the query', async () => {
+    const path = '/repos/octo-org/example-repo/contents/pages/p1/index.html?ref=v1.2'
+    await makeApp().request(path)
+    expect(fake.requests.at(-1)?.url).toBe(`https://api.github.com${path}`)
   })
 
   it('keeps a caller Accept header but overrides authorization', async () => {
@@ -263,6 +284,37 @@ describe('request()', () => {
     expect(fake.mintCount).toBe(2)
   })
 
+  it('retries a 401 with a newly minted token even when the cache delete fails', async () => {
+    const stuck: KvCache = { ...cache, delete: () => Promise.reject(new Error('D1 down')) }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const app = makeApp({ cache: stuck })
+      await app.installationToken()
+      fake.revokeAllTokens()
+      const res = await app.request(REF_PATH)
+      expect(res.status).toBe(200)
+      expect(fake.mintCount).toBe(2)
+      expect(fake.requests.at(-1)?.headers.authorization).toBe('Bearer ghs_fake_2')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('does not follow redirects with the token: a 3xx goes back to the caller', async () => {
+    const redirects: RequestInit['redirect'][] = []
+    const redirecting: FetchLike = async (url, init) => {
+      if (url.includes('/access_tokens')) return fake.fetch(url, init)
+      redirects.push(init.redirect)
+      return new Response(null, { status: 302, headers: { location: 'https://codeload.example/archive' } })
+    }
+    const res = await makeApp({ fetch: redirecting }).request('/repos/octo-org/example-repo/tarball/main', {
+      redirect: 'follow',
+    })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('https://codeload.example/archive')
+    expect(redirects).toStrictEqual(['manual'])
+  })
+
   it('does not retry a ReadableStream body after a 401 but clears the cached token', async () => {
     const app = makeApp()
     await app.installationToken()
@@ -291,6 +343,14 @@ describe('request()', () => {
       // The URL parser strips tabs and newlines, which would turn these into //evil.example/x.
       '/\t/evil.example/x',
       '/\n/evil.example/x',
+      // Dot segments would resolve to another endpoint on the same origin.
+      '/repos/a/b/../c',
+      '/repos/a/b/..',
+      '/repos/a/./b',
+      '/repos/a/b/%2e%2e/c',
+      '/repos/a/b/.%2E/c',
+      '/repos/a/b/%2E./c',
+      '/repos/a/b/%2e?x=1',
       'repos/a/b',
       '',
     ]) {

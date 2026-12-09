@@ -53,9 +53,18 @@ export function installationTokenCacheKey(appId: string, installationId: string)
   return `github:installation-token:${appId}:${installationId}`
 }
 
+/**
+ * Resolves `path` on the API origin. Dot segments (`.`, `..`, or any percent-encoded dot) are
+ * rejected because the URL parser would resolve them into another endpoint, e.g. another repo
+ * of the installation. Callers must `encodeURIComponent` every segment built from user data.
+ */
 function apiUrl(path: string): string {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
     throw new TypeError('GitHub API path must start with a single "/"')
+  }
+  const pathname = path.split(/[?#]/, 1)[0] ?? ''
+  if (pathname.split('/').some((segment) => segment === '.' || segment === '..' || /%2e/i.test(segment))) {
+    throw new TypeError('GitHub API path must not contain dot segments')
   }
   const url = new URL(path, GITHUB_API_ORIGIN)
   if (url.origin !== GITHUB_API_ORIGIN) throw new TypeError('GitHub API path must stay on the API origin')
@@ -171,7 +180,9 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
     headers.set('user-agent', GITHUB_USER_AGENT)
     headers.set('x-github-api-version', GITHUB_API_VERSION)
     if (!headers.has('accept')) headers.set('accept', 'application/vnd.github+json')
-    return doFetch(url, { ...init, headers })
+    // Never follow redirects with the token attached: a 3xx goes back to the caller, which
+    // fetches a cross-origin Location (e.g. an archive download) without the token.
+    return doFetch(url, { ...init, headers, redirect: 'manual' })
   }
 
   return {
@@ -184,7 +195,8 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
       await forgetToken()
       if (init.body instanceof ReadableStream) return res
       await res.body?.cancel()
-      return send(url, init, await installationToken())
+      // Mint directly: if the cache delete failed, the cache would hand back the revoked token.
+      return send(url, init, await mint())
     },
   }
 }
