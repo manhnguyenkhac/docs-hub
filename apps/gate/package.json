@@ -4,10 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "typecheck": "wrangler types && tsc -p tsconfig.json",
+    "build": "vite build",
+    "typecheck": "wrangler types && tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsc -p tsconfig.node.json",
     "cf-typegen": "wrangler types"
   },
   "devDependencies": {
+    "vite": "^8.4.1",
     "wrangler": "^4.171.0"
   }
 }
