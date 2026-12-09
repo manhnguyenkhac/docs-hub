@@ -258,3 +258,34 @@
 - **Subagent:** memory `local` (`.claude/agent-memory-local/`, gitignore) vì repo công khai. Agent chỉ đọc (code-reviewer, security-auditor, ui-reviewer, planner) dùng hook `agent-readonly.mjs`: lệnh shell trong danh sách đọc/kiểm tra, chỉ ghi vào memory của chính mình. Model: code-reviewer và ui-reviewer `sonnet`, còn lại `inherit`.
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
+
+## M2 — Hub
+
+### D-44 · Client GitHub App trong Worker (T2.3)
+
+- **Bối cảnh:** hub cần token cài đặt GitHub App (D-09) để đọc/ghi repo nội dung, trong giới hạn 10 ms CPU mỗi request, không thêm thư viện, không dùng Workers KV (D-13). Token cài đặt sống 1 giờ và có quyền Contents RW trên repo nội dung và repo sao lưu.
+- **Lựa chọn:**
+  - **JWT:** ký RS256 bằng WebCrypto, không thư viện. Khoá riêng phải là **PKCS#8**; GitHub tải về khoá PKCS#1, đổi bằng `openssl pkcs8 -topk8 -nocrypt -in <tải về>.pem -out <app>.pkcs8.pem` (khoá PKCS#1 bị từ chối kèm đúng lệnh này). Claims: `iat` = bây giờ − 60 s, `exp` = bây giờ + 540 s (tổng 600 s, mức tối đa của GitHub), `iss` = App ID (GitHub chấp nhận App ID hoặc client ID).
+  - **Lấy token theo ba tầng:** bộ nhớ isolate → `kv_cache` → tạo mới (`POST /app/installations/{id}/access_tokens`, chờ 201). Khoá `github:installation-token:<appId>:<installationId>`; giá trị `{token, expiresAt}`; làm mới trước hạn của GitHub 5 phút (`expires_at` trong `kv_cache` = hạn GitHub − 5 phút). Khoá RSA và khoá mã hoá được import một lần mỗi isolate (`getGitHubApp`).
+  - **Mã hoá token trong `kv_cache`:** AES-256-GCM, IV 12 byte ngẫu nhiên mỗi lần, dạng `v1.<iv>.<ciphertext>` (base64url), additional data = khoá cache. Khoá AES suy ra bằng HKDF-SHA-256 (WebCrypto) từ secret có sẵn `GITHUB_APP_PRIVATE_KEY` (byte DER của khoá), salt cố định, `info` = `github-installation-token`. Đọc được D1 thôi thì không lộ token; giá trị hỏng, bị sửa hoặc mã hoá bằng khoá khác bị coi là không có và tạo token mới. Đổi khoá App thì cache cũ tự mất hiệu lực.
+  - **`request(path, init)`:** chỉ gửi tới `https://api.github.com` (từ chối URL tuyệt đối, `//host`, dấu `\`, đường dẫn không bắt đầu bằng `/`, trước khi gọi mạng); luôn đặt `authorization`, `user-agent: docs-hub`, `x-github-api-version: 2026-03-10`, thêm `accept: application/vnd.github+json` khi người gọi không đặt. Gặp 401 thì xoá token ở cả hai tầng và thử lại đúng một lần nếu body phát lại được (không thử lại với `ReadableStream`).
+  - **Không single-flight:** Workers cấm chờ promise I/O của request khác; hai request cùng tạo token lúc lạnh là vô hại (5.000 request/giờ).
+  - **Lỗi cache không chặn:** D1 lỗi khi đọc/ghi/xoá cache thì vẫn tạo và trả token (ghi cảnh báo không chứa secret).
+  - **Secret mới:** `GITHUB_APP_INSTALLATION_ID`. Secret đọc từ `env` qua zod (`parseGitHubAppEnv`), thông báo lỗi chỉ nêu tên biến, không nêu giá trị; không thêm `secrets.required` vào `wrangler.jsonc` (D-37).
+  - **`KvCache`:** interface `get / put(key, value, expiresAt: number | null) / delete`, `null` = không hết hạn (con trỏ cron). Bộ test hợp đồng dùng chung cho bản bộ nhớ và bản D1. Adapter D1 làm sau khi T2.1 (bảng `kv_cache`) vào `main`.
+  - **Đo CPU:** observability local của wrangler 4.171 ghi `cpu_time_ms = 0`, nên `npm run measure:cpu -w @docs-hub/hub` chạy Worker đo riêng (`wrangler.measure.jsonc`, không bao giờ deploy) dưới `wrangler dev` và lấy mẫu bằng V8 profiler qua inspector. Khi isolate rảnh, bộ lấy mẫu thưa hơn yêu cầu rất nhiều (khoảng 15 ms trên Windows), nên một request đơn lẻ không đo được; mỗi request lặp một kịch bản 100 lần, chạy 3 lần, báo CPU trung bình mỗi thao tác (khoảng lấy mẫu thực tế khi bận ≈ 0,7 ms). GitHub giả lập chạy cùng tiến trình nên CPU của nó (xác minh RSA, định tuyến) cũng được tính, tức là số đo nghiêng về phía an toàn.
+- **Kết quả đo (09/12/2026, Intel Core i5-12450H, Windows 11, Node 26.14, wrangler 4.171.0, workerd 1.20261201.1; ms CPU JS mỗi thao tác, lớn nhất trong 3 lần):**
+
+  | Kịch bản                                    | ms   |
+  | ------------------------------------------- | ---- |
+  | `jwt-cold` (import khoá + ký)               | 1,72 |
+  | `jwt-warm` (ký)                             | 1,46 |
+  | `token-cold` (import + ký + tạo + mã hoá)   | 2,01 |
+  | `token-kv-hit` (giải mã từ cache)           | 0,12 |
+  | `token-memory-hit`                          | 0,00 |
+  | `request-warm`                              | 0,15 |
+  | `request-401-retry` (401 → tạo lại → gửi lại) | 2,45 |
+
+  Đường nặng nhất (tạo token) dưới 2,5 ms, còn xa giới hạn 10 ms. Số CPU tối đa của từng request thật đo trên production ở T3.7.
+- **Lý do:** không thêm phụ thuộc; ký chỉ xảy ra khi cache trượt (≈ 24–50 lần/ngày); mã hoá tốn < 0,2 ms và khoá suy từ chính khoá App nên ai có khoá đó vốn đã tạo được token, không mở thêm bề mặt tấn công.
+- **Đã loại:** `jose` hoặc thư viện JWT khác (thêm phụ thuộc); lưu token dạng rõ trong D1 (lộ token khi lộ bản đọc D1); secret mã hoá riêng (thêm một secret phải xoay vòng); Workers KV (D-13); đo bằng observability local (luôn ra 0); đo từng request đơn lẻ (độ phân giải lấy mẫu không đủ).
