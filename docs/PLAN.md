@@ -44,7 +44,7 @@
       Xong khi: `npm run db:migrate:local` tạo đủ bảng; test CRUD cho `pages`, `page_access`, `page_versions` xanh.
 - [ ] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`.
       Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập.
-- [ ] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`).
+- [~] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`). #12
       Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
 - [ ] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`.
       Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại.
