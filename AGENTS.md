@@ -23,6 +23,7 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 
 - `apps/hub/worker/` Hono routes (tests next to code as `*.test.ts`); `apps/hub/src/` SPA (`routes/` file routes, `components/ui/` shadcn, `lib/`).
 - `apps/gate/functions/` Pages middleware and `/__hub/*` endpoints.
+- `apps/gate/src/build/` prepare-site: turns `pages/<slug>/` of the content repo into a Pages deploy folder at deploy time (TypeScript run directly by Node; `npm run prepare-site -w @docs-hub/gate`).
 - `packages/shared` shared constants, schemas, types; `packages/db` Drizzle schema + SQL migrations.
 - `e2e/` Playwright specs; `docs/` product docs (Vietnamese).
 
