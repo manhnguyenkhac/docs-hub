@@ -4,6 +4,7 @@
 // - Instants are INTEGER epoch milliseconds (`timestamp_ms`, a Date in code); `verified_at` is a YYYY-MM-DD date.
 // - Enum columns are plain TEXT typed from ./enums.ts: no SQL CHECK, values are validated with zod at the boundary.
 // - Domain tables are linked by slug without foreign keys; only Better Auth's session/account → user keep theirs.
+//   So deleting a page must clean up its slug's rows itself, in one db.batch (D-41: slug reuse rule).
 // This module must export tables only: tests and the Better Auth schema check iterate over its exports.
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
@@ -59,6 +60,8 @@ export const account = sqliteTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
+    // Better Auth stores OAuth tokens in plain text unless `account.encryptOAuthTokens` is on; T2.2 must turn it on
+    // (or not persist them): this D1 is shared with the gate, which has no BETTER_AUTH_SECRET (D-41).
     accessToken: text('access_token'),
     refreshToken: text('refresh_token'),
     idToken: text('id_token'),
@@ -110,7 +113,10 @@ export const pages = sqliteTable('pages', {
   updatedAt: updatedAt(),
 })
 
-/** Access rule of a page (D-20). Never exported to Git. */
+/**
+ * Access rule of a page (D-20). Never exported to Git.
+ * A page without a row here is private: readers must fail closed and never treat a missing row as open (D-41).
+ */
 export const pageAccess = sqliteTable('page_access', {
   slug: text('slug').primaryKey(),
   visibility: text('visibility', { enum: PAGE_VISIBILITIES }).notNull().default('private'),
@@ -124,7 +130,8 @@ export const pageAccess = sqliteTable('page_access', {
 export const pageVersions = sqliteTable(
   'page_versions',
   {
-    id: integer('id').primaryKey(),
+    // AUTOINCREMENT: an id is never reused after a delete, so `pages.current_version_id` cannot point at a new row.
+    id: integer('id').primaryKey({ autoIncrement: true }),
     slug: text('slug').notNull(),
     commitSha: text('commit_sha').notNull(),
     treeSha: text('tree_sha'),
@@ -143,16 +150,20 @@ export const pageVersions = sqliteTable(
 // --- Gate: share links, owner grants, password attempts, access log ---
 
 /** Expiring share links. Only the SHA-256 of the token is stored. */
-export const shareLinks = sqliteTable('share_links', {
-  id: integer('id').primaryKey(),
-  slug: text('slug').notNull(),
-  tokenHash: text('token_hash').notNull().unique(),
-  label: text('label').notNull().default(''),
-  expiresAt: instant('expires_at').notNull(),
-  revokedAt: instant('revoked_at'),
-  lastUsedAt: instant('last_used_at'),
-  useCount: integer('use_count').notNull().default(0),
-})
+export const shareLinks = sqliteTable(
+  'share_links',
+  {
+    id: integer('id').primaryKey(),
+    slug: text('slug').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    label: text('label').notNull().default(''),
+    expiresAt: instant('expires_at').notNull(),
+    revokedAt: instant('revoked_at'),
+    lastUsedAt: instant('last_used_at'),
+    useCount: integer('use_count').notNull().default(0),
+  },
+  (t) => [index('share_links_slug_idx').on(t.slug)],
+)
 
 /** `jti` of owner grants already used, kept until they expire. */
 export const usedGrants = sqliteTable('used_grants', {
@@ -167,14 +178,21 @@ export const rateLimits = sqliteTable('rate_limits', {
   count: integer('count').notNull().default(0),
 })
 
-export const accessLog = sqliteTable('access_log', {
-  id: integer('id').primaryKey(),
-  slug: text('slug').notNull(),
-  at: instant('at').notNull().default(nowMs),
-  kind: text('kind', { enum: ACCESS_KINDS }).notNull(),
-  ipHash: text('ip_hash'),
-  path: text('path').notNull(),
-})
+/** Gate access log, kept 180 days (purged by `at`). */
+export const accessLog = sqliteTable(
+  'access_log',
+  {
+    id: integer('id').primaryKey(),
+    slug: text('slug').notNull(),
+    at: instant('at').notNull().default(nowMs),
+    kind: text('kind', { enum: ACCESS_KINDS }).notNull(),
+    /** HMAC-SHA256 of the client IP with a secret key, never a bare hash (an IPv4 hash is reversible). */
+    ipHash: text('ip_hash'),
+    /** URL pathname only, never the query string: `?k=` carries a share token. */
+    path: text('path').notNull(),
+  },
+  (t) => [index('access_log_at_idx').on(t.at), index('access_log_slug_at_idx').on(t.slug, t.at)],
+)
 
 /** Scoped API tokens for the CLI and workflows. Only the SHA-256 of the token is stored. */
 export const apiTokens = sqliteTable('api_tokens', {
@@ -192,27 +210,35 @@ export const apiTokens = sqliteTable('api_tokens', {
  * One snapshot of a page's localStorage + IndexedDB, uploaded in chunks over several requests.
  * Only rows with `completedAt` set count as a snapshot; unfinished uploads are never served as the latest.
  */
-export const syncSnapshots = sqliteTable('sync_snapshots', {
-  id: integer('id').primaryKey(),
-  /** Id the client sends with every chunk of one upload (a UUID). */
-  uploadId: text('upload_id').notNull().unique(),
-  slug: text('slug').notNull(),
-  deviceId: text('device_id').notNull(),
-  /** `id` of the snapshot the device last synced from; NULL for a device's first upload. */
-  baseVersion: integer('base_version'),
-  /** UTF-8 bytes of the whole payload. */
-  size: integer('size').notNull(),
-  /** SHA-256 hex of the whole payload, computed by the client (dedup and restore check). */
-  checksum: text('checksum').notNull(),
-  chunkCount: integer('chunk_count').notNull(),
-  /** When the client took the snapshot (client clock); the newer one wins a conflict. */
-  createdAt: instant('created_at').notNull(),
-  /** When the gate stored the first chunk (server clock), to drop abandoned uploads. */
-  receivedAt: instant('received_at').notNull().default(nowMs),
-  /** When the gate stored the last chunk (server clock); NULL while the upload is unfinished. */
-  completedAt: instant('completed_at'),
-  backedUpAt: instant('backed_up_at'),
-})
+export const syncSnapshots = sqliteTable(
+  'sync_snapshots',
+  {
+    /** AUTOINCREMENT: a pruned snapshot's id is never reused, so stale chunks or `base_version` cannot match a new one. */
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** Id the client sends with every chunk of one upload (a UUID), unique per page: look it up with the slug. */
+    uploadId: text('upload_id').notNull(),
+    slug: text('slug').notNull(),
+    deviceId: text('device_id').notNull(),
+    /** `id` of the snapshot the device last synced from; NULL for a device's first upload. */
+    baseVersion: integer('base_version'),
+    /** UTF-8 bytes of the whole payload. */
+    size: integer('size').notNull(),
+    /** SHA-256 hex of the whole payload, computed by the client (dedup and restore check). */
+    checksum: text('checksum').notNull(),
+    chunkCount: integer('chunk_count').notNull(),
+    /** When the client took the snapshot (client clock); the newer one wins a conflict. */
+    createdAt: instant('created_at').notNull(),
+    /** When the gate stored the first chunk (server clock), to drop abandoned uploads. */
+    receivedAt: instant('received_at').notNull().default(nowMs),
+    /** When the gate stored the last chunk (server clock); NULL while the upload is unfinished. */
+    completedAt: instant('completed_at'),
+    backedUpAt: instant('backed_up_at'),
+  },
+  (t) => [
+    uniqueIndex('sync_snapshots_slug_upload_uq').on(t.slug, t.uploadId),
+    index('sync_snapshots_slug_completed_idx').on(t.slug, t.completedAt),
+  ],
+)
 
 /** Payload of a snapshot, split on UTF-8 boundaries into chunks of at most 1.9 MB. */
 export const syncChunks = sqliteTable(

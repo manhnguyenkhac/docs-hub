@@ -7,6 +7,8 @@ CREATE TABLE `access_log` (
 	`path` text NOT NULL
 );
 --> statement-breakpoint
+CREATE INDEX `access_log_at_idx` ON `access_log` (`at`);--> statement-breakpoint
+CREATE INDEX `access_log_slug_at_idx` ON `access_log` (`slug`,`at`);--> statement-breakpoint
 CREATE TABLE `account` (
 	`id` text PRIMARY KEY NOT NULL,
 	`account_id` text NOT NULL,
@@ -51,7 +53,7 @@ CREATE TABLE `page_access` (
 );
 --> statement-breakpoint
 CREATE TABLE `page_versions` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`slug` text NOT NULL,
 	`commit_sha` text NOT NULL,
 	`tree_sha` text,
@@ -117,6 +119,7 @@ CREATE TABLE `share_links` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `share_links_token_hash_unique` ON `share_links` (`token_hash`);--> statement-breakpoint
+CREATE INDEX `share_links_slug_idx` ON `share_links` (`slug`);--> statement-breakpoint
 CREATE TABLE `sync_chunks` (
 	`snapshot_id` integer NOT NULL,
 	`idx` integer NOT NULL,
@@ -125,7 +128,7 @@ CREATE TABLE `sync_chunks` (
 );
 --> statement-breakpoint
 CREATE TABLE `sync_snapshots` (
-	`id` integer PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`upload_id` text NOT NULL,
 	`slug` text NOT NULL,
 	`device_id` text NOT NULL,
@@ -139,7 +142,8 @@ CREATE TABLE `sync_snapshots` (
 	`backed_up_at` integer
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `sync_snapshots_upload_id_unique` ON `sync_snapshots` (`upload_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX `sync_snapshots_slug_upload_uq` ON `sync_snapshots` (`slug`,`upload_id`);--> statement-breakpoint
+CREATE INDEX `sync_snapshots_slug_completed_idx` ON `sync_snapshots` (`slug`,`completed_at`);--> statement-breakpoint
 CREATE TABLE `used_grants` (
 	`jti` text PRIMARY KEY NOT NULL,
 	`expires_at` integer NOT NULL

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ee726e60-fa51-445e-ae50-72ddba1fb87d",
+  "id": "674e54f7-d525-4012-bacf-86d0fca523a7",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "access_log": {
@@ -51,7 +51,23 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "access_log_at_idx": {
+          "name": "access_log_at_idx",
+          "columns": [
+            "at"
+          ],
+          "isUnique": false
+        },
+        "access_log_slug_at_idx": {
+          "name": "access_log_slug_at_idx",
+          "columns": [
+            "slug",
+            "at"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -336,7 +352,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "slug": {
           "name": "slug",
@@ -760,6 +776,13 @@
             "token_hash"
           ],
           "isUnique": true
+        },
+        "share_links_slug_idx": {
+          "name": "share_links_slug_idx",
+          "columns": [
+            "slug"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -814,7 +837,7 @@
           "type": "integer",
           "primaryKey": true,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": true
         },
         "upload_id": {
           "name": "upload_id",
@@ -896,12 +919,21 @@
         }
       },
       "indexes": {
-        "sync_snapshots_upload_id_unique": {
-          "name": "sync_snapshots_upload_id_unique",
+        "sync_snapshots_slug_upload_uq": {
+          "name": "sync_snapshots_slug_upload_uq",
           "columns": [
+            "slug",
             "upload_id"
           ],
           "isUnique": true
+        },
+        "sync_snapshots_slug_completed_idx": {
+          "name": "sync_snapshots_slug_completed_idx",
+          "columns": [
+            "slug",
+            "completed_at"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
