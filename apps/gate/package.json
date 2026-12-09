@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "typecheck": "wrangler types && tsc -p tsconfig.json",
+    "typecheck": "wrangler types && tsc -p tsconfig.json && tsc -p tsconfig.build.json",
     "cf-typegen": "wrangler types"
   },
   "devDependencies": {
