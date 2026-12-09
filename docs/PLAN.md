@@ -1,6 +1,6 @@
 # PLAN — docs-hub
 
-> Cập nhật: 04/12/2026
+> Cập nhật: 09/12/2026
 >
 > Quy ước:
 > - Trạng thái: `- [ ]` chưa làm · `- [~]` đang làm · `- [x]` xong. Hook SessionStart đọc các dòng `- [~]`.
@@ -27,7 +27,7 @@
       Xong khi: repo có `pages/`, `INVENTORY.md`, schema `page.json`; thư mục `.private/` trên máy đã xoá.
 - [ ] **T1.3** Sao lưu bản đang chạy của P1–P8 vào `pages/<slug>/site/`, gồm cả manifest, service worker, icon (qua Vercel API hoặc tải trực tiếp).
       Xong khi: mỗi `site/` chạy bằng `npx serve` giống bản đang chạy (đối chiếu ảnh chụp màn hình); danh sách file khớp file tree của bản deploy.
-- [ ] **T1.4** Viết `page.json` cho 8 trang và script `validate` trong repo nội dung.
+- [x] **T1.4** Viết `page.json` cho 8 trang và script `validate` trong repo nội dung. #11
       Xong khi: `npm run validate` xanh cho 8/8 trang.
 - [ ] **T1.5** (bạn) Quyết định tạm thời cho các runbook đang công khai có thông tin hạ tầng: giữ, gỡ, hoặc thay bằng trang thông báo.
       Xong khi: đã thực hiện theo quyết định và ghi vào `INVENTORY.md`.

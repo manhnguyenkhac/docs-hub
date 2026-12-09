@@ -101,6 +101,8 @@ docs-hub-content/
 │  ├─ page.json                 # thông tin mô tả (không deploy)
 │  └─ site/                     # file được phục vụ tại gốc địa chỉ của trang
 ├─ schema/page.schema.json      # sinh từ zod (packages/shared), không sửa tay
+├─ scripts/validate*.mjs        # kiểm tra pages/<slug>/: npm run validate, npm test (node:test)
+├─ package.json                 # chỉ có script, không thư viện phụ thuộc (chạy không cần npm install)
 ├─ .vscode/settings.json        # gắn schema cho pages/*/page.json trong VS Code
 ├─ .docs-hub/gate-ref           # (T3.6) tag của docs-hub dùng để build gate
 └─ .github/workflows/deploy-pages.yml   # (T3.6)
@@ -128,6 +130,7 @@ docs-hub-content/
 - Bắt buộc: `title`, `type` (`runbook | guide | handbook | app | note | other`), `project`, `status` (`active | archived | draft`).
 - Quyền truy cập **không** nằm trong Git (xem §5).
 - Slug: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`; cấm `main`, `www`, `hub`, `api`; thư mục `site/` không được có `__hub/`.
+- `npm run validate` (repo nội dung, D-43) là bước kiểm tra nhanh trên máy, không cần cài thư viện: đọc `schema/page.schema.json` cho phần cấu trúc và dừng nếu gặp từ khoá schema chưa hỗ trợ; chép tay các quy tắc JSON Schema không mang được: slug, các đoạn của `entry`, khoảng trắng đầu/cuối (báo lỗi, chặt hơn zod vốn tự cắt), và quy tắc `site/` của `prepare-site` (tên dành riêng ở gốc với mọi kiểu chữ: `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions`; không symlink; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` bị từ chối khi có `ngsw.json`; tối đa 19.997 file, mỗi file ≤ 25 MiB, trừ 39 byte cho file HTML khi `sync: true`). BOM UTF-8 ở đầu `page.json` được bỏ qua như `prepare-site`. Đổi một trong các quy tắc này ở `packages/shared` hay `prepare-site` thì sửa cả `scripts/validate-pages.mjs`.
 
 ## 4. Luồng dữ liệu
 
@@ -146,7 +149,7 @@ docs-hub-content/
 ### 4.3 Deploy trang (workflow `deploy-pages`, chạy trên `ubuntu-slim`)
 
 1. Xác định các `pages/<slug>/` thay đổi (hoặc toàn bộ khi chạy tay với `all`).
-2. Kiểm tra `page.json` theo schema; sai thì dừng và báo lỗi.
+2. Kiểm tra `page.json` theo schema; sai thì dừng và báo lỗi. Lần kiểm tra quyết định là `PageMetaSchema` (zod) trong `prepare-site`; `npm run validate` của repo nội dung chỉ là bước kiểm tra nhanh trước khi commit.
 3. Checkout `docs-hub` (public) theo tag trong `.docs-hub/gate-ref`, chạy `prepare-site`:
    - copy `site/`; nếu `sync: true` thì chèn `<script src="/__hub/sync.js"></script>` ngay sau `<head>` của mọi file HTML (không có `<head>` thì chèn đầu tài liệu);
    - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ;
