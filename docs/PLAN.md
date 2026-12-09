@@ -46,6 +46,7 @@
       Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập.
 - [~] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`). #12
       Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
+      Ghi chú: `wrangler dev` chỉ đo được CPU trung bình mỗi thao tác (tối đa 2,45 ms, D-44); CPU tối đa của từng request đo trên production ở T3.7.
 - [ ] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`.
       Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại.
 - [ ] **T2.5** Cron đối soát 15 phút.
