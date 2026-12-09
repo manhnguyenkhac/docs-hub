@@ -71,7 +71,8 @@ function insertionPoint(bytes: Buffer): number {
     if (bytes[i] !== LT) return i
     let end: number
     if (startsWith(bytes, i, '<!--')) {
-      end = bytes.indexOf('-->', i + 4, 'latin1')
+      // From i + 2 so the HTML5 empty comments `<!-->` and `<!--->` end at their own `>`.
+      end = bytes.indexOf('-->', i + 2, 'latin1')
       if (end === -1) return i
       i = end + 3
     } else if (startsWith(bytes, i, '<!doctype') || startsWith(bytes, i, '<?')) {
@@ -91,6 +92,20 @@ function insertionPoint(bytes: Buffer): number {
   }
 }
 
+/** Bytes needed by isUnsupportedEncoding: callers may pass only this prefix of a file. */
+export const ENCODING_PREFIX_LENGTH = 4
+
+/** True for a UTF-16/UTF-32 file (a UTF-16 BOM, or a NUL in the first 4 bytes). */
+export function isUnsupportedEncoding(prefix: Uint8Array): boolean {
+  const first = prefix[0]
+  const second = prefix[1]
+  return (
+    (first === 0xff && second === 0xfe) ||
+    (first === 0xfe && second === 0xff) ||
+    prefix.subarray(0, ENCODING_PREFIX_LENGTH).includes(0x00)
+  )
+}
+
 /**
  * Returns `html` with `<script src="/__hub/sync.js"></script>` inserted first in the document head.
  * Every other byte is kept. Idempotent: a file that already has the tag there is returned unchanged.
@@ -98,15 +113,7 @@ function insertionPoint(bytes: Buffer): number {
  */
 export function injectSyncScript(html: Uint8Array): Uint8Array {
   const bytes = Buffer.from(html.buffer, html.byteOffset, html.byteLength)
-  const first = bytes[0]
-  const second = bytes[1]
-  if (
-    (first === 0xff && second === 0xfe) ||
-    (first === 0xfe && second === 0xff) ||
-    bytes.subarray(0, 4).includes(0x00)
-  ) {
-    throw new UnsupportedEncodingError()
-  }
+  if (isUnsupportedEncoding(bytes)) throw new UnsupportedEncodingError()
   const at = insertionPoint(bytes)
   if (bytes.subarray(at, at + TAG_BYTES.length).equals(TAG_BYTES)) return html
   return Buffer.concat([bytes.subarray(0, at), TAG_BYTES, bytes.subarray(at)])

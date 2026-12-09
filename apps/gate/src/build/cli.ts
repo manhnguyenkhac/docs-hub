@@ -13,6 +13,13 @@ export interface CliIO {
 export const USAGE =
   'Cách dùng: npm run prepare-site -w @docs-hub/gate -- --page <content>/pages/<slug> --commit <sha> --out <thư mục> [--sync-script apps/gate/dist/client/sync.js]'
 
+/** U+FEFF, written as a number so the source has no invisible character. */
+const BYTE_ORDER_MARK = 0xfeff
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /** Exit codes: 0 ok, 1 content or validation error, 2 usage error. */
 export async function runCli(argv: string[], io: CliIO = console): Promise<number> {
   let values: { page?: string; commit?: string; out?: string; 'sync-script'?: string }
@@ -29,7 +36,7 @@ export async function runCli(argv: string[], io: CliIO = console): Promise<numbe
       },
     }))
   } catch (error) {
-    io.error((error as Error).message)
+    io.error(errorMessage(error))
     io.error(USAGE)
     return 2
   }
@@ -49,12 +56,13 @@ export async function runCli(argv: string[], io: CliIO = console): Promise<numbe
   try {
     const pageJsonPath = path.join(pageDir, 'page.json')
     // A UTF-8 BOM (added by some Windows editors) is stripped and accepted; the content repo validator does the same.
-    const text = (await readFile(pageJsonPath, 'utf8')).replace(/^﻿/, '')
+    const content = await readFile(pageJsonPath, 'utf8')
+    const text = content.charCodeAt(0) === BYTE_ORDER_MARK ? content.slice(1) : content
     let raw: unknown
     try {
       raw = JSON.parse(text)
     } catch (error) {
-      io.error(`page.json không phải JSON hợp lệ (${pageJsonPath}): ${(error as Error).message}`)
+      io.error(`page.json không phải JSON hợp lệ (${pageJsonPath}): ${errorMessage(error)}`)
       return 1
     }
     const parsed = PageMetaSchema.safeParse(raw)
@@ -84,7 +92,7 @@ export async function runCli(argv: string[], io: CliIO = console): Promise<numbe
     if (error instanceof PrepareSiteError) {
       io.error(error.message)
     } else {
-      io.error(`Lỗi khi chuẩn bị trang "${slug}": ${(error as Error).message}`)
+      io.error(`Lỗi khi chuẩn bị trang "${slug}": ${errorMessage(error)}`)
     }
     return 1
   }

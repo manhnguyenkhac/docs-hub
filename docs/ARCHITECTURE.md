@@ -128,7 +128,7 @@ docs-hub-content/
 - Bắt buộc: `title`, `type` (`runbook | guide | handbook | app | note | other`), `project`, `status` (`active | archived | draft`).
 - Quyền truy cập **không** nằm trong Git (xem §5).
 - Slug: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`; cấm `main`, `www`, `hub`, `api`.
-- `site/`: ở gốc không được có `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường; `_headers` vẫn dùng được); không có symlink; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` không dùng được khi `site/` có `ngsw.json` (service worker Angular). `prepare-site` kiểm tra các luật này lúc deploy (D-42).
+- `site/`: ở gốc không được có `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường; `_headers` vẫn dùng được); không có symlink; không có file bí mật thường gặp ở mọi cấp (biến môi trường `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`, khoá SSH `id_rsa`…, vì wrangler tải cả dotfile lên); tên có `\`, ký tự điều khiển hoặc kết thúc bằng dấu chấm/khoảng trắng; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` không dùng được khi `site/` có `ngsw.json` (service worker Angular). `prepare-site` kiểm tra các luật này lúc deploy (D-42).
 
 ## 4. Luồng dữ liệu
 
@@ -152,7 +152,7 @@ docs-hub-content/
    `npm run prepare-site -w @docs-hub/gate -- --page <content>/pages/<slug> --commit <sha> --out apps/gate/site --sync-script apps/gate/dist/client/sync.js`
    (đường dẫn tương đối tính từ thư mục gọi lệnh; mã thoát 0 = xong, 1 = lỗi nội dung, 2 = sai tham số). Công cụ:
    - đọc `page.json` (bỏ BOM UTF-8 ở đầu nếu có) và kiểm tra bằng `PageMetaSchema` — đây là bước kiểm tra chính thức; slug lấy từ tên thư mục;
-   - kiểm tra **trước khi ghi bất cứ gì**: slug, commit SHA đủ 40 ký tự, luật `site/` ở §3 (tên dành riêng ở gốc, symlink, file đặc biệt, `entry` tồn tại đúng hoa thường, luật `spa`, `ngsw.json`), thư mục đầu ra chưa có hoặc đang trống và không chồng lên `site/`; `sync: true` mà không có `--sync-script` thì dừng (không bao giờ deploy thiếu script);
+   - kiểm tra **trước khi ghi bất cứ gì**: slug, commit SHA đủ 40 ký tự, luật `site/` ở §3 (tên dành riêng ở gốc, symlink, file đặc biệt, file bí mật, tên không an toàn, `entry` tồn tại đúng hoa thường, luật `spa`, `ngsw.json`, file HTML UTF-16/UTF-32 khi `sync: true`), thư mục đầu ra chưa có hoặc đang trống và không chồng lên `site/`; `sync: true` mà không có `--sync-script` thì dừng (không bao giờ deploy thiếu script);
    - copy `site/` giữ nguyên từng byte; nếu `sync: true` thì chèn `<script src="/__hub/sync.js"></script>` ngay sau thẻ `<head …>` của mọi file `.html`/`.htm`. Không có `<head>` thì chèn sau BOM, `<!DOCTYPE>`, chú thích và thẻ `<html …>` (chèn trước `<!DOCTYPE>` sẽ đẩy trang sang quirks mode). Quét theo byte, không giải mã, không cần thư viện HTML; file UTF-16/UTF-32 bị từ chối;
    - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ, và `/__hub/sync.js` khi `sync: true`. Đây là hai file tĩnh: Function bắt mọi đường dẫn `functions/__hub/[[path]].ts` (T3.2/T5.2) phải chuyển `__hub/page.json` và `__hub/sync.js` sang file tĩnh bằng `next()`, nếu không gate mất nguồn lấy slug;
    - `spa: false`: giữ `404.html` của trang nếu có, không thì tạo trang 404 tiếng Việt (không chèn `sync.js`); `spa: true`: không có `404.html`, Pages tự trả `/index.html` cho đường dẫn lạ.
@@ -174,7 +174,7 @@ Middleware gate chạy trước mọi request (`_routes.json` bao `/*`):
    - `private` → chuyển tới `hub/go/<slug>`. Hub kiểm tra phiên đăng nhập, tạo **vé** (JWT HS256, `aud = slug`, sống 60 s, `jti` dùng một lần) → `/__hub/grant?t=…` trên trang → gate kiểm vé, ghi `jti` đã dùng, đặt cookie chủ sở hữu (7 ngày).
    - `password` → form mật khẩu (HTML do gate trả) → `POST /__hub/login` → giới hạn số lần thử → so khớp → cookie 30 ngày.
    - `link` → `?k=<token>`: băm token, tra `share_links` (chưa hết hạn, chưa thu hồi) → cookie tới hạn của link (tối đa 7 ngày) → chuyển hướng bỏ `k` khỏi URL.
-4. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, CSP `frame-ancestors` chỉ cho hub. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In).
+4. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, CSP `frame-ancestors` chỉ cho hub. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In). Trang được dùng `_headers`, nên gate **đặt đè** (`set`) bốn header đầu, gửi `frame-ancestors` thành một header CSP riêng (không thay CSP của trang) và bỏ `Set-Cookie`, `Access-Control-Allow-*` do file tĩnh trả về.
 5. Ghi `access_log` cho request tài liệu HTML của trang không công khai.
 6. Khi vượt hạn mức Pages Functions, project đặt **fail closed**: trả lỗi, không phục vụ file.
 

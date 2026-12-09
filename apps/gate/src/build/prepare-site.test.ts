@@ -219,6 +219,9 @@ describe('prepareSite', () => {
     await expect(prepareSite(options({ outDir: siteDir }))).rejects.toThrow(PrepareSiteError)
     await expect(prepareSite(options({ outDir: path.join(siteDir, 'out') }))).rejects.toThrow(PrepareSiteError)
     await expect(prepareSite(options({ outDir: path.dirname(siteDir) }))).rejects.toThrow(PrepareSiteError)
+    // A child named "..out" is still inside site/.
+    await expect(prepareSite(options({ outDir: path.join(siteDir, '..out') }))).rejects.toThrow(/trùng/)
+    expect(await readdir(siteDir)).toEqual(['index.html'])
 
     await rm(outDir, { recursive: true })
     await mkdir(outDir)
@@ -229,6 +232,37 @@ describe('prepareSite', () => {
     await writeTree(siteDir, { 'index.html': PAGE, 'docs/utf16.html': Buffer.from(PAGE, 'utf16le') })
     const meta = { entry: 'index.html', spa: false, sync: true }
     await expect(prepareSite(options({ meta, syncScriptPath }))).rejects.toThrow(/docs\/utf16\.html/)
+    expect(await outExists()).toBe(false)
+  })
+
+  it('does not count an HTML file that already has the sync tag as injected', async () => {
+    const tagged = PAGE.replace('<head>', `<head>${SYNC_SCRIPT_TAG}`)
+    await writeTree(siteDir, { 'index.html': tagged, 'b.html': PAGE })
+    const meta = { entry: 'index.html', spa: false, sync: true }
+    await expect(prepareSite(options({ meta, syncScriptPath }))).resolves.toMatchObject({ htmlFiles: 2, injected: 1 })
+    expect(await readFile(path.join(outDir, 'index.html'), 'utf8')).toBe(tagged)
+  })
+
+  it.each([
+    ['.env', { '.env': 'TOKEN=x' }],
+    ['nested .env.local', { 'docs/.env.local': 'TOKEN=x' }],
+    ['.npmrc', { 'assets/.npmrc': '//registry/:_authToken=x' }],
+    ['id_rsa', { 'keys/id_rsa': 'x' }],
+  ])('rejects the secret file %s and writes nothing', async (_case, files) => {
+    await writeTree(siteDir, { 'index.html': PAGE, ...files })
+    await expect(prepareSite(options())).rejects.toThrow(/bí mật/)
+    expect(await outExists()).toBe(false)
+  })
+
+  // Windows cannot create these names; the Linux CI runner can, as can Git trees made through the API.
+  it.skipIf(process.platform === 'win32').each([
+    ['a backslash', '__hub\\page.json'],
+    ['a control character', 'a\nb.html'],
+    ['a trailing dot', 'docs.'],
+  ])('rejects a name with %s and writes nothing', async (_case, name) => {
+    await writeTree(siteDir, { 'index.html': PAGE, [name]: 'x' })
+    await expect(prepareSite(options())).rejects.toThrow(/Tên không hợp lệ/)
+    expect(await outExists()).toBe(false)
   })
 
   it('copies and injects a large HTML file end to end', async () => {

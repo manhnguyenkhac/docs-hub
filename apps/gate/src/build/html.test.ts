@@ -47,6 +47,13 @@ describe('injectSyncScript', () => {
     expect(inject(html)).toBe(`<!DOCTYPE html><!-- <head> is below --><html><head>${TAG}<title>A</title></head></html>`)
   })
 
+  it.each(['<!-->', '<!--->', '<!---->'])('treats %s as a complete comment', (comment) => {
+    const html = `${comment}<!DOCTYPE html><html><head><title>A</title></head><body>--></body></html>`
+    expect(inject(html)).toBe(
+      `${comment}<!DOCTYPE html><html><head>${TAG}<title>A</title></head><body>--></body></html>`,
+    )
+  })
+
   it('skips a processing instruction before the document', () => {
     expect(inject('<?xml version="1.0"?>\n<html><head></head></html>')).toBe(
       `<?xml version="1.0"?>\n<html><head>${TAG}</head></html>`,

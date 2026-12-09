@@ -2,19 +2,21 @@
 // (docs/ARCHITECTURE.md §4.3, D-42). Every check runs before anything is written, and anything that
 // could bypass or confuse the gate is refused (default deny, D-20).
 import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   COMMIT_SHA_PATTERN,
   HUB_DIR,
   isReservedSiteName,
+  isSecretSiteName,
+  isUnsafeSiteSegment,
   isValidSlug,
   PAGE_INFO_FILE,
   type PageInfo,
   type PageMeta,
   SYNC_SCRIPT_FILE,
 } from '@docs-hub/shared'
-import { injectSyncScript, UnsupportedEncodingError } from './html.ts'
+import { ENCODING_PREFIX_LENGTH, injectSyncScript, isUnsupportedEncoding } from './html.ts'
 import { notFoundPage } from './not-found.ts'
 
 export interface PrepareSiteOptions {
@@ -69,7 +71,9 @@ interface SiteTree {
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+  // A child folder may be named `..out`: only `..` itself or `../…` leaves the parent.
+  const leaves = relative === '..' || relative.startsWith(`..${path.sep}`)
+  return relative === '' || (!leaves && !path.isAbsolute(relative))
 }
 
 async function exists(target: string): Promise<boolean> {
@@ -92,6 +96,14 @@ async function scanSite(siteDir: string): Promise<SiteTree> {
       if (relativeDir === '' && isReservedSiteName(name)) {
         const reason = RESERVED_REASONS[name.toLowerCase()] ?? 'là tên dành riêng'
         throw new PrepareSiteError(`site/ không được có "${name}" ở gốc: tên này ${reason}.`)
+      }
+      if (isUnsafeSiteSegment(name)) {
+        throw new PrepareSiteError(
+          `Tên không hợp lệ trong site/ (có dấu \\, ký tự điều khiển, hoặc kết thúc bằng dấu chấm/khoảng trắng): ${JSON.stringify(relative)}`,
+        )
+      }
+      if (isSecretSiteName(name)) {
+        throw new PrepareSiteError(`site/ không được có file bí mật (sẽ bị công khai cùng trang): ${relative}`)
       }
       const info = await lstat(path.join(siteDir, relative))
       if (info.isSymbolicLink()) {
@@ -162,6 +174,27 @@ async function checkSyncScript(options: PrepareSiteOptions): Promise<void> {
   if (!info?.isFile()) throw new PrepareSiteError(`${missing} Không đọc được: ${options.syncScriptPath}`)
 }
 
+/** With sync: true every HTML file gets the ASCII tag, so UTF-16/UTF-32 files are refused before writing. */
+async function checkHtmlEncodings(siteDir: string, options: PrepareSiteOptions, tree: SiteTree): Promise<void> {
+  if (!options.meta.sync) return
+  const prefix = new Uint8Array(ENCODING_PREFIX_LENGTH)
+  for (const file of tree.files) {
+    if (!HTML_FILE.test(file)) continue
+    const handle = await open(path.join(siteDir, file), 'r')
+    let read: number
+    try {
+      ;({ bytesRead: read } = await handle.read(prefix, 0, prefix.length, 0))
+    } finally {
+      await handle.close()
+    }
+    if (isUnsupportedEncoding(prefix.subarray(0, read))) {
+      throw new PrepareSiteError(
+        `Không chèn được sync.js vào ${file}: file HTML mã hoá UTF-16/UTF-32, hãy lưu lại dạng UTF-8.`,
+      )
+    }
+  }
+}
+
 /** Builds the deploy folder for one page. Validation errors leave `outDir` untouched. */
 export async function prepareSite(options: PrepareSiteOptions): Promise<PrepareSiteResult> {
   const { slug, commit, meta } = options
@@ -175,6 +208,7 @@ export async function prepareSite(options: PrepareSiteOptions): Promise<PrepareS
   await checkFolders(siteDir, outDir)
   const tree = await scanSite(siteDir)
   checkMeta(options, tree)
+  await checkHtmlEncodings(siteDir, options, tree)
 
   // Only now write anything.
   await mkdir(outDir, { recursive: true })
@@ -188,17 +222,8 @@ export async function prepareSite(options: PrepareSiteOptions): Promise<PrepareS
     if (isHtml) htmlFiles++
     if (isHtml && meta.sync) {
       const input = await readFile(source)
-      let output: Uint8Array
-      try {
-        output = injectSyncScript(input)
-      } catch (error) {
-        if (error instanceof UnsupportedEncodingError) {
-          throw new PrepareSiteError(
-            `Không chèn được sync.js vào ${file}: file HTML mã hoá UTF-16/UTF-32, hãy lưu lại dạng UTF-8.`,
-          )
-        }
-        throw error
-      }
+      // Encodings were checked above; the file is unchanged when it already has the tag.
+      const output = injectSyncScript(input)
       if (output !== input) injected++
       await writeFile(target, output, { flag: 'wx' })
     } else {
