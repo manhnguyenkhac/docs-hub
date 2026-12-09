@@ -30,7 +30,12 @@ export const PageMetaSchema = z
       )
       .default('index.html')
       .describe('File mở đầu tiên, tương đối với site/ (dùng dấu /, không có "..").'),
-    spa: z.boolean().default(false).describe('true: đường dẫn lạ trả về entry (ứng dụng một trang).'),
+    spa: z
+      .boolean()
+      .default(false)
+      .describe(
+        'true: ứng dụng một trang; đường dẫn lạ trả về index.html (cần entry = index.html và site/ không có 404.html ở gốc).',
+      ),
     sync: z.boolean().default(false).describe('true: hub sao lưu và đồng bộ dữ liệu trình duyệt của trang.'),
   })
   .meta({ title: 'docs-hub page.json', description: 'Thông tin mô tả một trang trong docs-hub-content.' })

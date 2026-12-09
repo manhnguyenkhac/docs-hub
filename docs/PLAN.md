@@ -61,7 +61,7 @@
 
 ## M3 — Gate: phục vụ trang và phân quyền
 
-- [ ] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`.
+- [~] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`. #10
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
       Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh.
