@@ -6,3 +6,5 @@ export const SYNC_E2E_ORIGIN = `http://127.0.0.1:${SYNC_E2E_PORT}`
 export const TEST_COOKIE = 'dhtest'
 export const TEST_ROLES = ['owner', 'viewer', 'missing', 'broken'] as const
 export type TestRole = (typeof TEST_ROLES)[number]
+/** Extra exclusions of the `/?exclude=1` variant of the sample app, as prepare-site would write them from page.json. */
+export const E2E_PAGE_EXCLUDE = { localStorage: ['sample:settings'], indexedDB: ['sample-cache'] }

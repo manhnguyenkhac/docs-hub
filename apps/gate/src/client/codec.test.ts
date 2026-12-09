@@ -6,6 +6,7 @@ import {
   decodeValue,
   encodeValue,
   encodeValueAsync,
+  jsonStringBytes,
   PayloadTooLargeError,
   SyncCodecError,
 } from './codec'
@@ -194,5 +195,31 @@ describe('codec', () => {
     }
     expect(() => encodeValue({ blob }, createEncodeContext(1_000))).toThrow(PayloadTooLargeError)
     expect(read).toBe(false)
+  })
+
+  it('jsonStringBytes is at least the UTF-8 length of the JSON-encoded string', () => {
+    const samples = [
+      '',
+      'abc',
+      'Tiếng Việt có dấu',
+      '漢字かな',
+      '😀 emoji',
+      'quote " and \\ slash',
+      'tab\tnew\nline\u0001',
+    ]
+    for (const sample of samples) {
+      const exact = new TextEncoder().encode(JSON.stringify(sample)).byteLength
+      expect(jsonStringBytes(sample)).toBeGreaterThanOrEqual(exact)
+    }
+    expect(jsonStringBytes('abc')).toBe(5)
+    expect(jsonStringBytes('ệ'.repeat(1_000))).toBe(3_002)
+  })
+
+  it('non-ASCII strings hit the size limit while encoding, before serialization', () => {
+    // 400 000 Vietnamese characters are 1.2 MB of UTF-8 but only 400 000 UTF-16 code units.
+    expect(() => encodeValue({ note: 'ệ'.repeat(400_000) }, createEncodeContext(1_000_000))).toThrow(
+      PayloadTooLargeError,
+    )
+    expect(() => encodeValue({ note: 'a'.repeat(400_000) }, createEncodeContext(1_000_000))).not.toThrow()
   })
 })

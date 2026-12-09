@@ -3,7 +3,8 @@ import { SYNC_MARKER_HEADER, SYNC_META_HEADER, SYNC_SNAPSHOT_PATH, type SyncUplo
 import { type PreparedSnapshot, sha256Hex } from './payload'
 import { fetchSyncState, isRetryableStatus, parseSyncState, uploadSnapshot } from './transport'
 
-const latest = { id: 12, createdAt: 1_765_000_000_000, checksum: 'ab'.repeat(32), size: 10, deviceId: 'dev-a' }
+const DEVICE_A = '0f8fad5b-d9cb-469f-a165-70867728950e'
+const latest = { id: 12, createdAt: 1_765_000_000_000, checksum: 'ab'.repeat(32), size: 10, deviceId: DEVICE_A }
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -32,7 +33,7 @@ function metaOf(call: FetchCall | undefined): SyncUploadMeta {
   return JSON.parse(headersOf(call)[SYNC_META_HEADER] ?? 'null') as SyncUploadMeta
 }
 
-const ids = { deviceId: 'dev-a', baseVersion: 3 }
+const ids = { deviceId: DEVICE_A, baseVersion: 3 }
 
 describe('parseSyncState', () => {
   it('accepts {v:1, enabled:true, latest:null} and a full latest', () => {
@@ -46,6 +47,9 @@ describe('parseSyncState', () => {
     expect(parseSyncState({ v: 1, enabled: true, latest: { ...latest, id: undefined } })).toBeNull()
     expect(parseSyncState({ v: 1, enabled: true, latest: { ...latest, id: 's1' } })).toBeNull()
     expect(parseSyncState({ v: 1, enabled: true, latest: { ...latest, size: '10' } })).toBeNull()
+    for (const deviceId of ['', 'dev-a', `${DEVICE_A} `, DEVICE_A.toUpperCase(), 'x'.repeat(10_000)]) {
+      expect(parseSyncState({ v: 1, enabled: true, latest: { ...latest, deviceId } })).toBeNull()
+    }
     expect(parseSyncState({ v: 1, enabled: true })).toBeNull()
     expect(parseSyncState('<!doctype html>')).toBeNull()
     expect(parseSyncState(null)).toBeNull()
@@ -107,7 +111,7 @@ describe('uploadSnapshot', () => {
       checksum: snap.checksum,
       chunkSize: snap.size,
       chunkChecksum: snap.checksum,
-      deviceId: 'dev-a',
+      deviceId: DEVICE_A,
       baseVersion: 3,
       createdAt: snap.createdAt,
       reason: 'start',

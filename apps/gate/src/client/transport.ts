@@ -1,6 +1,7 @@
 // HTTP side of sync.js: the state check and the chunked snapshot upload (docs/ARCHITECTURE.md §4.6).
 // No zod here (D-45): responses are checked by hand so the injected script stays small and CSP-friendly.
 import {
+  SYNC_DEVICE_ID_PATTERN,
   SYNC_DISABLED_STATUSES,
   SYNC_KEEPALIVE_MAX_BYTES,
   SYNC_MARKER_HEADER,
@@ -38,7 +39,8 @@ export function parseSyncState(json: unknown): SyncState | null {
     !isRecord(latest) ||
     !isId(latest.id) ||
     !nonEmpty(latest.checksum) ||
-    !nonEmpty(latest.deviceId) ||
+    typeof latest.deviceId !== 'string' ||
+    !SYNC_DEVICE_ID_PATTERN.test(latest.deviceId) ||
     typeof latest.createdAt !== 'number' ||
     !Number.isFinite(latest.createdAt) ||
     typeof latest.size !== 'number' ||
@@ -60,8 +62,9 @@ export function parseSyncState(json: unknown): SyncState | null {
 }
 
 /**
- * Network errors and 5xx are worth retrying; any other non-2xx answer (401, 403, 404, 405, 410, …) means the
- * endpoints are not there for this session, so sync turns itself off.
+ * For GET /__hub/sync/state: network errors and 5xx are worth retrying; any other non-2xx answer (401, 403, 404,
+ * 405, 410, but also 408 or 429) means the endpoints are not there for this session, so sync turns itself off until
+ * the next page open (owner decision for D-45: retry only network errors and 5xx). Uploads use `failure()` below.
  */
 export function isRetryableStatus(status: number): boolean {
   return status === 0 || status >= 500

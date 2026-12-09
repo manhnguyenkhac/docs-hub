@@ -1,29 +1,25 @@
-// Reads the page's localStorage and every IndexedDB database into a snapshot payload.
-import {
-  type DatabaseDump,
-  type EncodedValue,
-  type IndexDump,
-  type SnapshotPayload,
-  type StoreDump,
-  SYNC_META_DB,
-} from '../sync-protocol'
+// Reads the page's localStorage and every IndexedDB database into a snapshot payload, minus excluded storage.
+import type { DatabaseDump, EncodedValue, IndexDump, SnapshotPayload, StoreDump } from '../sync-protocol'
 import { type EncodeContext, encodeValue, finishEncoding } from './codec'
+import { createExcludeMatcher, type ExcludeMatcher } from './exclude'
+
+const DEFAULT_EXCLUDE = createExcludeMatcher()
 
 const BATCH = 500
 
-export function readLocalStorage(storage: Storage): [string, string][] {
+export function readLocalStorage(storage: Storage, exclude: ExcludeMatcher = DEFAULT_EXCLUDE): [string, string][] {
   const entries: [string, string][] = []
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i)
-    if (key === null) continue
+    if (key === null || exclude.localStorageKey(key)) continue
     entries.push([key, storage.getItem(key) ?? ''])
   }
   return entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
 }
 
 /** Cheap change check for writes that bypass the patched methods (e.g. `localStorage.foo = 'x'`). */
-export function localStorageFingerprint(storage: Storage): string {
-  return JSON.stringify(readLocalStorage(storage))
+export function localStorageFingerprint(storage: Storage, exclude: ExcludeMatcher = DEFAULT_EXCLUDE): string {
+  return JSON.stringify(readLocalStorage(storage, exclude))
 }
 
 function requestResult<T>(request: IDBRequest<T>): Promise<T> {
@@ -108,13 +104,13 @@ async function readDatabase(factory: IDBFactory, name: string, ctx: EncodeContex
 export async function readIndexedDB(
   factory: IDBFactory,
   ctx: EncodeContext,
-  skip: ReadonlySet<string> = new Set([SYNC_META_DB]),
+  exclude: ExcludeMatcher = DEFAULT_EXCLUDE,
 ): Promise<DatabaseDump[]> {
   if (typeof factory.databases !== 'function') return []
   const infos = await factory.databases()
   const names = infos
     .map((info) => info.name)
-    .filter((name): name is string => typeof name === 'string' && !skip.has(name))
+    .filter((name): name is string => typeof name === 'string' && !exclude.database(name))
     .sort()
   const dumps: DatabaseDump[] = []
   for (const name of names) {
@@ -127,14 +123,15 @@ export async function readIndexedDB(
 export async function collectSnapshot(
   win: Window,
   ctx: EncodeContext,
+  exclude: ExcludeMatcher = DEFAULT_EXCLUDE,
 ): Promise<{ payload: SnapshotPayload; fingerprint: string }> {
   let localStorageEntries: [string, string][] = []
   try {
-    localStorageEntries = readLocalStorage(win.localStorage)
+    localStorageEntries = readLocalStorage(win.localStorage, exclude)
   } catch {
     // localStorage can be blocked by the browser; IndexedDB may still work.
   }
-  const indexedDB = await readIndexedDB(win.indexedDB, ctx)
+  const indexedDB = await readIndexedDB(win.indexedDB, ctx, exclude)
   await finishEncoding(ctx)
   return {
     payload: { v: 1, localStorage: localStorageEntries, indexedDB },

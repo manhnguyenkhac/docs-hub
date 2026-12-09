@@ -63,6 +63,7 @@
 
 - [ ] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`.
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
+      Lưu ý (từ T5.1): `SYNC_SCRIPT_PATH` (`/__hub/sync.js`, `apps/gate/src/sync-protocol.ts`) trùng `SYNC_SCRIPT_FILE` của T3.1: khi gộp, suy một hằng từ hằng kia hoặc thêm test `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`. Trước khi bật `sync: true` cho trang nào: ghi thuộc tính `data-sync-exclude` từ một trường mới của `page.json` (cần chủ duyệt; ARCHITECTURE §4.6 "Loại trừ").
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
       Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh.
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
@@ -102,10 +103,10 @@
       Xong khi: test trên trình duyệt với app mẫu dùng cả hai loại lưu trữ; dữ liệu Blob và Date giữ đúng kiểu.
 - [ ] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản.
       Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra.
-      Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; thêm migration cho lượt upload dở dang (`upload_id`, `completed_at`); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật.
+      Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; thêm migration cho lượt upload dở dang (`upload_id`, `completed_at`); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật; `OPTIONS` không trả header `Access-Control-*`, chỉ nhận phiên chủ sở hữu; kiểm `deviceId` là UUID; chốt hạn mức byte mỗi trang để sync không làm đầy D1 của gate, và mã hoá chunk (AES-GCM) hay ghi DECISIONS chấp nhận dữ liệu rõ.
 - [ ] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột.
       Xong khi: e2e hai trình duyệt: dữ liệu nhập ở máy A hiện ở máy B; sửa đồng thời thì bản mới hơn thắng, có thông báo, bản thua còn trong lịch sử.
-      Lưu ý: thay chốt chặn `needs-restore` của `sync.js` (T5.1) bằng khôi phục thật.
+      Lưu ý: thay chốt chặn `needs-restore` của `sync.js` (T5.1) bằng khôi phục thật (hiện `sync.js` gỡ hết bản vá khi `needs-restore`, cần bật lại sau khi khôi phục); không ghi hay xoá khoá/DB bị loại trừ (`SYNC_DEFAULT_EXCLUDE` + `data-sync-exclude`).
 - [ ] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu.
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
 - [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).

@@ -81,6 +81,9 @@ function setup(opts: { meta?: Partial<SyncMeta>; size?: number; chunks?: number 
         return result
       }
     },
+    setUploadResult(fn: (id: number) => Promise<UploadResult>) {
+      uploadResult = () => fn(nextId++)
+    },
     succeedUploads() {
       uploadResult = async () => ({ ok: true, id: nextId++, duplicate: false })
     },
@@ -228,6 +231,65 @@ describe('sync loop', () => {
     await t.loop.flush('hidden')
     expect(t.uploads).toHaveLength(2)
     expect(t.events.at(-1)).toEqual({ type: 'unchanged', reason: 'hidden' })
+  })
+
+  it('flush sends a newer snapshot at once while an older upload is in flight, and keeps the newer as lastPushed', async () => {
+    const t = setup()
+    await t.loop.start(enabled)
+    await t.advance(MIN_PUSH_INTERVAL_MS)
+    const releases: (() => void)[] = []
+    t.setUploadResult(
+      (id) => new Promise<UploadResult>((resolve) => releases.push(() => resolve({ ok: true, id, duplicate: false }))),
+    )
+    t.write('v1')
+    await t.advance(PREPARE_DEBOUNCE_MS)
+    const interval = t.loop.tick()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.uploads.map((u) => [u.reason, u.checksum])).toEqual([
+      ['start', 'sum-v0'],
+      ['interval', 'sum-v1'],
+    ])
+
+    t.setContent('v2')
+    t.setLsChanged()
+    const flushed = t.loop.flush('pagehide')
+    await vi.advanceTimersByTimeAsync(0)
+    // Sent without waiting for the interval upload, with keepalive.
+    expect(t.uploads.at(-1)).toMatchObject({ reason: 'pagehide', checksum: 'sum-v2', keepalive: true })
+    expect(t.uploads).toHaveLength(3)
+
+    // The newer upload finishes first, the older one last: lastPushed stays on the newer snapshot.
+    releases[1]?.()
+    await flushed
+    releases[0]?.()
+    await interval
+    expect(t.saved.at(-1)).toMatchObject({ lastPushed: { checksum: 'sum-v2' } })
+    t.succeedUploads()
+    await t.loop.flush('hidden')
+    expect(t.events.at(-1)).toEqual({ type: 'unchanged', reason: 'hidden' })
+    expect(t.uploads).toHaveLength(3)
+  })
+
+  it('an interval push waits for the upload in flight instead of running in parallel', async () => {
+    const t = setup()
+    const releases: (() => void)[] = []
+    t.setUploadResult(
+      (id) => new Promise<UploadResult>((resolve) => releases.push(() => resolve({ ok: true, id, duplicate: false }))),
+    )
+    const started = t.loop.start(enabled)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.uploads).toHaveLength(1)
+    t.write('v1')
+    await t.advance(PREPARE_DEBOUNCE_MS + MIN_PUSH_INTERVAL_MS)
+    const interval = t.loop.tick()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.uploads).toHaveLength(1)
+    releases[0]?.()
+    await started
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.uploads.map((u) => u.checksum)).toEqual(['sum-v0', 'sum-v1'])
+    releases[1]?.()
+    await interval
   })
 
   it('flush with nothing changed emits unchanged', async () => {

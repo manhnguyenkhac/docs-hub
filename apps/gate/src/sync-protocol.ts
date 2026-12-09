@@ -29,11 +29,58 @@ export const SYNC_META_DB = '__docs_hub_sync'
 export const SYNC_EVENT = 'docs-hub:sync'
 
 /**
- * Status codes from /__hub/sync/* that mean "sync is not available for this session": sync.js removes its patches
- * and never retries. Every other non-2xx status except 5xx is treated the same way; only network errors and 5xx
- * are retried.
+ * Status codes from POST /__hub/sync/snapshot that mean "sync is not available for this session": sync.js removes
+ * its patches and never retries. Other upload failures (400, 409, 413, 429, 5xx, network errors…) are retried on the
+ * next trigger. GET /__hub/sync/state is stricter: any answer other than 200 with a valid body, a network error or
+ * a 5xx (so also 408 or 429) turns sync off for the rest of the page session; the next page open asks again.
  */
 export const SYNC_DISABLED_STATUSES = [401, 403, 404, 405, 410] as const
+
+/** deviceId format (lowercase UUID from crypto.randomUUID); sync.js, the gate and the state response all check it. */
+export const SYNC_DEVICE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * Storage that is never part of a snapshot. Patterns are globs where `*` matches any run of characters and every
+ * other character matches itself, case-sensitive.
+ */
+export interface SyncExclude {
+  /** localStorage key patterns. */
+  localStorage: string[]
+  /** IndexedDB database name patterns. */
+  indexedDB: string[]
+}
+
+/**
+ * Always excluded: where well-known auth SDKs keep sessions and tokens (Firebase, Supabase, Auth0, Okta, Cognito/
+ * Amplify, MSAL, oidc-client), so credentials never reach D1 or the backup repo. A page adds its own patterns with
+ * SYNC_EXCLUDE_ATTRIBUTE; it cannot remove these.
+ */
+export const SYNC_DEFAULT_EXCLUDE: SyncExclude = {
+  localStorage: [
+    'firebase:authUser:*',
+    'firebase:redirectUser:*',
+    'sb-*-auth-token*',
+    '@@auth0spajs@@*',
+    'okta-token-storage*',
+    'CognitoIdentityServiceProvider.*',
+    'msal.*',
+    '*-accesstoken-*',
+    '*-refreshtoken-*',
+    '*-idtoken-*',
+    'oidc.user:*',
+  ],
+  indexedDB: ['firebaseLocalStorageDb'],
+}
+
+/**
+ * Attribute of the injected `<script src="/__hub/sync.js">` with the page's own exclusions: JSON
+ * `{"localStorage":[…],"indexedDB":[…]}` (both optional). prepare-site writes it from page.json. When the attribute
+ * is present but invalid, sync.js does not run at all (fail closed).
+ */
+export const SYNC_EXCLUDE_ATTRIBUTE = 'data-sync-exclude'
+/** Limits of SYNC_EXCLUDE_ATTRIBUTE: patterns per list and characters per pattern. */
+export const SYNC_EXCLUDE_MAX_PATTERNS = 50
+export const SYNC_EXCLUDE_MAX_PATTERN_LENGTH = 200
 
 export const SYNC_PUSH_REASONS = ['start', 'interval', 'hidden', 'pagehide'] as const
 export type SyncPushReason = (typeof SYNC_PUSH_REASONS)[number]

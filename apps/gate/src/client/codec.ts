@@ -62,6 +62,26 @@ function grow(ctx: EncodeContext, bytes: number): void {
   if (ctx.size > ctx.maxSize) throw new PayloadTooLargeError(ctx.size)
 }
 
+const PLAIN_ASCII = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/
+
+/**
+ * UTF-8 bytes of a string once JSON-encoded, quotes included (an upper bound: every escape counts 6 bytes), so the
+ * 20 MB limit triggers before a large non-ASCII dataset is fully encoded and serialized.
+ */
+export function jsonStringBytes(value: string): number {
+  if (PLAIN_ASCII.test(value)) return value.length + 2
+  let bytes = 2
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x22 || code === 0x5c) bytes += 6
+    else if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    // A surrogate half is half of a 4-byte pair (or a 6-byte escape when lone): 3 is close enough either way.
+    else bytes += 3
+  }
+  return bytes
+}
+
 function encodeNumber(value: number): EncodedValue {
   if (Number.isNaN(value)) return { $t: 'number', v: 'NaN' }
   if (value === Number.POSITIVE_INFINITY) return { $t: 'number', v: 'Infinity' }
@@ -91,7 +111,7 @@ export function encodeValue(value: unknown, ctx: EncodeContext): EncodedValue {
 function encodeInner(value: unknown, ctx: EncodeContext, ancestors: Set<object>): EncodedValue {
   switch (typeof value) {
     case 'string':
-      grow(ctx, value.length + 2)
+      grow(ctx, jsonStringBytes(value))
       return value
     case 'boolean':
       grow(ctx, 5)
@@ -135,7 +155,7 @@ function encodeObject(value: object, ctx: EncodeContext, ancestors: Set<object>)
     case 'Object': {
       const out: EncodedObject = {}
       for (const key of Object.keys(value)) {
-        grow(ctx, key.length + 4)
+        grow(ctx, jsonStringBytes(key) + 2)
         Object.defineProperty(out, key, {
           value: encodeInner((value as Record<string, unknown>)[key], ctx, ancestors),
           enumerable: true,

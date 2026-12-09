@@ -1,14 +1,22 @@
 // Entry of /__hub/sync.js, injected first in <head> of pages with `sync: true` (docs/ARCHITECTURE.md §4.6, D-45).
 // It must never throw into the page and never delay it: patches are installed synchronously, everything else
 // runs asynchronously.
-import { SYNC_EVENT, SYNC_MAX_PAYLOAD_BYTES, type SyncEventDetail } from '../sync-protocol'
+import {
+  SYNC_EVENT,
+  SYNC_EXCLUDE_ATTRIBUTE,
+  SYNC_MAX_PAYLOAD_BYTES,
+  type SyncEventDetail,
+  type SyncExclude,
+} from '../sync-protocol'
 import { captureTargetsOf, installCapture } from './capture'
 import { createEncodeContext } from './codec'
 import { collectSnapshot, localStorageFingerprint } from './collect'
-import { createSyncLoop, MIN_PUSH_INTERVAL_MS, RECONCILE_INTERVAL_MS } from './loop'
+import { connect } from './connect'
+import { createExcludeMatcher, parseExcludeAttribute } from './exclude'
+import { createSyncLoop, RECONCILE_INTERVAL_MS } from './loop'
 import { createMetaStore } from './meta'
 import { preparePayload } from './payload'
-import { fetchSyncState, isRetryableStatus, uploadSnapshot } from './transport'
+import { fetchSyncState, uploadSnapshot } from './transport'
 
 const BOOT_KEY = Symbol.for('docs-hub.sync')
 
@@ -31,16 +39,17 @@ function canRun(win: Window): boolean {
   }
 }
 
-function boot(win: Window & typeof globalThis): void {
+function boot(win: Window & typeof globalThis, extraExclude: SyncExclude): void {
   Object.defineProperty(win, BOOT_KEY, { value: true })
   const doc = win.document
   const fetchFn = win.fetch.bind(win)
   const metaStore = createMetaStore(win.indexedDB)
+  const exclude = createExcludeMatcher(extraExclude)
   const dispatch = (detail: SyncEventDetail) => win.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail }))
 
   const readFingerprint = () => {
     try {
-      return localStorageFingerprint(win.localStorage)
+      return localStorageFingerprint(win.localStorage, exclude)
     } catch {
       return ''
     }
@@ -51,7 +60,11 @@ function boot(win: Window & typeof globalThis): void {
   const loop = createSyncLoop({
     async prepare(gen) {
       const createdAt = Date.now()
-      const { payload, fingerprint: taken } = await collectSnapshot(win, createEncodeContext(SYNC_MAX_PAYLOAD_BYTES))
+      const { payload, fingerprint: taken } = await collectSnapshot(
+        win,
+        createEncodeContext(SYNC_MAX_PAYLOAD_BYTES),
+        exclude,
+      )
       fingerprint = taken
       return preparePayload(payload, gen, createdAt)
     },
@@ -65,8 +78,9 @@ function boot(win: Window & typeof globalThis): void {
     isVisible: () => doc.visibilityState === 'visible',
     now: () => Date.now(),
     emit(detail) {
-      // The loop stops itself on 401/403/…; remove the patches and listeners too.
-      if (detail.type === 'disabled') teardown()
+      // The loop stops itself on 401/403/… and never pushes after needs-restore (until T5.3): remove the patches,
+      // listeners and the interval too.
+      if (detail.type === 'disabled' || detail.type === 'needs-restore') teardown()
       dispatch(detail)
     },
   })
@@ -91,34 +105,29 @@ function boot(win: Window & typeof globalThis): void {
     interval = undefined
   }
 
-  const connect = async (): Promise<void> => {
-    const { status, state } = await fetchSyncState(fetchFn)
-    if (isRetryableStatus(status)) {
-      // Network error or 5xx: try again when the browser is back online, or in a minute.
-      let retryTimer: ReturnType<typeof setTimeout> | undefined
-      const retry = () => {
-        clearTimeout(retryTimer)
-        win.removeEventListener('online', retry)
-        void connect().catch((error: unknown) => warn('state check failed', error))
-      }
-      win.addEventListener('online', retry)
-      retryTimer = setTimeout(retry, MIN_PUSH_INTERVAL_MS)
-      return
-    }
-    // 401/403/404/405/410, any other answer, an invalid body or enabled: false: not for this session.
-    if (!state?.enabled) {
+  connect({
+    fetchState: () => fetchSyncState(fetchFn),
+    async enable(state) {
+      await loop.start(state)
+      if (!tornDown) interval = setInterval(() => void loop.tick(), RECONCILE_INTERVAL_MS)
+    },
+    disable(status) {
       teardown()
       dispatch({ type: 'disabled', status })
-      return
-    }
-    await loop.start(state)
-    if (!tornDown) interval = setInterval(() => void loop.tick(), RECONCILE_INTERVAL_MS)
-  }
-  void connect().catch((error: unknown) => warn('start failed', error))
+    },
+    stopped: () => tornDown,
+    events: win,
+    warn,
+  }).catch((error: unknown) => warn('start failed', error))
 }
 
 try {
-  if (canRun(window)) boot(window)
+  if (canRun(window)) {
+    // Read synchronously: document.currentScript is only set while this classic script runs.
+    const extra = parseExcludeAttribute(document.currentScript?.getAttribute(SYNC_EXCLUDE_ATTRIBUTE) ?? null)
+    if (extra) boot(window, extra)
+    else warn(`invalid ${SYNC_EXCLUDE_ATTRIBUTE}: sync is off for this page`)
+  }
 } catch (error) {
   warn('disabled after an unexpected error', error)
 }

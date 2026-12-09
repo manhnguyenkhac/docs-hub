@@ -43,10 +43,11 @@ export async function openSampleApp(
   page: Page,
   role: TestRole,
   testId: string = randomUUID(),
+  path = '/',
 ): Promise<string> {
   await setRole(context, role, testId)
   await recordSyncEvents(page)
-  await page.goto(`${SYNC_E2E_ORIGIN}/`)
+  await page.goto(`${SYNC_E2E_ORIGIN}${path}`)
   await expect(page.getByRole('status')).toHaveText('Sẵn sàng')
   return testId
 }
@@ -101,6 +102,23 @@ export async function captured(request: APIRequestContext, testId: string): Prom
 
 export function snapshotPosts(state: CapturedState): CapturedState['requests'] {
   return state.requests.filter((r) => r.method === 'POST')
+}
+
+/**
+ * Checks for `ms` that the test double never receives more snapshot POSTs than `expected`, so a negative check
+ * cannot pass only because an asynchronous upload had not arrived yet.
+ */
+export async function expectNoNewPosts(
+  request: APIRequestContext,
+  testId: string,
+  expected: number,
+  ms = 1_500,
+): Promise<void> {
+  const end = Date.now() + ms
+  do {
+    expect(snapshotPosts(await captured(request, testId))).toHaveLength(expected)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  } while (Date.now() < end)
 }
 
 export function parsePayload(snapshot: CapturedSnapshot): SnapshotPayload {

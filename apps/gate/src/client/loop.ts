@@ -50,6 +50,9 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   let timer: ReturnType<typeof setTimeout> | undefined
   let inflight: { checksum: string; promise: Promise<void> } | null = null
   let lastAttempt = Number.NEGATIVE_INFINITY
+  /** Order of upload attempts, and the latest one whose success was recorded in meta. */
+  let pushSeq = 0
+  let appliedSeq = 0
 
   const emit = (detail: SyncEventDetail) => {
     try {
@@ -116,10 +119,13 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
       return Promise.resolve()
     }
     if (inflight) {
-      // The same snapshot is never sent twice; a newer one waits for the upload in flight.
+      // The same snapshot is never sent twice.
       if (inflight.checksum === snap.checksum) return inflight.promise
-      return inflight.promise.then(() => push(snap, reason, keepalive))
+      // A newer one waits for the upload in flight, except when the page is being hidden or left: then the
+      // continuation might never run, so it is sent at once (the gate dedups by checksum).
+      if (!keepalive) return inflight.promise.then(() => push(snap, reason, keepalive))
     }
+    const seq = ++pushSeq
     lastAttempt = deps.now()
     let result: Promise<UploadResult>
     try {
@@ -132,12 +138,16 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
       .then(
         async (outcome) => {
           if (outcome.ok) {
-            current.lastPushed = { checksum: snap.checksum, id: outcome.id }
-            current.baseVersion = outcome.id
-            try {
-              await deps.saveMeta({ lastPushed: current.lastPushed, baseVersion: outcome.id })
-            } catch {
-              // Kept in memory; the next open may push once more and the gate answers "duplicate".
+            // An older upload that finishes after a newer one must not roll lastPushed back.
+            if (seq > appliedSeq) {
+              appliedSeq = seq
+              current.lastPushed = { checksum: snap.checksum, id: outcome.id }
+              current.baseVersion = outcome.id
+              try {
+                await deps.saveMeta({ lastPushed: current.lastPushed, baseVersion: outcome.id })
+              } catch {
+                // Kept in memory; the next open may push once more and the gate answers "duplicate".
+              }
             }
             emit({
               type: 'pushed',

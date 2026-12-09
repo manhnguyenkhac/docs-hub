@@ -8,6 +8,8 @@ import { stripTypeScriptTypes } from 'node:module'
 import path from 'node:path'
 import {
   SYNC_CHUNK_MAX_BYTES,
+  SYNC_DEVICE_ID_PATTERN,
+  SYNC_EXCLUDE_ATTRIBUTE,
   SYNC_MARKER_HEADER,
   SYNC_MAX_CHUNKS,
   SYNC_MAX_PAYLOAD_BYTES,
@@ -18,7 +20,7 @@ import {
   type SyncStateResponse,
   type SyncUploadMeta,
 } from '../../apps/gate/src/sync-protocol.ts'
-import { SYNC_E2E_PORT, TEST_COOKIE, TEST_ROLES, type TestRole } from './constants.ts'
+import { E2E_PAGE_EXCLUDE, SYNC_E2E_PORT, TEST_COOKIE, TEST_ROLES, type TestRole } from './constants.ts'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
 const FILES = {
@@ -99,7 +101,7 @@ function parseMeta(header: string | string[] | undefined): SyncUploadMeta | null
     isCount(meta.chunkSize, 1, SYNC_CHUNK_MAX_BYTES) &&
     isHex64(meta.chunkChecksum) &&
     typeof meta.deviceId === 'string' &&
-    meta.deviceId.length > 0 &&
+    SYNC_DEVICE_ID_PATTERN.test(meta.deviceId) &&
     (meta.baseVersion === null || isCount(meta.baseVersion, 1, Number.MAX_SAFE_INTEGER)) &&
     isCount(meta.createdAt, 0, Number.MAX_SAFE_INTEGER) &&
     SYNC_PUSH_REASONS.includes(meta.reason as SyncUploadMeta['reason'])
@@ -224,6 +226,23 @@ function testState(res: ServerResponse, testId: string): number {
   })
 }
 
+async function sendIndex(res: ServerResponse, url: URL): Promise<number> {
+  let html: string
+  try {
+    html = await readFile(FILES.index, 'utf8')
+  } catch {
+    return send(res, 500, 'missing file', 'text/plain; charset=utf-8')
+  }
+  if (url.searchParams.get('exclude') === '1') {
+    const attribute = JSON.stringify(E2E_PAGE_EXCLUDE).replaceAll('"', '&quot;')
+    html = html.replace(
+      '<script src="/__hub/sync.js">',
+      `<script src="/__hub/sync.js" ${SYNC_EXCLUDE_ATTRIBUTE}="${attribute}">`,
+    )
+  }
+  return send(res, 200, html, 'text/html; charset=utf-8')
+}
+
 async function codecModule(res: ServerResponse): Promise<number> {
   const source = await readFile(FILES.codec, 'utf8')
   return send(res, 200, stripTypeScriptTypes(source), 'text/javascript; charset=utf-8')
@@ -234,6 +253,10 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const method = req.method ?? 'GET'
   const session = sessionOf(req)
   const marker = req.headers[SYNC_MARKER_HEADER.toLowerCase()] === '1'
+  // Pages share the pages.dev site, so a sibling page's request carries this page's cookies: like the real gate,
+  // refuse sync requests a browser marks as not same-origin (a missing header is allowed, for old browsers).
+  const fetchSite = req.headers['sec-fetch-site']
+  const sameOrigin = fetchSite === undefined || fetchSite === 'same-origin'
   const meta = url.pathname === SYNC_SNAPSHOT_PATH ? parseMeta(req.headers[SYNC_META_HEADER.toLowerCase()]) : null
   let status: number
 
@@ -244,13 +267,14 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     status = send(res, 200, '<!doctype html><html lang="vi"><title>Trống</title></html>', 'text/html; charset=utf-8')
   } else if (method === 'GET' && url.pathname === '/__test/codec.js') status = await codecModule(res)
   else if (!session) status = send(res, 403, 'missing test cookie', 'text/plain')
-  else if (method === 'GET' && url.pathname === '/')
-    status = await sendFile(res, FILES.index, 'text/html; charset=utf-8')
+  else if (method === 'GET' && url.pathname === '/') status = await sendIndex(res, url)
   else if (method === 'GET' && url.pathname === '/app.js') status = await sendFile(res, FILES.app, 'text/javascript')
   else if (method === 'GET' && url.pathname === '/__hub/sync.js') {
     status = await sendFile(res, FILES.syncScript, 'text/javascript', 'run npm run build -w @docs-hub/gate')
   } else if (url.pathname.startsWith('/__hub/sync/') && !marker) status = json(res, 403, { v: 1, error: 'no marker' })
-  else if (method === 'GET' && url.pathname === SYNC_STATE_PATH) {
+  else if (url.pathname.startsWith('/__hub/sync/') && !sameOrigin) {
+    status = json(res, 403, { v: 1, error: 'not same-origin' })
+  } else if (method === 'GET' && url.pathname === SYNC_STATE_PATH) {
     status = handleState(res, session.role, namespaceOf(session.testId))
   } else if (method === 'POST' && url.pathname === SYNC_SNAPSHOT_PATH) {
     status = await handleSnapshot(req, res, session.role, namespaceOf(session.testId), meta)

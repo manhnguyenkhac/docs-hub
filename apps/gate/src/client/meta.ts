@@ -1,5 +1,5 @@
 // Device-local sync metadata, kept in its own IndexedDB database outside the app's storage.
-import { SYNC_META_DB } from '../sync-protocol'
+import { SYNC_DEVICE_ID_PATTERN, SYNC_META_DB } from '../sync-protocol'
 
 export interface SyncMeta {
   deviceId: string
@@ -17,16 +17,20 @@ export interface MetaStore {
 const STORE = 'meta'
 const KEY = 'state'
 
-function isMeta(value: unknown): value is SyncMeta {
+/** Strict check of the stored metadata; anything else (page code can write this database too) is replaced. */
+export function isSyncMeta(value: unknown): value is SyncMeta {
   if (typeof value !== 'object' || value === null) return false
   const meta = value as Record<string, unknown>
   const last = meta.lastPushed as Record<string, unknown> | null | undefined
   return (
     typeof meta.deviceId === 'string' &&
-    meta.deviceId.length > 0 &&
+    SYNC_DEVICE_ID_PATTERN.test(meta.deviceId) &&
     (last === null ||
-      (typeof last === 'object' && typeof last?.checksum === 'string' && typeof last.id === 'number')) &&
-    (meta.baseVersion === null || typeof meta.baseVersion === 'number')
+      (typeof last === 'object' &&
+        typeof last?.checksum === 'string' &&
+        Number.isSafeInteger(last.id) &&
+        (last.id as number) > 0)) &&
+    (meta.baseVersion === null || (Number.isSafeInteger(meta.baseVersion) && (meta.baseVersion as number) > 0))
   )
 }
 
@@ -63,7 +67,7 @@ export function createMetaStore(factory: IDBFactory, name = SYNC_META_DB): MetaS
 
   const read = async (): Promise<SyncMeta | null> => {
     const value = await run('readonly', (store) => store.get(KEY))
-    return isMeta(value) ? value : null
+    return isSyncMeta(value) ? value : null
   }
 
   const write = (meta: SyncMeta) => run('readwrite', (store) => store.put(meta, KEY))
