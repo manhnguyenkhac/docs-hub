@@ -40,7 +40,7 @@
 
 ## M2 — Hub: đăng nhập và danh mục
 
-- [ ] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên.
+- [x] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên. #9
       Xong khi: `npm run db:migrate:local` tạo đủ bảng; test CRUD cho `pages`, `page_access`, `page_versions` xanh.
 - [ ] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`.
       Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập.

@@ -18,7 +18,7 @@ Run every step in order. A step that cannot run is reported as **skipped with th
 4. **Changed-area checks** (only the areas touched):
    - Worker API (`apps/hub/worker`): run `npm run dev` in the background and `curl -s http://localhost:5173/api/health` plus every endpoint you changed, including one error case.
    - UI (`apps/hub/src`): with Playwright MCP at 390×844, open each changed screen, screenshot it, confirm Vietnamese text with diacritics and no console errors.
-   - Database (`packages/db`): the migration applies cleanly with `npx wrangler d1 migrations apply docs-hub-db --local` (once the D1 binding exists, task T2.1) and tests read the new columns.
+   - Database (`packages/db`): the migration applies cleanly with `npm run db:migrate:local` and tests read the new columns.
    - Gate (`apps/gate`): the access-matrix tests cover the change and pass.
 5. **Docs:** `docs/PLAN.md` status matches what was verified; DECISIONS/ARCHITECTURE updated if behaviour or a decision changed.
 

@@ -10,14 +10,15 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 
 ## Commands
 
-| Command                             | Use                                                                 |
-| ----------------------------------- | ------------------------------------------------------------------- |
-| `npm run dev`                       | hub at http://localhost:5173 (SPA + `/api/*`)                       |
-| `npm run lint` / `npm run lint:fix` | Biome check / apply fixes                                           |
-| `npm run typecheck`                 | `wrangler types` + `tsc` in every workspace                         |
-| `npm test`                          | Vitest (packages in Node, hub Worker in workerd)                    |
-| `npm run test:e2e`                  | Playwright, Pixel 7 + iPhone 15 viewports                           |
-| `npm run verify`                    | lint + typecheck + test + build — must be green before every commit |
+| Command                             | Use                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| `npm run dev`                       | hub at http://localhost:5173 (SPA + `/api/*`)                          |
+| `npm run db:migrate:local`          | apply D1 migrations to the local database (`apps/hub/.wrangler/state`) |
+| `npm run lint` / `npm run lint:fix` | Biome check / apply fixes                                              |
+| `npm run typecheck`                 | `wrangler types` + `tsc` in every workspace                            |
+| `npm test`                          | Vitest (packages in Node, hub Worker in workerd)                       |
+| `npm run test:e2e`                  | Playwright, Pixel 7 + iPhone 15 viewports                              |
+| `npm run verify`                    | lint + typecheck + test + build — must be green before every commit    |
 
 ## Layout
 

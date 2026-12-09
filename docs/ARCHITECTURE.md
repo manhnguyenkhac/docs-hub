@@ -212,10 +212,20 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 | `rate_limits`                                | `key` PK, `window_start`, `count`                                                                                                                                                             | Thử mật khẩu: 5 lần/15 phút mỗi (slug, IP); 50 lần/giờ mỗi slug      |
 | `access_log`                                 | `id`, `slug`, `at`, `kind` (`owner`/`password`/`link`/`denied`), `ip_hash`, `path`                                                                                                            | Giữ 180 ngày                                                         |
 | `api_tokens`                                 | `id`, `name`, `token_hash`, `scopes` (JSON), `last_used_at`, `revoked_at`                                                                                                                     | Scope: `pages:write`, `deploys:report`, `sync:import`, `backup:read` |
-| `sync_snapshots`                             | `id`, `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at`, `backed_up_at`                                                                                    |                                                                      |
+| `sync_snapshots`                             | `id`, `upload_id` (unique), `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at` (giờ máy khách), `received_at`, `completed_at`, `backed_up_at`               | Chỉ bản có `completed_at` mới được tính là snapshot                  |
 | `sync_chunks`                                | `snapshot_id`, `idx`, `data` (TEXT ≤ 1,9 MB)                                                                                                                                                  |                                                                      |
 | `webhook_deliveries`                         | `delivery_id` PK, `event`, `received_at`, `status`                                                                                                                                            | Idempotent                                                           |
-| `kv_cache`                                   | `key` PK, `value`, `expires_at`                                                                                                                                                               | Token cài đặt GitHub App, con trỏ cron                               |
+| `kv_cache`                                   | `key` PK, `value`, `expires_at` (NULL = không hết hạn)                                                                                                                                        | Token cài đặt GitHub App, con trỏ cron                               |
+
+**Quy ước** (D-41; mã ở `packages/db/src/schema.ts`, SQL ở `packages/db/migrations/0000_schema_v1.sql`):
+
+- Cột SQL viết `snake_case`, khoá Drizzle viết `camelCase` (adapter Better Auth đọc tên khoá).
+- Mọi thời điểm là INTEGER mili giây (Drizzle `timestamp_ms`, trong mã là `Date`); mặc định `cast(unixepoch('subsecond') * 1000 as integer)`. Riêng `verified_at` là chuỗi ngày `YYYY-MM-DD` như trong `page.json`.
+- Cột kiểu liệt kê (`visibility`, `source`, `deploy_status`, `kind`, `scopes`) là TEXT không có CHECK; giá trị hợp lệ nằm trong `packages/db/src/enums.ts` và được kiểm bằng zod ở biên. `deploy_status`: `pending` | `live` | `failed`.
+- Không có khoá ngoại giữa các bảng nghiệp vụ (nối bằng `slug`); chỉ `session`/`account` → `user` của Better Auth có khoá ngoại `ON DELETE cascade`.
+- Chỉ mục unique: `user.email`, `session.token`, `page_versions(slug, commit_sha)`, `share_links.token_hash`, `api_tokens.token_hash`, `sync_snapshots.upload_id`; thêm chỉ mục `user_id` của `session`/`account` và `identifier` của `verification`.
+- `sync_snapshots`: một hàng cho mỗi lượt tải lên nhiều chunk (`upload_id` do máy khách gửi kèm mỗi chunk); `created_at` là giờ máy khách (dùng khi xung đột), `received_at`/`completed_at` là giờ server; bản chưa có `completed_at` không bao giờ là "bản mới nhất".
+- `id` dạng INTEGER là rowid (không AUTOINCREMENT).
 
 Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự dễ đọc (`xxxx-xxxx-xxxx`, ~60 bit) hoặc chủ sở hữu tự đặt (≥ 12 ký tự). Lưu `PBKDF2-SHA256(HMAC-SHA256(PEPPER, mật khẩu), salt 16 byte, N lần)`, N mặc định 10.000 (cấu hình được, đo CPU ở T3.7). Đổi mật khẩu thì tăng `cred_version`, cookie cũ mất hiệu lực.
 
@@ -251,10 +261,10 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 
 ## 8. Môi trường và triển khai
 
-| Môi trường | Hub                            | Trang                                                   | D1                                                   |
-| ---------- | ------------------------------ | ------------------------------------------------------- | ---------------------------------------------------- |
-| Local      | `wrangler dev` qua Vite plugin | `wrangler pages dev` với trang mẫu trong `e2e/fixtures` | Miniflare, dùng chung `--persist-to .wrangler/state` |
-| Production | `docs-hub.<acct>.workers.dev`  | `<slug>.<pages-project>.pages.dev`                      | `docs-hub-db` (apac)                                 |
+| Môi trường | Hub                            | Trang                                                   | D1                                                                                                                                                                          |
+| ---------- | ------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local      | `wrangler dev` qua Vite plugin | `wrangler pages dev` với trang mẫu trong `e2e/fixtures` | Miniflare tại `apps/hub/.wrangler/state` (Vite plugin và `wrangler d1 … --local` dùng chung), tạo bảng bằng `npm run db:migrate:local`; test Worker tự migrate một D1 riêng |
+| Production | `docs-hub.<acct>.workers.dev`  | `<slug>.<pages-project>.pages.dev`                      | `docs-hub-db` (apac)                                                                                                                                                        |
 
 Không có staging. Thay đổi hub được kiểm tra bằng CI và e2e trên local trước khi merge.
 

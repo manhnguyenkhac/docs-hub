@@ -25,6 +25,7 @@ cp apps/hub/.dev.vars.example apps/hub/.dev.vars   # secret local của hub (đ�
 ## Chạy local
 
 ```bash
+npm run db:migrate:local   # tạo/cập nhật bảng D1 local (chạy lại khi có migration mới)
 npm run dev          # hub (SPA + API Worker) tại http://localhost:5173
 ```
 
