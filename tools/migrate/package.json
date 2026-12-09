@@ -3,10 +3,11 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "One-off migration tools: snapshot live pages, serve and compare them",
+  "description": "One-off migration tools: snapshot live pages, check them against the Vercel deployment, serve and compare them",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "snapshot": "node --disable-warning=ExperimentalWarning src/snapshot.ts",
+    "vercel-check": "node --disable-warning=ExperimentalWarning src/vercel.ts",
     "serve": "node --disable-warning=ExperimentalWarning src/serve.ts",
     "compare": "node --disable-warning=ExperimentalWarning src/compare.ts"
   },

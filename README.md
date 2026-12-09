@@ -49,7 +49,7 @@ apps/hub        Worker: Hono API (worker/) + React SPA (src/) phục vụ bằng
 apps/gate       Pages Functions: middleware phân quyền trước mọi file của trang
 packages/shared Hằng số, schema và kiểu dùng chung
 packages/db     Schema Drizzle cho D1 và migration
-tools/migrate   Công cụ di trú: tải bản đang chạy (snapshot), server tĩnh, so sánh với bản đang chạy
+tools/migrate   Công cụ di trú: tải bản đang chạy (snapshot), đối chiếu với bản deploy trên Vercel, server tĩnh, so sánh
 e2e/            Test Playwright
 docs/           PRD, ARCHITECTURE, DECISIONS, PLAN
 ```

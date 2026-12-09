@@ -25,7 +25,7 @@
       Xong khi: `npx wrangler whoami` hiện đúng tài khoản.
 - [ ] **T1.2** Tạo repo private `docs-hub-content` theo cấu trúc trong ARCHITECTURE §3; chuyển `.private/INVENTORY.md` sang đó.
       Xong khi: repo có `pages/`, `INVENTORY.md`, schema `page.json`; thư mục `.private/` trên máy đã xoá.
-- [~] **T1.3** Sao lưu bản đang chạy của P1–P8 vào `pages/<slug>/site/`, gồm cả manifest, service worker, icon (qua Vercel API hoặc tải trực tiếp). #7
+- [x] **T1.3** Sao lưu bản đang chạy của P1–P8 vào `pages/<slug>/site/`, gồm cả manifest, service worker, icon (qua Vercel API hoặc tải trực tiếp). #7
       Xong khi: mỗi `site/` chạy bằng `npx serve` giống bản đang chạy (đối chiếu ảnh chụp màn hình); danh sách file khớp file tree của bản deploy.
 - [ ] **T1.4** Viết `page.json` cho 8 trang và script `validate` trong repo nội dung.
       Xong khi: `npm run validate` xanh cho 8/8 trang.
@@ -37,8 +37,9 @@
       Xong khi: `wrangler d1 list` và `wrangler pages project list` hiện đúng; tên project ghi vào `INVENTORY.md`.
 - [ ] **T1.8** (tuỳ chọn, bạn) Nộp đơn eu.org dùng DNS tạm miễn phí, email không phải Gmail.
       Xong khi: đã nộp; ghi ngày nộp vào `INVENTORY.md`.
-- [ ] **T1.9** (bạn) Kiểm tra kho dữ liệu phía server của trang có API đồng bộ (P7, xem `INVENTORY.md`) và xuất dữ liệu ra file.
-      Xong khi: biết kho còn hay mất; nếu còn, có file xuất dữ liệu lưu trong repo private; ghi kết quả vào `INVENTORY.md`.
+- [ ] **T1.9** (bạn) Kiểm tra kho dữ liệu phía server của các trang có API đồng bộ (P3, P7, xem `INVENTORY.md`) và xuất dữ liệu ra file.
+      Lưu ý: P3 vẫn đang được dùng hằng ngày; xuất một bản ngay và một bản khi ngừng dùng. Khi đã xuất xong và gỡ trang cũ: xoá kho hoặc đổi khoá truy cập kho.
+      Xong khi: biết kho của từng trang còn hay mất; nếu còn, có file xuất dữ liệu lưu trong repo private; ghi kết quả vào `INVENTORY.md`.
 
 ## M2 — Hub: đăng nhập và danh mục
 
@@ -113,9 +114,10 @@
 ## M6 — Chuyển 8 trang
 
 - [ ] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật.
+      Lưu ý: lịch sử chỉ còn trên Vercel ở P1 (8 bản cũ, từ 24/11/2026) và P3 (4 bản cũ, ngày 18/11/2026); P7, P8 có lịch sử trong Git, các trang khác chỉ có một bản. Bản cũ hơn 30 ngày có thể bị xoá dần → lấy trước 18/12/2026.
       Xong khi: mỗi trang có ít nhất một phiên bản nguồn `import`.
 - [ ] **T6.2** Trang trợ giúp chuyển dữ liệu: deploy tạm lên project Vercel cũ, đẩy dữ liệu sang hub (cần bạn đồng ý từng project).
-      Lưu ý: P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
+      Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
       Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
 - [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
       Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.

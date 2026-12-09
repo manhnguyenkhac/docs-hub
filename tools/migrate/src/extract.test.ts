@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { externalHost, extractRefs, kindOf, pathToFile, sameOriginPath } from './extract.ts'
+import { externalHost, extractRefs, isApiPath, kindOf, pathToFile, sameOriginPath } from './extract.ts'
 
 const base = new URL('https://demo.example.test/docs/page.html')
 
@@ -105,7 +105,33 @@ describe('pathToFile', () => {
     '/aux.txt',
     '/dir./file.js',
     '/trailing%20',
+    '/COM%C2%B9.js',
+    '/lpt%C2%B2',
+    '/CONIN$',
+    '/conout$.txt',
+    '/api/.git/config',
+    '/.GIT',
+    '/GIT~1/HEAD',
   ])('rejects unsafe %s', (pathname) => {
     expect(pathToFile(pathname)).toBeNull()
+  })
+
+  it('keeps names that only resemble unsafe ones', () => {
+    expect(pathToFile('/.github/x.yml')).toBe('.github/x.yml')
+    expect(pathToFile('/console.js')).toBe('console.js')
+    expect(pathToFile('/com.js')).toBe('com.js')
+  })
+})
+
+describe('isApiPath', () => {
+  it.each(['/api', '/api/', '/api/sync', '/API/state', '//api/x', '/%61pi/x', '/%2Fapi/x', '/%61pi/%zz', '/%61pi/%'])(
+    '%s is an API path',
+    (p) => {
+      expect(isApiPath(p)).toBe(true)
+    },
+  )
+
+  it.each(['/', '/apis.html', '/docs/api/x', '/rapid', '/%E0%A4%A'])('%s is not', (p) => {
+    expect(isApiPath(p)).toBe(false)
   })
 })

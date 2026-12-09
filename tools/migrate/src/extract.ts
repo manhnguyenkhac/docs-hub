@@ -114,7 +114,17 @@ export function pathToFile(pathname: string): string | null {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
     /[\\:*?"<>|\u0000-\u001f]/.test(p) ||
     /[. ]$/.test(p) || // Windows strips trailing dots and spaces
-    /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p) // reserved device names on Windows
+    /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$)(\.|$)/i.test(p) || // reserved device names on Windows
+    /^(\.git|git~\d+)$/i.test(p) // would turn the folder into a nested repository in the content repo
   if (parts.length === 0 || parts.some(unsafe)) return null
   return parts.join('/')
+}
+
+/** True for a server endpoint path (`/api`, `/api/…`), however it is spelled: `/API/x`, `//api/x`, `/%61pi/x`. */
+export function isApiPath(pathname: string): boolean {
+  // Decode each %XX on its own: a malformed escape later in the path must not hide an encoded /api prefix.
+  const decoded = pathname.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  )
+  return /^\/+api(\/|$)/i.test(decoded)
 }

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isApiPath } from './extract.ts'
 import { snapshot } from './snapshot.ts'
 
 const ORIGIN = 'https://demo.example.test'
@@ -74,6 +75,34 @@ describe('snapshot', () => {
 
     expect(result.externalHosts).toEqual(['cdn.example.test', 'fonts.example.test'])
   })
+
+  it('also crawls extra paths that nothing links to, such as files found in the deployment list', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'snapshot-test-'))
+    const pages = {
+      ...SITE,
+      '/tools%20(1).html': { body: '<link rel="stylesheet" href="tools.css">', type: 'text/html' },
+      '/tools.css': { body: 'p{}', type: 'text/css' },
+    } as Record<string, { body: string; type: string }>
+    const withTools = (async (input: URL | RequestInfo) => {
+      const url = new URL(String(input))
+      const hit = pages[url.pathname]
+      return hit
+        ? respond(url, hit.body, { headers: { 'content-type': hit.type } })
+        : respond(url, 'not found', { status: 404 })
+    }) as typeof fetch
+
+    const plain = await snapshot(`${ORIGIN}/`, dir, withTools)
+    expect(plain.files.map((f) => f.path)).not.toContain('tools (1).html')
+    expect(plain.extra).toBeUndefined()
+
+    rmSync(dir, { recursive: true, force: true })
+    dir = mkdtempSync(path.join(tmpdir(), 'snapshot-test-'))
+    const seeded = await snapshot(`${ORIGIN}/`, dir, withTools, { extra: ['tools (1).html', '/index.html'] })
+    expect(seeded.files.map((f) => f.path)).toEqual(expect.arrayContaining(['tools (1).html', 'tools.css']))
+    expect(seeded.files.filter((f) => f.path === 'index.html')).toHaveLength(1)
+    expect(seeded.extra).toEqual(['tools (1).html', '/index.html'])
+    expect(readFileSync(path.join(dir, 'tools (1).html'), 'utf8')).toContain('tools.css')
+  })
 })
 
 describe('snapshot resilience', () => {
@@ -114,5 +143,65 @@ describe('snapshot resilience', () => {
     expect(reason('/logo.png')).toBe('same name as Logo.png except letter case')
     expect(reason('/api/sync')).toBe('API endpoint, not downloaded')
     expect(requested).not.toContain('/api/sync')
+  })
+})
+
+describe('snapshot redirects', () => {
+  const PAGE =
+    '<link rel="stylesheet" href="moved.css"><img src="to-api.png"><img src="away.png"><img src="loop.png">' +
+    '<img src="n10.png"><img src="n11.png">'
+  const requested: string[] = []
+  const redirect = (url: URL, location: string) => respond(url, '', { status: 302, headers: { location } })
+  const host = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(String(input))
+    requested.push(url.href)
+    if (init?.redirect !== 'manual') throw new Error('redirects must be followed by hand')
+    switch (url.pathname) {
+      case '/':
+        return respond(url, PAGE, { headers: { 'content-type': 'text/html' } })
+      case '/moved.css':
+        return redirect(url, '/css/real.css')
+      case '/css/real.css': // its relative reference means /css/bg.png, not /bg.png
+        return respond(url, 'p{background:url(bg.png)}', { headers: { 'content-type': 'text/css' } })
+      case '/css/bg.png':
+        return respond(url, 'png', { headers: { 'content-type': 'image/png' } })
+      case '/n0.png':
+        return respond(url, 'png', { headers: { 'content-type': 'image/png' } })
+      case '/to-api.png': // e.g. an old path the host now sends to its sync function
+        return redirect(url, '/hop.png')
+      case '/hop.png':
+        return redirect(url, '/%61pi/state')
+      case '/away.png':
+        return redirect(url, 'https://other.example.test/away.png')
+      case '/loop.png':
+        return redirect(url, '/loop.png')
+      default: {
+        // /n<k>.png is k redirects away from /n0.png
+        const k = /^\/n(\d+)\.png$/.exec(url.pathname)?.[1]
+        if (k) return redirect(url, `/n${Number(k) - 1}.png`)
+        return respond(url, 'not found', { status: 404 })
+      }
+    }
+  }) as typeof fetch
+
+  it('follows redirects within the origin, one hop at a time, and never into an API or another origin', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'snapshot-test-'))
+    requested.length = 0
+    const result = await snapshot(`${ORIGIN}/`, dir, host)
+    const reason = (p: string) => result.missing.find((m) => m.path === p)?.reason ?? ''
+
+    expect(result.files.map((f) => f.path).sort()).toEqual(['css/bg.png', 'index.html', 'moved.css', 'n10.png'])
+    expect(readFileSync(path.join(dir, 'moved.css'), 'utf8')).toBe('p{background:url(bg.png)}')
+    expect(result.files.find((f) => f.path === 'moved.css')?.redirectedTo).toBe('/css/real.css')
+    expect(result.files.find((f) => f.path === 'n10.png')?.redirectedTo).toBe('/n0.png') // exactly 10 redirects
+    expect(result.files.find((f) => f.path === 'index.html')?.redirectedTo).toBeUndefined()
+    expect(reason('/n11.png')).toBe('more than 10 redirects')
+    expect(requested).not.toContain(`${ORIGIN}/bg.png`)
+    expect(reason('/to-api.png')).toBe('redirected to an API endpoint, not downloaded')
+    expect(reason('/away.png')).toBe('redirected to another origin')
+    expect(reason('/loop.png')).toBe('more than 10 redirects')
+    expect(requested).toContain(`${ORIGIN}/hop.png`)
+    expect(requested.filter((u) => isApiPath(new URL(u).pathname))).toEqual([])
+    expect(requested.filter((u) => !u.startsWith(ORIGIN))).toEqual([])
   })
 })
