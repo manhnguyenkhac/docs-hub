@@ -202,6 +202,6 @@ describe('snapshot redirects', () => {
     expect(reason('/loop.png')).toBe('more than 10 redirects')
     expect(requested).toContain(`${ORIGIN}/hop.png`)
     expect(requested.filter((u) => isApiPath(new URL(u).pathname))).toEqual([])
-    expect(requested.filter((u) => !u.startsWith(ORIGIN))).toEqual([])
+    expect(requested.filter((u) => new URL(u).origin !== ORIGIN)).toEqual([])
   })
 })

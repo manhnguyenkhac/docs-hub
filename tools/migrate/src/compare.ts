@@ -165,10 +165,10 @@ async function capture(browser: Browser, url: string, viewport: (typeof VIEWPORT
   })
   page.on('requestfailed', (req) => {
     if (req.failure()?.errorText.includes('ERR_BLOCKED_BY_CLIENT')) return // listed in blockedRequests
-    if (req.url().startsWith(origin)) failedRequests.push(new URL(req.url()).pathname)
+    if (new URL(req.url()).origin === origin) failedRequests.push(new URL(req.url()).pathname)
   })
   page.on('response', (res) => {
-    if (res.status() >= 400 && res.url().startsWith(origin))
+    if (res.status() >= 400 && new URL(res.url()).origin === origin)
       failedRequests.push(`${new URL(res.url()).pathname} (${res.status()})`)
   })
   let text: string
