@@ -258,3 +258,17 @@
 - **Subagent:** memory `local` (`.claude/agent-memory-local/`, gitignore) vì repo công khai. Agent chỉ đọc (code-reviewer, security-auditor, ui-reviewer, planner) dùng hook `agent-readonly.mjs`: lệnh shell trong danh sách đọc/kiểm tra, chỉ ghi vào memory của chính mình. Model: code-reviewer và ui-reviewer `sonnet`, còn lại `inherit`.
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
+
+### D-45 · `sync.js` phía trang (T5.1, 09/12/2026)
+
+- **Bối cảnh:** D-21 cần một script chèn vào trang để ghi nhận localStorage + IndexedDB và đẩy snapshot về gate, nhưng chưa chốt cách build, định dạng dữ liệu, giao thức upload và nhịp đẩy. Mỗi request gate chỉ có 10 ms CPU (D-14), chunk D1 ≤ 1,9 MB (D-13), và trình duyệt chỉ cho 64 KiB body `keepalive` mỗi tài liệu.
+- **Lựa chọn:**
+  - Build: mã TypeScript ở `apps/gate/src/client/`, Vite 8 (thêm `vite` làm devDependency của `@docs-hub/gate`) build thành một IIFE `apps/gate/dist/client/sync.js`, không tạo biến toàn cục; hợp đồng chung đặt ở `apps/gate/src/sync-protocol.ts`.
+  - Định dạng: codec tagged JSON (khoá `$t`) giữ đúng kiểu Blob, File, Date, typed array, Map, Set, bigint…; payload v1 sắp xếp ổn định để checksum chỉ đổi khi dữ liệu đổi.
+  - Upload theo chunk do trình duyệt cắt (≤ 1,9 MB, đúng ranh giới UTF-8), mỗi chunk một request; header `X-Docs-Hub-Sync: 1` và `X-Docs-Hub-Sync-Meta` (JSON); id snapshot là số nguyên; mỗi chunk có SHA-256 riêng để gate kiểm trong từng request, không bao giờ băm cả payload; checksum cả payload chỉ để bỏ trùng và để máy kiểm khi khôi phục; trả 202 / 201 / 200 (trùng).
+  - `/__hub/sync/state` hoặc upload trả 401/403/404/405/410 → tắt đồng bộ (gỡ bản vá, không thử lại); chỉ thử lại khi lỗi mạng hoặc 5xx.
+  - Nhịp: snapshot 2 s sau lần ghi cuối; kiểm 10 s một lần; khi trang hiện đẩy tối đa 1 lần/60 s; đẩy ngay khi ẩn trang hoặc rời trang (snapshot chuẩn bị sẵn, request đầu gửi đồng bộ); `keepalive` chỉ cho snapshot một chunk ≤ 60 KB, bản lớn hơn gửi lại ở lần mở sau.
+  - Siêu dữ liệu thiết bị trong IndexedDB `__docs_hub_sync`; chỉ chạy ở tài liệu cấp cao nhất; máy chưa từng đồng bộ (hoặc chưa thấy bản mới nhất của thiết bị khác) không đẩy cho tới khi có khôi phục ở T5.3 (`needs-restore`).
+  - Không dùng zod trong `sync.js` (ngoại lệ của quy tắc zod trong AGENTS.md): phản hồi của gate và dữ liệu snapshot được kiểm bằng hàm viết tay chặt; gate (T5.2) vẫn dùng zod.
+- **Lý do:** gate chỉ chuyển tiếp từng chunk và kiểm SHA-256 của chunk đó nên nằm trong 10 ms CPU; snapshot chuẩn bị sẵn giúp dữ liệu kịp rời máy khi người dùng chuyển app trên điện thoại; zod v4 thử `new Function` (bị CSP chặt báo vi phạm) và làm script chặn tải ở mọi trang lớn gấp đôi; id số khớp bảng `sync_snapshots` (T2.1).
+- **Đã loại:** `sendBeacon` (không gửi được header riêng, cùng giới hạn 64 KiB); một body 20 MB để gate tự cắt (vượt CPU); gate băm lại cả payload ở chunk cuối (không giữ được trạng thái băm giữa các request, quá 10 ms); zod hoặc zod/mini trong script trang; lưu siêu dữ liệu trong localStorage (lẫn vào khoá của app, hỏng app `JSON.parse` mọi khoá); đọc từng bản ghi bằng cursor (chậm); Proxy bọc localStorage (dễ vỡ); `navigator.locks` khi đẩy lúc ẩn trang (callback bất đồng bộ, request không kịp gửi; trùng lặp giữa các tab đã được gate bỏ qua theo checksum).

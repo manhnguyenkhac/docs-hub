@@ -79,8 +79,11 @@ docs-hub/
 │  │  └─ wrangler.jsonc
 │  └─ gate/
 │     ├─ functions/         # _middleware.ts, __hub/[[path]].ts
-│     ├─ src/client/        # sync.ts → /__hub/sync.js
+│     ├─ src/client/        # sync.ts (+ codec, collect, capture, transport, loop, meta) → dist/client/sync.js → /__hub/sync.js
+│     ├─ src/sync-protocol.ts # hợp đồng giữa sync.js và /__hub/sync/* (hằng số, header, kiểu dữ liệu)
 │     ├─ src/build/         # prepare-site: copy site, chèn script, ghi /__hub/page.json
+│     ├─ vite.config.ts     # build sync.js thành một IIFE (`npm run build -w @docs-hub/gate`)
+│     ├─ tsconfig.client.json # DOM lib cho src/client (tách khỏi kiểu Worker)
 │     └─ wrangler.toml      # binding D1 cho production + preview
 ├─ packages/
 │  ├─ db/                   # schema.ts, migrations/
@@ -173,12 +176,24 @@ Middleware gate chạy trước mọi request (`_routes.json` bao `/*`):
 
 ### 4.6 Đồng bộ dữ liệu ứng dụng (`sync: true`)
 
-Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ liệu cục bộ như bình thường.
+Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ liệu cục bộ như bình thường. Phía trình duyệt là `sync.js` (T5.1, D-45): mã nguồn `apps/gate/src/client/`, build bằng Vite thành một IIFE `apps/gate/dist/client/sync.js` (~14 KB, ~5,5 KB gzip, không tạo biến toàn cục), prepare-site chép thành `/__hub/sync.js`. Hợp đồng với gate nằm ở `apps/gate/src/sync-protocol.ts`; T5.2 dựng phía gate theo đúng file này.
 
-- **Ghi nhận thay đổi:** `sync.js` vá `Storage.prototype.setItem/removeItem/clear` (khi `this === localStorage`) và `IDBObjectStore.prototype.put/add/delete/clear`; đối chiếu định kỳ 10 s khi trang đang mở; đẩy ngay khi `visibilitychange → hidden` (`fetch keepalive`).
-- **Snapshot:** JSON gồm toàn bộ localStorage và mọi IndexedDB (`indexedDB.databases()`, đọc từng store bằng cursor; Blob/ArrayBuffer/Date được mã hoá kèm kiểu) + `deviceId`, `baseVersion`, `createdAt`, checksum.
-- **Lưu:** `POST /__hub/sync/snapshot` → gate ghi vào `sync_snapshots` + `sync_chunks` (mỗi chunk ≤ 1,9 MB, snapshot tối đa 20 MB), giữ 30 bản gần nhất mỗi trang.
-- **Khôi phục:** khi trang mở, `sync.js` hỏi `/__hub/sync/state`; nếu bản trên server mới hơn và máy không có thay đổi chưa đẩy → ghi đè localStorage + IndexedDB rồi tải lại trang một lần (cờ chống lặp).
+- **Phạm vi:** chỉ chạy ở tài liệu cấp cao nhất (`window.top === window`), secure context, có `indexedDB`, `crypto.subtle`, `fetch`; chạy một lần mỗi trang (`Symbol.for('docs-hub.sync')`). Không bao giờ ném lỗi vào trang; cảnh báo ghi `console.warn('[docs-hub sync] …')`.
+- **Ghi nhận thay đổi:** vá đồng bộ (trước mọi `await`) `Storage.prototype.setItem/removeItem/clear` (chỉ khi `this === localStorage`), `IDBObjectStore.prototype.put/add/delete/clear/createIndex/deleteIndex`, `IDBCursor.prototype.update/delete`, `IDBDatabase.prototype.createObjectStore/deleteObjectStore`, `IDBFactory.prototype.deleteDatabase`. Hàm gốc chạy trước, giá trị trả về và lỗi giữ nguyên; lỗi của sync không bao giờ làm hỏng lệnh ghi của app. Ghi kiểu `localStorage.x = …` (không qua hàm) được bắt bằng so dấu vân tay localStorage mỗi 10 s và khi ẩn trang.
+- **Siêu dữ liệu thiết bị:** IndexedDB riêng `__docs_hub_sync` (store `meta`): `deviceId` (UUID), `lastPushed` `{checksum, id}`, `baseVersion`. Không nằm trong snapshot; ghi vào DB này không tính là thay đổi.
+- **Snapshot (payload v1):** JSON UTF-8 `{ v: 1, localStorage: [[key, value]…] (sắp theo key), indexedDB: [{ name, version, stores: [{ name, keyPath, autoIncrement, indexes, records: [[key, value]…] }] }] }`. Đọc DB bằng `indexedDB.databases()` (sắp theo tên), mở không kèm version (DB vừa biến mất thì huỷ `onupgradeneeded`, không bao giờ tạo DB), một transaction `readonly`, `getAllKeys/getAll` mỗi lượt 500 bản ghi, đóng DB ngay sau khi đọc và khi có `versionchange`.
+- **Mã hoá giá trị (codec tagged JSON, không dùng zod):** kiểu JSON giữ nguyên; `undefined`, `NaN`, `±Infinity`, `-0`, `bigint`, `Date` (epoch ms), `RegExp`, `Map`, `Set`, `ArrayBuffer`, `DataView`, mọi typed array, `Blob` (`type`, base64), `File` (`name`, `type`, `lastModified`, base64) thành object có khoá `$t`; object thường có khoá `$t` riêng được bọc `{ $t: 'Object', v }`. Giá trị không hỗ trợ (hàm, symbol, `Error`, `WeakMap`, vòng lặp tham chiếu…) làm snapshot lỗi (sự kiện `failed`), dữ liệu vẫn ở máy. Giải mã chặt: tag lạ hoặc trường sai là lỗi; khoá `__proto__` vẫn là khoá thường.
+- **Giới hạn:** payload ≤ 20.000.000 byte (vượt thì sự kiện `too-large`, không gửi); chunk ≤ 1.900.000 byte, cắt đúng ranh giới ký tự UTF-8 (mỗi chunk tự giải mã được, `sync_chunks.data` là TEXT); tối đa 11 chunk.
+- **Upload (mỗi chunk một request, tuần tự):** `POST /__hub/sync/snapshot`, body là byte của chunk (`Content-Type: text/plain;charset=UTF-8`), header `X-Docs-Hub-Sync: 1` và `X-Docs-Hub-Sync-Meta` = JSON `{ v, upload (UUID chung các chunk), idx, count, size, checksum (SHA-256 cả payload), chunkSize, chunkChecksum (SHA-256 của chunk), deviceId, baseVersion (số hoặc null), createdAt (epoch ms trên máy), reason (start | interval | hidden | pagehide) }`. Gate kiểm trong từng request: header đánh dấu, `Sec-Fetch-Site` là `same-origin` (nếu trình duyệt gửi), meta hợp lệ, độ dài và SHA-256 của chunk, UTF-8 hợp lệ, đúng thứ tự, tổng kích thước ở chunk cuối. Gate **không** băm lại cả payload (10 ms CPU); `checksum` chỉ để bỏ trùng và để máy kiểm khi khôi phục.
+- **Mã trả về:** `202 {v:1, received}` cho chunk chưa phải cuối; `201 {v:1, id}` khi lưu xong; `200 {v:1, id, duplicate: true}` khi `checksum` trùng bản mới nhất; `400` meta/chunk sai; `409` sai thứ tự; `413` chunk quá lớn; `401/403/404/405/410` → `sync.js` tắt đồng bộ; lỗi khác và `5xx` → thử lại ở lần kích hoạt sau. `id` là số nguyên (khớp `sync_snapshots.id`).
+- **Trạng thái:** `GET /__hub/sync/state?t=…` (header đánh dấu, `cache: no-store`) → `200 {v:1, enabled, latest: null | {id, createdAt, checksum, size, deviceId}}`. Lỗi mạng hoặc `5xx` → thử lại khi `online` hoặc sau 60 s. Mọi trả lời khác (`401/403/404/405/410`, body sai, `enabled: false`, kể cả trang SPA trả `index.html`) → tắt đồng bộ: gỡ hết bản vá và listener, không thử lại.
+- **Nhịp:** tạo snapshot 2 s sau lần ghi cuối; mỗi 10 s khi trang hiện, kiểm localStorage và đẩy nếu có thay đổi và đã qua 60 s từ lần đẩy trước; đẩy ngay khi `visibilitychange → hidden` và `pagehide`; đẩy khi mở trang (`start`). Cùng một snapshot không bao giờ gửi hai lần; checksum trùng `lastPushed` thì không gửi (`unchanged`).
+- **Khi đóng tab:** snapshot được chuẩn bị sẵn, nên lúc ẩn hoặc rời trang request đầu tiên được gửi đồng bộ. Trình duyệt chỉ cho 64 KiB body `keepalive` mỗi tài liệu, nên chỉ snapshot một chunk ≤ 60 KB được bảo đảm gửi khi đóng tab (`keepalive`); bản lớn hơn gửi bằng `fetch` thường (chắc chắn khi chỉ ẩn tab, cố gắng khi đóng) và được gửi lại ở lần mở sau, dữ liệu vẫn nằm trên máy.
+- **Chống ghi đè trước khi có khôi phục (đến T5.3):** khi mở trang, nếu `latest` thuộc thiết bị khác và khác `baseVersion` của máy này → sự kiện `needs-restore`, máy này không đẩy gì.
+- **Sự kiện:** `window` nhận `CustomEvent('docs-hub:sync')` với `detail` một trong `enabled`, `disabled`, `needs-restore`, `prepared`, `pushed`, `unchanged`, `failed`, `too-large` (kiểu `SyncEventDetail`), dùng cho test và chẩn đoán.
+- **Chưa bắt được đến lần mở sau:** ghi từ Web Worker, service worker hoặc iframe cùng origin. Ngoài phạm vi: sessionStorage, Cache Storage, cookie, OPFS. CSP chặt của trang có thể chặn `sync.js` (kiểm ở T6.3).
+- **Lưu (T5.2):** gate ghi vào `sync_snapshots` + `sync_chunks`, giữ 30 bản gần nhất mỗi trang. Cần thêm cột cho lượt upload dở dang (ví dụ `upload_id`, `completed_at`) bằng migration bổ sung, và chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi làm.
+- **Khôi phục (T5.3):** khi trang mở, `sync.js` hỏi `/__hub/sync/state`; nếu bản trên server mới hơn và máy không có thay đổi chưa đẩy → ghi đè localStorage + IndexedDB rồi tải lại trang một lần (cờ chống lặp).
 - **Xung đột** (cả hai phía cùng đổi): bản có `createdAt` mới hơn thắng; bản thua vẫn giữ trong lịch sử; hiện thông báo nhỏ kèm nút xem trên hub.
 
 ### 4.7 Phiên bản, so sánh, khôi phục

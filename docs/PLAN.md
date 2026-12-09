@@ -73,6 +73,7 @@
       Xong khi: e2e: link hết hạn hoặc đã thu hồi bị từ chối; token không xuất hiện trong DB.
 - [ ] **T3.6** Workflow `deploy-pages` trong repo nội dung + `POST /api/deploys`.
       Xong khi: push sửa một trang → bản mới chạy ≤ 3 phút và hub hiện trạng thái `live`; `page.json` sai làm workflow dừng.
+      Lưu ý: `sync.js` build bằng `npm run build -w @docs-hub/gate` ra `apps/gate/dist/client/sync.js` (D-45) rồi truyền cho prepare-site.
 - [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
       Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
 - [ ] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
@@ -97,12 +98,14 @@
 
 ## M5 — Dữ liệu ứng dụng
 
-- [ ] **T5.1** `sync.js`: ghi nhận localStorage và IndexedDB, tạo snapshot, đẩy khi ẩn trang.
+- [x] **T5.1** `sync.js`: ghi nhận localStorage và IndexedDB, tạo snapshot, đẩy khi ẩn trang. #13
       Xong khi: test trên trình duyệt với app mẫu dùng cả hai loại lưu trữ; dữ liệu Blob và Date giữ đúng kiểu.
 - [ ] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản.
       Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra.
+      Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; thêm migration cho lượt upload dở dang (`upload_id`, `completed_at`); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật.
 - [ ] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột.
       Xong khi: e2e hai trình duyệt: dữ liệu nhập ở máy A hiện ở máy B; sửa đồng thời thì bản mới hơn thắng, có thông báo, bản thua còn trong lịch sử.
+      Lưu ý: thay chốt chặn `needs-restore` của `sync.js` (T5.1) bằng khôi phục thật.
 - [ ] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu.
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
 - [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
