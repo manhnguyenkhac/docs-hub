@@ -288,6 +288,9 @@ describe('request()', () => {
       '//evil.example/x',
       '/\\evil.example/x',
       '\\\\evil.example\\x',
+      // The URL parser strips tabs and newlines, which would turn these into //evil.example/x.
+      '/\t/evil.example/x',
+      '/\n/evil.example/x',
       'repos/a/b',
       '',
     ]) {
