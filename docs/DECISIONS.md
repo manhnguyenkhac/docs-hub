@@ -154,7 +154,7 @@
 
 ### D-23 · Tìm kiếm, so sánh, giải nén
 
-- **Lựa chọn:** MiniSearch 7.2.0 với `viFold` (NFD, bỏ dấu, đ→d, chữ thường) trên trình duyệt; diff 9.0.0 + diff2html 3.5.0 (theo dòng); fflate 0.8.3 trên trình duyệt.
+- **Lựa chọn:** MiniSearch 7.2.0 (thay thế bởi D-49: chỉ dùng `viFold`) với `viFold` (NFD, bỏ dấu, đ→d, chữ thường) trên trình duyệt; diff 9.0.0 + diff2html 3.5.0 (theo dòng); fflate 0.8.3 trên trình duyệt.
 - **Lý do:** vài trăm mục chỉ cần tìm phía client; diff nhẹ (~20 KB) chạy tốt trên điện thoại; tránh giới hạn CPU.
 - **Đã loại:** Orama (tokenizer làm vỡ từ tiếng Việt); Monaco diff (không hỗ trợ mobile, > 1 MB); giải nén trong Worker.
 
@@ -486,3 +486,17 @@
   - Trạng thái `processing` có hạn chờ: con trỏ HEAD đã bảo đảm không mất việc.
   - Query builder Drizzle cho batch ghi: tốn CPU.
   - Giữ snapshot 30 ngày sau khi xoá trang: chủ sở hữu chọn làm đúng D-41.
+
+### D-49 · Tìm kiếm danh mục bằng `viFold`, không dùng MiniSearch (T2.7, 10/12/2026)
+
+- **Bối cảnh:** D-23 chọn MiniSearch 7.2.0 kèm `viFold` để tìm trên trình duyệt. Danh mục chỉ vài chục tới vài trăm trang; API `GET /api/pages` (T2.6) đã trả `searchText` gấp dấu sẵn cho mỗi trang.
+- **Lựa chọn (chủ sở hữu chọn):**
+  - Tìm bằng `matchesSearch` (`packages/shared/src/vi-fold.ts`): gấp dấu câu tìm bằng `viFold`, tách theo khoảng trắng, mỗi từ phải nằm trong `searchText`. "cai dat", "Cài đặt", "dat cai" đều ra "Cài đặt máy chủ".
+  - SPA tải cả danh mục một lần, lọc theo loại, trạng thái, dự án và câu tìm ngay trên máy; thứ tự giữ như API (mới cập nhật trước).
+  - Bộ lọc và câu tìm nằm trên URL (`/?q=…&type=…&status=…&project=…`), kiểm bằng zod `CatalogSearchSchema`: giá trị sai bị bỏ riêng từng trường (`.catch`), nên bookmark cũ vẫn mở được danh sách. Ô tìm cập nhật danh sách ngay, URL theo sau 300 ms (không điều hướng theo từng phím khi gõ tiếng Việt).
+  - Cảnh báo trang cũ khi `verifiedAt` cách hôm nay hơn 90 ngày tròn (`isStale`); trang không có ngày thì không cảnh báo.
+  - Thẻ trang mở trang qua `/go/<slug>` của hub (vé chủ sở hữu, T3.3), chỉ dựng từ slug.
+- **Lý do:** không cần thư viện, không xếp hạng hay tìm mờ mà vẫn đủ nhanh cho vài trăm trang; MiniSearch không được dùng nên không vào bundle.
+- **Theo dõi:** `minisearch` vẫn nằm trong `apps/hub/package.json` từ T0.2 nhưng không dùng; gỡ cần chủ sở hữu đồng ý. Khi cần tìm mờ hoặc xếp hạng thì dùng lại MiniSearch trên `searchText`.
+- **Đã loại:** MiniSearch ngay từ đầu (thêm độ phức tạp, chưa cần); lọc phía server (tên khách hàng vào URL và log, T2.6).
+- Thay thế phần MiniSearch của D-23; phần diff, diff2html, fflate của D-23 giữ nguyên.
