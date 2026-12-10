@@ -1,6 +1,6 @@
 # PLAN — docs-hub
 
-> Cập nhật: 09/12/2026
+> Cập nhật: 10/12/2026
 >
 > Quy ước:
 > - Trạng thái: `- [ ]` chưa làm · `- [~]` đang làm · `- [x]` xong. Hook SessionStart đọc các dòng `- [~]`.
@@ -66,9 +66,10 @@
 
 ## M3 — Gate: phục vụ trang và phân quyền
 
-- [~] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`. #10
+- [x] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`. #10
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
-      Lưu ý (từ T5.1): `SYNC_SCRIPT_PATH` (`/__hub/sync.js`, `apps/gate/src/sync-protocol.ts`) trùng `SYNC_SCRIPT_FILE` của T3.1: khi gộp, suy một hằng từ hằng kia hoặc thêm test `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`. Trước khi bật `sync: true` cho trang nào: ghi thuộc tính `data-sync-exclude` từ một trường mới của `page.json` (cần chủ duyệt; ARCHITECTURE §4.6 "Loại trừ").
+      Đã kiểm: `html.test.ts` (có/không `<head>`, BOM, UTF-16, 20 MiB), `prepare-site.test.ts` (404, `spa`, `__hub/`, file lớn đầu cuối); `sync-protocol.test.ts` giữ `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`; trang 404 đã kiểm ở 390×844 và 1280×800, sáng/tối.
+      Việc ghi `data-sync-exclude` từ `page.json` tách thành T5.6.
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
       Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
@@ -116,6 +117,8 @@
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
 - [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
       Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
+- [ ] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json` (cần chủ duyệt trường mới; ARCHITECTURE §4.6 "Loại trừ"). Phải xong trước khi bật `sync: true` cho bất kỳ trang nào.
+      Xong khi: unit test `page.json` có và không có trường mới, giá trị được escape trong thuộc tính; e2e `sync.js` bỏ qua đúng khoá/DB được khai báo.
 
 ## M6 — Chuyển 8 trang
 

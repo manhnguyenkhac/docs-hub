@@ -1,10 +1,14 @@
 // Contract between the page script sync.js (apps/gate/src/client) and the gate endpoints /__hub/sync/* (T5.2).
 // docs/ARCHITECTURE.md §4.6 describes it in prose. Keep this file free of imports, DOM types and non-erasable
-// syntax: the e2e test double runs it directly with Node's type stripping.
+// syntax: it is bundled into the small page script sync.js (an import of @docs-hub/shared would pull in zod) and
+// the e2e test double runs it directly with Node's type stripping.
 
 export const SYNC_PROTOCOL_VERSION = 1
 
-/** Where prepare-site puts the built script (T3.1 injects `<script src>` with this path). */
+/**
+ * Where prepare-site puts the built script (T3.1 injects `<script src>` with this path). Repeats `/${SYNC_SCRIPT_FILE}`
+ * of @docs-hub/shared because this file has no imports; sync-protocol.test.ts keeps them equal.
+ */
 export const SYNC_SCRIPT_PATH = '/__hub/sync.js'
 export const SYNC_STATE_PATH = '/__hub/sync/state'
 export const SYNC_SNAPSHOT_PATH = '/__hub/sync/snapshot'
