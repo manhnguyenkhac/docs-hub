@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ## Hub: dữ liệu (09/12/2026)
 
 ### D-41 · Quy ước schema D1 v1 (T2.1, 09/12/2026)
@@ -281,3 +288,4 @@
   - **Snapshot (T5.2):** mọi truy vấn theo `upload_id` phải lọc thêm `slug` lấy từ cookie; xoá snapshot thì xoá chunk của nó trong cùng `db.batch`.
 - **Lý do:** xoá một dòng danh mục hay dựng lại bảng không được làm mất snapshot, lịch sử phiên bản hay nhật ký truy cập; thêm giá trị liệt kê mới không cần dựng lại bảng; số nguyên mili giây so sánh nhanh và khớp `Date` của Better Auth. Nếu sau này dựng lại bảng `user`, phiên và tài khoản liên kết bị xoá: chỉ cần đăng nhập lại, không mất nội dung.
 - **Đã loại:** khoá ngoại + CASCADE giữa bảng nghiệp vụ (xoá trang sẽ xoá snapshot và nhật ký); CHECK constraint (mỗi giá trị mới phải dựng lại bảng); thời điểm dạng chuỗi ISO; `casing: 'snake_case'` của Drizzle (mọi client phải nhớ bật); `expires_at` NOT NULL với hạn rất xa cho con trỏ cron; để cột theo dõi tải lên cho một migration sau ở T5.2.
+
