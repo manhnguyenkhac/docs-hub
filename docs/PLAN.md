@@ -16,7 +16,7 @@
       Xong khi: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` đều xanh trên máy; có commit đầu tiên.
 - [x] **T0.3** Cấu hình Claude Code: CLAUDE.md, AGENTS.md, rules, settings, hooks, subagents, skills, `.mcp.json`.
       Xong khi: mọi file JSON hợp lệ; từng hook pass khi chạy với JSON mẫu; sửa thử một file thì được format.
-- [ ] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý).
+- [x] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý). #1
       Xong khi: repo public trên GitHub; bật branch protection cho `main`, secret scanning + push protection, CodeQL, Dependabot; push thẳng vào `main` bị từ chối; một PR thử chạy CI xanh.
 
 ## M1 — Hạ tầng và cứu dữ liệu
