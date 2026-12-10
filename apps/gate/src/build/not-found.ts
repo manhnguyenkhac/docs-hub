@@ -16,7 +16,7 @@ export function notFoundPage(entry: string): string {
 <title>Không tìm thấy trang</title>
 <style>
   :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; box-sizing: border-box;
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; box-sizing: border-box;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.5;
     background: #fafafa; color: #171717; }
   main { max-width: 28rem; text-align: center; }
@@ -29,6 +29,7 @@ export function notFoundPage(entry: string): string {
     body { background: #0a0a0a; color: #fafafa; }
     p { color: #a3a3a3; }
     a { background: #fafafa; color: #171717; }
+    a:focus-visible { outline-color: #60a5fa; }
   }
 </style>
 </head>

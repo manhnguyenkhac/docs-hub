@@ -15,6 +15,7 @@ import {
   SYNC_MAX_PAYLOAD_BYTES,
   SYNC_META_HEADER,
   SYNC_PUSH_REASONS,
+  SYNC_SCRIPT_PATH,
   SYNC_SNAPSHOT_PATH,
   SYNC_STATE_PATH,
   type SyncStateResponse,
@@ -236,8 +237,8 @@ async function sendIndex(res: ServerResponse, url: URL): Promise<number> {
   if (url.searchParams.get('exclude') === '1') {
     const attribute = JSON.stringify(E2E_PAGE_EXCLUDE).replaceAll('"', '&quot;')
     html = html.replace(
-      '<script src="/__hub/sync.js">',
-      `<script src="/__hub/sync.js" ${SYNC_EXCLUDE_ATTRIBUTE}="${attribute}">`,
+      `<script src="${SYNC_SCRIPT_PATH}">`,
+      `<script src="${SYNC_SCRIPT_PATH}" ${SYNC_EXCLUDE_ATTRIBUTE}="${attribute}">`,
     )
   }
   return send(res, 200, html, 'text/html; charset=utf-8')
@@ -269,7 +270,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   else if (!session) status = send(res, 403, 'missing test cookie', 'text/plain')
   else if (method === 'GET' && url.pathname === '/') status = await sendIndex(res, url)
   else if (method === 'GET' && url.pathname === '/app.js') status = await sendFile(res, FILES.app, 'text/javascript')
-  else if (method === 'GET' && url.pathname === '/__hub/sync.js') {
+  else if (method === 'GET' && url.pathname === SYNC_SCRIPT_PATH) {
     status = await sendFile(res, FILES.syncScript, 'text/javascript', 'run npm run build -w @docs-hub/gate')
   } else if (url.pathname.startsWith('/__hub/sync/') && !marker) status = json(res, 403, { v: 1, error: 'no marker' })
   else if (url.pathname.startsWith('/__hub/sync/') && !sameOrigin) {
