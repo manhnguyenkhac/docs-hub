@@ -189,6 +189,7 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
      - tiến con trỏ khi không còn trang chờ.
   - `page.json` sai thì giữ nguyên hàng cũ.
   - `pages/` không tồn tại (404) hoặc không còn thư mục trang nào là lỗi, không bao giờ được hiểu là danh mục rỗng.
+- Đọc danh mục: `GET /api/pages` (cần phiên chủ sở hữu) trả `{ pages: CatalogPage[] }` trong một truy vấn D1, mới cập nhật trước. Mỗi mục gồm các trường của `page.json`, `searchText`, mức truy cập (`private` khi chưa có hàng `page_access`) và trạng thái deploy của phiên bản hiện tại. Bộ lọc tuỳ chọn cho client API (`project`, `type`, `status`, so khớp chính xác; sai giá trị → 400); không có bộ lọc theo khách hàng để tên khách không nằm trong URL và log. SPA tải cả danh mục một lần không kèm bộ lọc rồi tìm, lọc, sắp xếp trên trình duyệt (D-23). Hợp đồng nằm ở `packages/shared/src/catalog.ts`; không bao giờ trả mật khẩu, salt hay `cred_version`.
 - GitHub không tự gửi lại webhook bị lỗi, nên cron 15 phút (T2.5) chạy cùng hàm đối soát để bù phần thiếu (kể cả trang vượt giới hạn mỗi lượt); đồng thời kiểm tra các phiên bản kẹt ở `pending` qua API Actions.
 
 ### 4.5 Xem trang
