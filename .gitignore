@@ -1,5 +1,8 @@
 # Private notes that must never reach the public repo (moved to docs-hub-content in T1.2)
 .private/
+# tools/migrate output holds private page content and belongs in docs-hub-content. The tools refuse to write
+# into any docs-hub checkout; this rule only backs up the documented layout (pages/<slug>/…) at the root.
+/pages/
 
 # Dependencies and builds
 node_modules/
