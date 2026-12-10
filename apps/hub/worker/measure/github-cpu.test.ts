@@ -17,6 +17,7 @@ describe('measurement Worker', () => {
   it('answers 404 to an unknown scenario and 400 to a bad repeat', async () => {
     expect((await app.request('/setup', { method: 'POST' })).status).toBe(200)
     expect((await app.request('/scenario/nope', { method: 'POST' })).status).toBe(404)
+    expect((await app.request('/prepare/nope', { method: 'POST' })).status).toBe(404)
     expect((await app.request('/scenario/jwt-warm?repeat=0', { method: 'POST' })).status).toBe(400)
     expect((await app.request('/scenario/jwt-warm?repeat=201', { method: 'POST' })).status).toBe(400)
   })
@@ -32,8 +33,16 @@ describe('measurement Worker', () => {
       'token-memory-hit',
       'request-warm',
       'request-401-retry',
+      'api-me',
+      'auth-get-session',
+      'auth-cold',
+      'auth-sign-in-start',
+      'auth-callback',
     ])
     for (const name of names) {
+      const prepared = await app.request(`/prepare/${name}?repeat=2`, { method: 'POST' })
+      expect(prepared.status, name).toBe(200)
+      expect(await prepared.json()).toStrictEqual({ scenario: name, prepared: name === 'auth-callback' })
       const res = await app.request(`/scenario/${name}?repeat=2`, { method: 'POST' })
       expect(res.status, name).toBe(200)
       expect(await res.json()).toStrictEqual({ scenario: name, repeat: 2, ok: true })

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Measures the CPU time of the GitHub App client under `wrangler dev` (T2.3, D-44).
+// Measures the CPU time of the GitHub App client (T2.3, D-44) and the owner sign-in (T2.2, D-47) under `wrangler dev`.
 //
 // Local observability records cpu_time_ms = 0, so this script samples the Worker with the V8
 // CPU profiler through wrangler's inspector proxy instead. It starts the measurement Worker
@@ -9,7 +9,7 @@
 //
 // Usage: npm run measure:cpu -w @docs-hub/hub   (close any DevTools attached to wrangler first)
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
@@ -157,6 +157,31 @@ async function main() {
   const profileDir = join(workDir, 'profiles')
   await mkdir(profileDir)
   const base = `http://127.0.0.1:${port}`
+  const wranglerEnv = {
+    ...process.env,
+    WRANGLER_SEND_METRICS: 'false',
+    X_LOCAL_EXPLORER: 'false',
+    X_LOCAL_OBSERVABILITY: 'false',
+  }
+
+  // The same SQL migrations as production (packages/db), applied to the temp local D1 before the Worker starts.
+  const migrate = spawnSync(
+    process.execPath,
+    [
+      wranglerBin,
+      'd1',
+      'migrations',
+      'apply',
+      'docs-hub-measure',
+      '--local',
+      '--config',
+      'wrangler.measure.jsonc',
+      '--persist-to',
+      join(workDir, 'state'),
+    ],
+    { cwd: hubDir, windowsHide: true, encoding: 'utf8', env: { ...wranglerEnv, CI: 'true' } },
+  )
+  if (migrate.status !== 0) throw new Error(`applying the D1 migrations failed:\n${migrate.stdout}${migrate.stderr}`)
 
   const child = spawn(
     process.execPath,
@@ -181,12 +206,7 @@ async function main() {
       cwd: hubDir,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_SEND_METRICS: 'false',
-        X_LOCAL_EXPLORER: 'false',
-        X_LOCAL_OBSERVABILITY: 'false',
-      },
+      env: wranglerEnv,
     },
   )
   let output = ''
@@ -226,12 +246,14 @@ async function main() {
 
     await post('/setup')
     const scenarios = await (await fetch(`${base}/scenarios`)).json()
-    for (const name of ['token-memory-hit', 'request-warm']) await post(`/scenario/${name}`)
+    for (const name of ['token-memory-hit', 'request-warm', 'auth-get-session', 'api-me'])
+      await post(`/scenario/${name}`)
 
     const rows = []
     for (const name of scenarios) {
       const batches = []
       for (let run = 0; run < BATCHES; run++) {
+        await post(`/prepare/${name}?repeat=${REPEAT}`)
         await inspector.send('Profiler.start')
         const wallMs = await post(`/scenario/${name}?repeat=${REPEAT}`)
         const { profile } = await inspector.send('Profiler.stop')

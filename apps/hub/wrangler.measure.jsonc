@@ -1,6 +1,7 @@
 // LOCAL MEASUREMENT ONLY — never deploy this config.
 // Used by `npm run measure:cpu -w @docs-hub/hub` (scripts/measure-cpu.mjs) to profile the GitHub App
-// client under `wrangler dev`. Wrangler and the Vite plugin read wrangler.jsonc by default and ignore this file.
+// client and the owner sign-in under `wrangler dev`. Wrangler and the Vite plugin read wrangler.jsonc by default and
+// ignore this file.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "docs-hub-measure",
@@ -8,8 +9,13 @@
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
-  // Local D1 only (wrangler dev --persist-to a temp folder); the measurement Worker creates kv_cache itself.
+  // Local D1 only (--persist-to a temp folder); measure-cpu.mjs applies the migrations of packages/db to it first.
   "d1_databases": [
-    { "binding": "DB", "database_name": "docs-hub-measure", "database_id": "00000000-0000-0000-0000-000000000000" }
+    {
+      "binding": "DB",
+      "database_name": "docs-hub-measure",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../packages/db/migrations"
+    }
   ]
 }

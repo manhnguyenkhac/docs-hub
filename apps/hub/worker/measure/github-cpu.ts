@@ -11,6 +11,7 @@ import { createAppJwt, importAppPrivateKey } from '../github/app-jwt.ts'
 import { createMemoryKvCache, type KvCache } from '../lib/kv-cache.ts'
 import { createD1KvCache } from '../lib/kv-cache-d1.ts'
 import { createFakeGitHubApi, type FakeGitHubApi, generateTestAppKey } from '../test/fake-github-api.ts'
+import { AUTH_PREPARE, AUTH_SCENARIOS, type AuthSetup, setupAuth } from './auth-scenarios.ts'
 
 const APP_ID = '1'
 const INSTALLATION_ID = '1'
@@ -23,6 +24,7 @@ interface Setup {
   db: Db
   importedKey: CryptoKey
   app: GitHubApp
+  auth: AuthSetup
 }
 
 let setup: Setup | undefined
@@ -50,6 +52,7 @@ const SCENARIOS: Record<string, (s: Setup) => Promise<unknown>> = {
     s.fake.revokeAllTokens()
     return (await s.app.request(REF_PATH)).json()
   },
+  ...Object.fromEntries(Object.entries(AUTH_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.auth)])),
 }
 
 const RepeatSchema = z.coerce.number().int().min(1).max(200)
@@ -68,10 +71,8 @@ app.post('/setup', async (c) => {
     now: () => Date.now(),
   })
   const sharedCache = createMemoryKvCache()
-  // Same DDL as packages/db/migrations (kv_cache); the temp D1 of wrangler dev starts empty.
-  await env.DB.exec(
-    'CREATE TABLE IF NOT EXISTS kv_cache (key text PRIMARY KEY NOT NULL, value text NOT NULL, expires_at integer)',
-  )
+  // The tables come from packages/db/migrations: measure-cpu.mjs applies them to the temp D1 before wrangler dev
+  // starts (tests apply them in worker/test/apply-migrations.ts).
   const db = createDb(env.DB)
   const base = {
     pem: key.privateKeyPem,
@@ -81,11 +82,27 @@ app.post('/setup', async (c) => {
     importedKey: await importAppPrivateKey(key.privateKeyPem),
   }
   // The persistent client keeps its memory token across scenario requests, like getGitHubApp does.
-  const s: Setup = { ...base, app: newApp(base, sharedCache) }
+  const s: Setup = { ...base, app: newApp(base, sharedCache), auth: await setupAuth(db) }
   await s.app.installationToken()
   await newApp(base, createD1KvCache(db)).installationToken()
   setup = s
   return c.json({ ok: true })
+})
+
+// Unprofiled work a scenario needs before its profiled request (e.g. sign-ins started for auth-callback); the script
+// calls it before every batch, and it is a no-op for the other scenarios.
+const PREPARE: Record<string, (s: Setup, repeat: number) => Promise<void>> = Object.fromEntries(
+  Object.entries(AUTH_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.auth, repeat)]),
+)
+
+app.post('/prepare/:name', async (c) => {
+  if (!setup) return c.json({ error: 'call POST /setup first' }, 409)
+  const name = c.req.param('name')
+  if (!SCENARIOS[name]) return c.json({ error: 'unknown scenario' }, 404)
+  const repeat = RepeatSchema.safeParse(c.req.query('repeat') ?? '1')
+  if (!repeat.success) return c.json({ error: 'repeat must be an integer from 1 to 200' }, 400)
+  await PREPARE[name]?.(setup, repeat.data)
+  return c.json({ scenario: name, prepared: Boolean(PREPARE[name]) })
 })
 
 app.post('/scenario/:name', async (c) => {
