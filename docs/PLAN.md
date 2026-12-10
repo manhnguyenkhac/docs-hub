@@ -21,7 +21,7 @@
 
 ## M1 — Hạ tầng và cứu dữ liệu
 
-- [ ] **T1.1** (bạn) Tạo tài khoản Cloudflare gói Free, chọn subdomain `workers.dev`; không gắn thanh toán.
+- [x] **T1.1** (bạn) Tạo tài khoản Cloudflare gói Free, chọn subdomain `workers.dev`; không gắn thanh toán. #3
       Xong khi: `npx wrangler whoami` hiện đúng tài khoản.
 - [ ] **T1.2** Tạo repo private `docs-hub-content` theo cấu trúc trong ARCHITECTURE §3; chuyển `.private/INVENTORY.md` sang đó.
       Xong khi: repo có `pages/`, `INVENTORY.md`, schema `page.json`; thư mục `.private/` trên máy đã xoá.
