@@ -19,6 +19,7 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 | `npm test`                          | Vitest (packages in Node, hub Worker in workerd)                       |
 | `npm run test:e2e`                  | Playwright, Pixel 7 + iPhone 15 viewports                              |
 | `npm run verify`                    | lint + typecheck + test + build — must be green before every commit    |
+| `npm run measure:cpu -w @docs-hub/hub` | CPU per operation of the GitHub App client under `wrangler dev` (D-44) |
 
 ## Layout
 

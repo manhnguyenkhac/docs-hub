@@ -10,6 +10,7 @@
     "preview": "npm run build && vite preview",
     "deploy": "npm run build && wrangler deploy",
     "cf-typegen": "wrangler types",
+    "measure:cpu": "node scripts/measure-cpu.mjs",
     "db:migrate:local": "wrangler d1 migrations apply docs-hub-db --local"
   },
   "dependencies": {

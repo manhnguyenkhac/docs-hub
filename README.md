@@ -42,6 +42,7 @@ Kiểm tra nhanh: mở http://localhost:5173 và http://localhost:5173/api/healt
 | `npm run test:e2e`  | Playwright trên khung Pixel 7 và iPhone 15 (tự bật dev server)            |
 | `npm run build`     | Build mọi workspace                                                       |
 | `npm run verify`    | lint + typecheck + test + build                                           |
+| `npm run measure:cpu -w @docs-hub/hub` | Đo CPU mỗi thao tác của client GitHub App dưới `wrangler dev` (D-44) |
 
 ## Cấu trúc
 
