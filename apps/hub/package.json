@@ -9,10 +9,12 @@
     "typecheck": "wrangler types && tsc -b",
     "preview": "npm run build && vite preview",
     "deploy": "npm run build && wrangler deploy",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "db:migrate:local": "wrangler d1 migrations apply docs-hub-db --local"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@docs-hub/db": "*",
     "@fontsource/be-vietnam-pro": "^5.3.0",
     "@tanstack/react-query": "^5.108.4",
     "@tanstack/react-router": "^1.170.46",

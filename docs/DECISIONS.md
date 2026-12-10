@@ -278,6 +278,29 @@
 - **Phát hiện:** hai trang (P3, P7) có API phía server trên Vercel ghi dữ liệu vào kho Redis bên ngoài; bản tĩnh không chép được phần này → task T1.9 (xuất dữ liệu) trước khi gỡ trang cũ. Lịch sử chỉ còn trên Vercel ở P1 và P3 (deploy bằng CLI) → ghi hạn vào T6.1.
 - **Đã loại:** đợi token (chậm, trong khi bản tĩnh đã đủ để kiểm tra); dùng thư viện HTML parser (thêm phụ thuộc cho công cụ dùng một lần); tải mọi file qua API thay vì từ trang đang chạy (byte trang đang chạy trả về mới là thứ người dùng nhận; API chỉ dùng cho file không được phục vụ).
 
+## Hub: dữ liệu (09/12/2026)
+
+### D-41 · Quy ước schema D1 v1 (T2.1, 09/12/2026)
+
+- **Bối cảnh:** T2.1 tạo 16 bảng của ARCHITECTURE §5 và migration đầu tiên. D1 luôn bật kiểm tra khoá ngoại; khi drizzle-kit dựng lại một bảng (đổi cột), `PRAGMA foreign_keys=OFF` không có tác dụng trong migration D1, nên xoá bảng cha sẽ kích hoạt `ON DELETE CASCADE`. Snapshot dữ liệu app được tải lên thành nhiều chunk qua nhiều request (T5.1), và khi xung đột thì bản có `createdAt` (giờ máy khách) mới hơn thắng.
+- **Lựa chọn:**
+  - Cột SQL `snake_case`, khoá Drizzle `camelCase` (Better Auth đọc tên khoá); package `@docs-hub/db` xuất bảng, enum, `createDb` và các toán tử truy vấn (`and`, `eq`, `gt`, `or`, `isNull`…), import tương đối có đuôi `.ts`.
+  - Thời điểm lưu INTEGER mili giây (`timestamp_ms`), mặc định `cast(unixepoch('subsecond') * 1000 as integer)` như Better Auth sinh cho SQLite; `verified_at` giữ dạng `YYYY-MM-DD`.
+  - Giá trị liệt kê chỉ khai báo trong TypeScript (`as const`) và kiểm bằng zod ở biên, không có CHECK trong SQL; `deploy_status` là `pending` | `live` | `failed`.
+  - Không khoá ngoại giữa các bảng nghiệp vụ (nối bằng `slug`); chỉ giữ khoá ngoại `session`/`account` → `user` của Better Auth. Unique: `page_versions(slug, commit_sha)`, `share_links.token_hash`, `api_tokens.token_hash`, `sync_snapshots(slug, upload_id)` cùng các chỉ mục của Better Auth.
+  - Chỉ mục cho các truy vấn đã biết, thêm ngay trong 0000 để khỏi dựng lại bảng: `access_log(at)` (xoá sau 180 ngày), `access_log(slug, at)`, `sync_snapshots(slug, completed_at)` (bản mới nhất, giữ 30 bản), `share_links(slug)`.
+  - `page_versions.id` và `sync_snapshots.id` dùng AUTOINCREMENT: id đã xoá không bao giờ được cấp lại, nên `pages.current_version_id`, `base_version` hay chunk sót lại không trỏ nhầm sang hàng mới. Các `id` khác là rowid thường.
+  - `kv_cache.expires_at` cho phép NULL = không hết hạn (con trỏ cron); đọc bằng `expires_at IS NULL OR expires_at > now`.
+  - `sync_snapshots` có sẵn `upload_id`, `received_at`, `completed_at` và lưu `created_at` của máy khách; id dạng số. Bản chưa có `completed_at` không được coi là bản mới nhất. Thêm ngay trong migration 0000 để T5.2 không cần migration thứ hai.
+  - Binding `DB`, `database_name` `docs-hub-db`, `database_id` tạm toàn số 0 cho tới T1.7; `npm run db:migrate:local` áp migration vào Miniflare, test Worker tự áp migration vào D1 riêng (thư mục helper chung `apps/hub/worker/test/`).
+- **Quy tắc cho các task sau** (vì không có khoá ngoại, ràng buộc nằm ở mã):
+  - **Xoá trang (T2.4):** trong cùng một `db.batch`, đặt `page_access` về `private` và tăng `cred_version` (giữ hàng, không xoá, để `cred_version` chỉ tăng), đặt `revoked_at` cho mọi `share_links` của slug, xoá `sync_snapshots` cùng `sync_chunks` của slug. Nhờ vậy trang mới dùng lại slug cũ không thừa hưởng quyền, link hay cookie cũ. Test: slug dùng lại sau khi xoá → `private`, link và cookie cũ bị từ chối.
+  - **Gate (T3.2):** không có hàng `page_access` nghĩa là `private` (fail closed). `access_log.path` chỉ lưu pathname, không lưu query (`?k=` chứa token chia sẻ); `ip_hash` là HMAC-SHA256 với khoá bí mật, không phải SHA-256 trần (IPv4 dò ngược được).
+  - **Đăng nhập (T2.2):** Better Auth mặc định lưu token OAuth GitHub dạng rõ trong `account`, mà D1 dùng chung với gate (không có `BETTER_AUTH_SECRET`). Bật `account.encryptOAuthTokens` hoặc không lưu token (hub commit bằng token cài đặt App, đăng nhập chỉ cần GitHub user id), kèm test token trong DB không phải giá trị gốc.
+  - **Snapshot (T5.2):** mọi truy vấn theo `upload_id` phải lọc thêm `slug` lấy từ cookie; xoá snapshot thì xoá chunk của nó trong cùng `db.batch`.
+- **Lý do:** xoá một dòng danh mục hay dựng lại bảng không được làm mất snapshot, lịch sử phiên bản hay nhật ký truy cập; thêm giá trị liệt kê mới không cần dựng lại bảng; số nguyên mili giây so sánh nhanh và khớp `Date` của Better Auth. Nếu sau này dựng lại bảng `user`, phiên và tài khoản liên kết bị xoá: chỉ cần đăng nhập lại, không mất nội dung.
+- **Đã loại:** khoá ngoại + CASCADE giữa bảng nghiệp vụ (xoá trang sẽ xoá snapshot và nhật ký); CHECK constraint (mỗi giá trị mới phải dựng lại bảng); thời điểm dạng chuỗi ISO; `casing: 'snake_case'` của Drizzle (mọi client phải nhớ bật); `expires_at` NOT NULL với hạn rất xa cho con trỏ cron; để cột theo dõi tải lên cho một migration sau ở T5.2.
+
 ## Dữ liệu trang (09/12/2026)
 
 ### D-43 · Kiểm tra `page.json` trong repo nội dung (T1.4, 09/12/2026)
@@ -292,5 +315,6 @@
 - **Phát hiện:** ứng dụng có service worker Angular (P8) ghi mã băm của `index.html` trong `ngsw.json`; chèn `sync.js` sẽ làm hỏng service worker, nên P8 giữ `sync: false`; `validate` chặn `sync: true` khi có `ngsw.json` và `prepare-site` (T3.1) sẽ chặn như vậy.
 - **Đồng bộ:** đổi `PageMetaSchema` thì xuất lại schema sang repo nội dung (`npm run schema:export`) rồi chạy `npm test` và `npm run validate` ở đó; đổi slug hay quy tắc `site/` thì sửa cả `scripts/validate-pages.mjs`. Khi T3.1 merge: đối chiếu `prepare-site` chặn đủ từng quy tắc `site/` nêu trên (tên dành riêng, symlink, `spa`/`404.html`, `ngsw.json`, `sync: true` không có `sync.js`), rồi xuất lại schema (mô tả `spa` mới) và chạy `npm test`, `npm run validate` ở repo nội dung.
 - **Đã loại:** ajv (thêm thư viện, vẫn không có `.trim()`/`.refine()`); chép `page-meta.ts` và cài zod trong repo nội dung (phải cài, hai bản dễ lệch); gọi `page-meta.ts` từ bản clone `docs-hub` bên cạnh (kết quả phụ thuộc nhánh đang checkout và `node_modules`).
+
 
 
