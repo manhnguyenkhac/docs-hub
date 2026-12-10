@@ -360,6 +360,23 @@
 - **Lý do:** không thêm phụ thuộc; ký chỉ xảy ra khi cache trượt (≈ 24–50 lần/ngày); mã hoá tốn < 0,2 ms và khoá suy từ chính khoá App nên ai có khoá đó vốn đã tạo được token, không mở thêm bề mặt tấn công.
 - **Đã loại:** `jose` hoặc thư viện JWT khác (thêm phụ thuộc); lưu token dạng rõ trong D1 (lộ token khi lộ bản đọc D1); secret mã hoá riêng (thêm một secret phải xoay vòng); Workers KV (D-13); đo bằng observability local (luôn ra 0); đo từng request đơn lẻ (độ phân giải lấy mẫu không đủ).
 
+### D-45 · `sync.js` phía trang (T5.1, 09/12/2026)
+
+- **Bối cảnh:** D-21 cần một script chèn vào trang để ghi nhận localStorage + IndexedDB và đẩy snapshot về gate, nhưng chưa chốt cách build, định dạng dữ liệu, giao thức upload và nhịp đẩy. Mỗi request gate chỉ có 10 ms CPU (D-14), chunk D1 ≤ 1,9 MB (D-13), và trình duyệt chỉ cho 64 KiB body `keepalive` mỗi tài liệu.
+- **Lựa chọn:**
+  - Build: mã TypeScript ở `apps/gate/src/client/`, Vite 8 (thêm `vite` làm devDependency của `@docs-hub/gate`) build thành một IIFE `apps/gate/dist/client/sync.js`, không tạo biến toàn cục; hợp đồng chung đặt ở `apps/gate/src/sync-protocol.ts`.
+  - Định dạng: codec tagged JSON (khoá `$t`) giữ đúng kiểu Blob, File, Date, typed array, Map, Set, bigint…; payload v1 sắp xếp ổn định để checksum chỉ đổi khi dữ liệu đổi.
+  - Upload theo chunk do trình duyệt cắt (≤ 1,9 MB, đúng ranh giới UTF-8), mỗi chunk một request; header `X-Docs-Hub-Sync: 1` và `X-Docs-Hub-Sync-Meta` (JSON); id snapshot là số nguyên; mỗi chunk có SHA-256 riêng để gate kiểm trong từng request, không bao giờ băm cả payload; checksum cả payload chỉ để bỏ trùng và để máy kiểm khi khôi phục; trả 202 / 201 / 200 (trùng).
+  - Upload trả 401/403/404/405/410 → tắt đồng bộ (gỡ bản vá, không thử lại); lỗi upload khác (400, 409, 413, 429, 5xx, lỗi mạng) thử lại ở lần kích hoạt sau. `/__hub/sync/state` chặt hơn: chỉ thử lại khi lỗi mạng hoặc 5xx, mọi trả lời khác (kể cả 408/429) tắt đồng bộ đến hết phiên trang, lần mở sau hỏi lại.
+  - Không bao giờ đưa vào snapshot: nơi các SDK đăng nhập phổ biến giữ token (`SYNC_DEFAULT_EXCLUDE`: Firebase, Supabase, Auth0, Okta, Cognito, MSAL, oidc-client) và danh sách glob riêng của trang trong thuộc tính `data-sync-exclude` của thẻ script (sai dạng → không chạy). Trang chỉ thêm được, không bỏ được mẫu mặc định. `deviceId` phải là UUID chữ thường.
+  - Nhịp: snapshot 2 s sau lần ghi cuối; kiểm 10 s một lần; khi trang hiện đẩy tối đa 1 lần/60 s; đẩy ngay khi ẩn trang hoặc rời trang (snapshot chuẩn bị sẵn, request đầu gửi đồng bộ); `keepalive` chỉ cho snapshot một chunk ≤ 60 KB, bản lớn hơn gửi lại ở lần mở sau.
+  - Siêu dữ liệu thiết bị trong IndexedDB `__docs_hub_sync`; chỉ chạy ở tài liệu cấp cao nhất; máy chưa từng đồng bộ (hoặc chưa thấy bản mới nhất của thiết bị khác) không đẩy cho tới khi có khôi phục ở T5.3 (`needs-restore`).
+  - Không dùng zod trong `sync.js` (ngoại lệ của quy tắc zod trong AGENTS.md): phản hồi của gate và dữ liệu snapshot được kiểm bằng hàm viết tay chặt; gate (T5.2) vẫn dùng zod.
+- **Lý do:** gate chỉ chuyển tiếp từng chunk và kiểm SHA-256 của chunk đó nên nằm trong 10 ms CPU; snapshot chuẩn bị sẵn giúp dữ liệu kịp rời máy khi người dùng chuyển app trên điện thoại; zod v4 thử `new Function` (bị CSP chặt báo vi phạm) và làm script chặn tải ở mọi trang lớn gấp đôi; id số khớp bảng `sync_snapshots` (T2.1).
+- **Còn mở (chốt trước khi bật `sync: true` cho trang nào):** trường `page.json` để prepare-site ghi `data-sync-exclude` (cần chủ duyệt, T3.1/T5.2); mã hoá chunk trong D1 hay chấp nhận dữ liệu rõ; hạn mức dung lượng để sync không làm đầy D1 của gate (T5.2).
+- **Đã loại:** `sendBeacon` (không gửi được header riêng, cùng giới hạn 64 KiB); một body 20 MB để gate tự cắt (vượt CPU); gate băm lại cả payload ở chunk cuối (không giữ được trạng thái băm giữa các request, quá 10 ms); zod hoặc zod/mini trong script trang; lưu siêu dữ liệu trong localStorage (lẫn vào khoá của app, hỏng app `JSON.parse` mọi khoá); đọc từng bản ghi bằng cursor (chậm); Proxy bọc localStorage (dễ vỡ); `navigator.locks` khi đẩy lúc ẩn trang (callback bất đồng bộ, request không kịp gửi; trùng lặp giữa các tab đã được gate bỏ qua theo checksum).
+
+
 
 
 

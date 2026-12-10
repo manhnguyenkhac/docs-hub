@@ -1,0 +1,303 @@
+// Test double of a synced page and the gate's /__hub/sync/* endpoints, following the contract in
+// apps/gate/src/sync-protocol.ts (docs/ARCHITECTURE.md §4.6) until T5.2 builds the real gate side.
+// Run directly with Node's type stripping: node e2e/sync/server.ts [port]. Loopback only, no dependencies.
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { stripTypeScriptTypes } from 'node:module'
+import path from 'node:path'
+import {
+  SYNC_CHUNK_MAX_BYTES,
+  SYNC_DEVICE_ID_PATTERN,
+  SYNC_EXCLUDE_ATTRIBUTE,
+  SYNC_MARKER_HEADER,
+  SYNC_MAX_CHUNKS,
+  SYNC_MAX_PAYLOAD_BYTES,
+  SYNC_META_HEADER,
+  SYNC_PUSH_REASONS,
+  SYNC_SNAPSHOT_PATH,
+  SYNC_STATE_PATH,
+  type SyncStateResponse,
+  type SyncUploadMeta,
+} from '../../apps/gate/src/sync-protocol.ts'
+import { E2E_PAGE_EXCLUDE, SYNC_E2E_PORT, TEST_COOKIE, TEST_ROLES, type TestRole } from './constants.ts'
+
+const ROOT = path.resolve(import.meta.dirname, '../..')
+const FILES = {
+  index: path.join(ROOT, 'e2e/fixtures/sync-app/index.html'),
+  app: path.join(ROOT, 'e2e/fixtures/sync-app/app.js'),
+  syncScript: path.join(ROOT, 'apps/gate/dist/client/sync.js'),
+  codec: path.join(ROOT, 'apps/gate/src/client/codec.ts'),
+}
+
+interface LoggedRequest {
+  method: string
+  path: string
+  status: number
+  marker: boolean
+  meta?: SyncUploadMeta
+  bytes: number
+}
+
+interface StoredSnapshot {
+  id: number
+  meta: SyncUploadMeta
+  chunks: Buffer[]
+}
+
+interface Namespace {
+  requests: LoggedRequest[]
+  uploads: Map<string, { meta: SyncUploadMeta; chunks: Buffer[] }>
+  snapshots: StoredSnapshot[]
+}
+
+const namespaces = new Map<string, Namespace>()
+let nextId = 1
+
+function namespaceOf(testId: string): Namespace {
+  let ns = namespaces.get(testId)
+  if (!ns) {
+    ns = { requests: [], uploads: new Map(), snapshots: [] }
+    namespaces.set(testId, ns)
+  }
+  return ns
+}
+
+function sessionOf(req: IncomingMessage): { role: TestRole; testId: string } | null {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [name, value] = part.trim().split('=')
+    if (name !== TEST_COOKIE || !value) continue
+    const [role, testId] = value.split('.')
+    if (TEST_ROLES.includes(role as TestRole) && testId && /^[\w-]{1,64}$/.test(testId)) {
+      return { role: role as TestRole, testId }
+    }
+  }
+  return null
+}
+
+const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+const isHex64 = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const isCount = (value: unknown, min: number, max: number) =>
+  Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
+
+function parseMeta(header: string | string[] | undefined): SyncUploadMeta | null {
+  if (typeof header !== 'string') return null
+  let meta: Record<string, unknown>
+  try {
+    meta = JSON.parse(header) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const ok =
+    typeof meta === 'object' &&
+    meta !== null &&
+    meta.v === 1 &&
+    typeof meta.upload === 'string' &&
+    /^[\w-]{1,64}$/.test(meta.upload) &&
+    isCount(meta.count, 1, SYNC_MAX_CHUNKS) &&
+    isCount(meta.idx, 0, (meta.count as number) - 1) &&
+    isCount(meta.size, 1, SYNC_MAX_PAYLOAD_BYTES) &&
+    isHex64(meta.checksum) &&
+    isCount(meta.chunkSize, 1, SYNC_CHUNK_MAX_BYTES) &&
+    isHex64(meta.chunkChecksum) &&
+    typeof meta.deviceId === 'string' &&
+    SYNC_DEVICE_ID_PATTERN.test(meta.deviceId) &&
+    (meta.baseVersion === null || isCount(meta.baseVersion, 1, Number.MAX_SAFE_INTEGER)) &&
+    isCount(meta.createdAt, 0, Number.MAX_SAFE_INTEGER) &&
+    SYNC_PUSH_REASONS.includes(meta.reason as SyncUploadMeta['reason'])
+  return ok ? (meta as unknown as SyncUploadMeta) : null
+}
+
+async function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
+  const parts: Buffer[] = []
+  let size = 0
+  for await (const part of req) {
+    size += (part as Buffer).byteLength
+    if (size > limit) return null
+    parts.push(part as Buffer)
+  }
+  return Buffer.concat(parts)
+}
+
+function send(res: ServerResponse, status: number, body: string | Buffer, type = 'application/json'): number {
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' })
+  res.end(body)
+  return status
+}
+
+const json = (res: ServerResponse, status: number, body: unknown) => send(res, status, JSON.stringify(body))
+
+async function sendFile(res: ServerResponse, file: string, type: string, hint?: string): Promise<number> {
+  try {
+    return send(res, 200, await readFile(file), type)
+  } catch {
+    return send(res, 500, hint ?? 'missing file', 'text/plain; charset=utf-8')
+  }
+}
+
+function utf8Ok(chunk: Buffer): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(chunk)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function handleState(res: ServerResponse, role: TestRole, ns: Namespace): number {
+  if (role === 'viewer') return json(res, 403, { v: 1, enabled: false })
+  if (role === 'missing') return send(res, 404, 'Not found', 'text/plain; charset=utf-8')
+  const last = ns.snapshots.at(-1)
+  const body: SyncStateResponse = {
+    v: 1,
+    enabled: true,
+    latest: last
+      ? {
+          id: last.id,
+          createdAt: last.meta.createdAt,
+          checksum: last.meta.checksum,
+          size: last.meta.size,
+          deviceId: last.meta.deviceId,
+        }
+      : null,
+  }
+  return json(res, 200, body)
+}
+
+// Checks only what the real gate can check within 10 ms CPU: each chunk's size, SHA-256 and UTF-8, the order and
+// the total size. The whole-payload checksum is used for dedup only (the test route below verifies it).
+async function handleSnapshot(
+  req: IncomingMessage,
+  res: ServerResponse,
+  role: TestRole,
+  ns: Namespace,
+  meta: SyncUploadMeta | null,
+): Promise<number> {
+  if (role === 'viewer') return json(res, 403, { v: 1 })
+  if (role === 'missing') return send(res, 404, 'Not found', 'text/plain; charset=utf-8')
+  if (role === 'broken') return json(res, 500, { v: 1, error: 'broken on purpose' })
+  if (!meta) return json(res, 400, { v: 1, error: 'bad meta' })
+  const body = await readBody(req, SYNC_CHUNK_MAX_BYTES)
+  if (!body) return json(res, 413, { v: 1, error: 'chunk too large' })
+  if (body.byteLength !== meta.chunkSize || sha256(body) !== meta.chunkChecksum || !utf8Ok(body)) {
+    return json(res, 400, { v: 1, error: 'bad chunk' })
+  }
+  let upload = ns.uploads.get(meta.upload)
+  if (meta.idx === 0) {
+    upload = { meta, chunks: [] }
+    ns.uploads.set(meta.upload, upload)
+  }
+  if (
+    !upload ||
+    upload.chunks.length !== meta.idx ||
+    upload.meta.count !== meta.count ||
+    upload.meta.checksum !== meta.checksum ||
+    upload.meta.size !== meta.size
+  ) {
+    return json(res, 409, { v: 1, error: 'chunk out of order' })
+  }
+  upload.chunks.push(body)
+  if (meta.idx < meta.count - 1) return json(res, 202, { v: 1, received: meta.idx })
+  ns.uploads.delete(meta.upload)
+  const total = upload.chunks.reduce((n, c) => n + c.byteLength, 0)
+  if (total !== meta.size) return json(res, 400, { v: 1, error: 'size mismatch' })
+  const last = ns.snapshots.at(-1)
+  if (last && last.meta.checksum === meta.checksum) return json(res, 200, { v: 1, id: last.id, duplicate: true })
+  const id = nextId++
+  ns.snapshots.push({ id, meta: upload.meta, chunks: upload.chunks })
+  return json(res, 201, { v: 1, id })
+}
+
+function testState(res: ServerResponse, testId: string): number {
+  const ns = namespaceOf(testId)
+  return json(res, 200, {
+    requests: ns.requests,
+    snapshots: ns.snapshots.map((s) => {
+      const whole = Buffer.concat(s.chunks)
+      return {
+        id: s.id,
+        meta: s.meta,
+        payload: whole.toString('utf8'),
+        chunkBytes: s.chunks.map((c) => c.byteLength),
+        checksumOk: sha256(whole) === s.meta.checksum,
+        utf8Ok: s.chunks.every(utf8Ok),
+      }
+    }),
+  })
+}
+
+async function sendIndex(res: ServerResponse, url: URL): Promise<number> {
+  let html: string
+  try {
+    html = await readFile(FILES.index, 'utf8')
+  } catch {
+    return send(res, 500, 'missing file', 'text/plain; charset=utf-8')
+  }
+  if (url.searchParams.get('exclude') === '1') {
+    const attribute = JSON.stringify(E2E_PAGE_EXCLUDE).replaceAll('"', '&quot;')
+    html = html.replace(
+      '<script src="/__hub/sync.js">',
+      `<script src="/__hub/sync.js" ${SYNC_EXCLUDE_ATTRIBUTE}="${attribute}">`,
+    )
+  }
+  return send(res, 200, html, 'text/html; charset=utf-8')
+}
+
+async function codecModule(res: ServerResponse): Promise<number> {
+  const source = await readFile(FILES.codec, 'utf8')
+  return send(res, 200, stripTypeScriptTypes(source), 'text/javascript; charset=utf-8')
+}
+
+async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+  const method = req.method ?? 'GET'
+  const session = sessionOf(req)
+  const marker = req.headers[SYNC_MARKER_HEADER.toLowerCase()] === '1'
+  // Pages share the pages.dev site, so a sibling page's request carries this page's cookies: like the real gate,
+  // refuse sync requests a browser marks as not same-origin (a missing header is allowed, for old browsers).
+  const fetchSite = req.headers['sec-fetch-site']
+  const sameOrigin = fetchSite === undefined || fetchSite === 'same-origin'
+  const meta = url.pathname === SYNC_SNAPSHOT_PATH ? parseMeta(req.headers[SYNC_META_HEADER.toLowerCase()]) : null
+  let status: number
+
+  if (method === 'GET' && url.pathname === '/__test/health') status = send(res, 200, 'ok', 'text/plain')
+  else if (method === 'GET' && url.pathname.startsWith('/__test/state/')) {
+    status = testState(res, decodeURIComponent(url.pathname.slice('/__test/state/'.length)))
+  } else if (method === 'GET' && url.pathname === '/__test/blank') {
+    status = send(res, 200, '<!doctype html><html lang="vi"><title>Trống</title></html>', 'text/html; charset=utf-8')
+  } else if (method === 'GET' && url.pathname === '/__test/codec.js') status = await codecModule(res)
+  else if (!session) status = send(res, 403, 'missing test cookie', 'text/plain')
+  else if (method === 'GET' && url.pathname === '/') status = await sendIndex(res, url)
+  else if (method === 'GET' && url.pathname === '/app.js') status = await sendFile(res, FILES.app, 'text/javascript')
+  else if (method === 'GET' && url.pathname === '/__hub/sync.js') {
+    status = await sendFile(res, FILES.syncScript, 'text/javascript', 'run npm run build -w @docs-hub/gate')
+  } else if (url.pathname.startsWith('/__hub/sync/') && !marker) status = json(res, 403, { v: 1, error: 'no marker' })
+  else if (url.pathname.startsWith('/__hub/sync/') && !sameOrigin) {
+    status = json(res, 403, { v: 1, error: 'not same-origin' })
+  } else if (method === 'GET' && url.pathname === SYNC_STATE_PATH) {
+    status = handleState(res, session.role, namespaceOf(session.testId))
+  } else if (method === 'POST' && url.pathname === SYNC_SNAPSHOT_PATH) {
+    status = await handleSnapshot(req, res, session.role, namespaceOf(session.testId), meta)
+  } else status = send(res, 404, 'Not found', 'text/plain')
+
+  if (session && url.pathname.startsWith('/__hub/')) {
+    namespaceOf(session.testId).requests.push({
+      method,
+      path: url.pathname,
+      status,
+      marker,
+      ...(meta ? { meta } : {}),
+      bytes: Number(req.headers['content-length'] ?? 0),
+    })
+  }
+}
+
+const port = Number(process.argv[2] ?? SYNC_E2E_PORT)
+createServer((req, res) => {
+  route(req, res).catch((error: unknown) => {
+    console.error(error)
+    if (!res.headersSent) send(res, 500, 'test server error', 'text/plain')
+  })
+}).listen(port, '127.0.0.1', () => {
+  console.log(`sync test server on http://127.0.0.1:${port}`)
+})

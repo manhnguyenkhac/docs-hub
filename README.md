@@ -38,8 +38,8 @@ Kiểm tra nhanh: mở http://localhost:5173 và http://localhost:5173/api/healt
 | `npm run lint`      | Biome: lint + kiểm tra format                                             |
 | `npm run format`    | Biome: format toàn repo                                                   |
 | `npm run typecheck` | Sinh type Worker (`wrangler types`) rồi chạy TypeScript cho mọi workspace |
-| `npm test`          | Vitest: package dùng chung (Node) + Worker hub (chạy trong workerd)       |
-| `npm run test:e2e`  | Playwright trên khung Pixel 7 và iPhone 15 (tự bật dev server)            |
+| `npm test`          | Vitest: package dùng chung (Node) + Worker hub (chạy trong workerd) + logic `sync.js` của gate (Node) |
+| `npm run test:e2e`  | Playwright trên khung Pixel 7 và iPhone 15 (tự bật dev server và server thử `sync.js` ở 127.0.0.1:5180) |
 | `npm run build`     | Build mọi workspace                                                       |
 | `npm run verify`    | lint + typecheck + test + build                                           |
 | `npm run measure:cpu -w @docs-hub/hub` | Đo CPU mỗi thao tác của client GitHub App dưới `wrangler dev` (D-44) |
@@ -48,7 +48,7 @@ Kiểm tra nhanh: mở http://localhost:5173 và http://localhost:5173/api/healt
 
 ```
 apps/hub        Worker: Hono API (worker/) + React SPA (src/) phục vụ bằng Workers Static Assets
-apps/gate       Pages Functions: middleware phân quyền trước mọi file của trang
+apps/gate       Pages Functions: middleware phân quyền trước mọi file của trang; script trang sync.js (src/client)
 packages/shared Hằng số, schema và kiểu dùng chung
 packages/db     Schema Drizzle cho D1 và migration
 tools/migrate   Công cụ di trú: tải bản đang chạy (snapshot), đối chiếu với bản deploy trên Vercel, server tĩnh, so sánh
