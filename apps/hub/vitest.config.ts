@@ -11,6 +11,12 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, '../../packages/db/migrations')),
+          // Fake sign-in settings; they override a local .dev.vars so tests never see real secrets (D-47).
+          BETTER_AUTH_SECRET: 'test-only-secret-0123456789-abcdefghijklmnop',
+          BETTER_AUTH_URL: 'https://hub.test',
+          GITHUB_APP_CLIENT_ID: 'Iv-test-client',
+          GITHUB_APP_CLIENT_SECRET: 'test-client-secret',
+          OWNER_GITHUB_ID: '1001',
         },
       },
     })),

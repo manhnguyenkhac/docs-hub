@@ -72,7 +72,8 @@ docs-hub/
 ├─ apps/
 │  ├─ hub/
 │  │  ├─ worker/            # Hono (Worker): index.ts, routes/, auth/, github/, cron/, lib/, *.test.ts
-│  │  │                     #   test/ (công cụ chỉ cho test: GitHub API giả lập), measure/ (Worker đo CPU, không deploy)
+│  │  │                     #   auth/ (Better Auth, chỉ chủ sở hữu, D-47), test/ (công cụ chỉ cho test: GitHub API và OAuth giả lập),
+│  │  │                     #   measure/ (Worker đo CPU, không deploy)
 │  │  ├─ src/               # React SPA: routes/ (TanStack Router, routeTree.gen.ts), components/ui (shadcn), lib/
 │  │  ├─ public/            # favicon, manifest, icon PWA
 │  │  ├─ components.json    # cấu hình shadcn (style base-maia, không đổi được)
@@ -230,6 +231,15 @@ Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ li
 
 Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 
+### 4.9 Đăng nhập chủ sở hữu (D-19, D-47)
+
+1. `/` gọi `GET /api/me`; 401 (hoặc 503 khi chưa cấu hình) → `/login`.
+2. Nút "Đăng nhập bằng GitHub" gọi `POST /api/auth/sign-in/social` (`provider: github`): Better Auth đặt state + PKCE verifier vào cookie `oauth_state` mã hoá (10 phút, không ghi D1) và trả URL `github.com/login/oauth/authorize`; trình duyệt mở URL đó.
+3. GitHub gọi lại `GET /api/auth/callback/github?code&state`: Better Auth kiểm state và cookie, đổi code lấy token (`POST github.com/login/oauth/access_token` kèm `code_verifier`), rồi `GET api.github.com/user` (không gọi `/user/emails`).
+4. `validateUserInfo` so `id` của hồ sơ GitHub với `OWNER_GITHUB_ID`: khác → `/login?error=not_owner`, không ghi gì. Trùng → tạo (lần đầu) `user` + `account` không có token, tạo `session`, đặt cookie phiên, chuyển về `/`.
+5. Mỗi request `/api/*` sau đó: middleware đọc phiên từ D1 (2 truy vấn), so `user.email` với `github-<OWNER_GITHUB_ID>@docs-hub.invalid`, kiểm `Origin` với request thay đổi dữ liệu, chuyển tiếp cookie khi Better Auth gia hạn phiên (mỗi ngày một lần).
+6. "Đăng xuất" gọi `POST /api/auth/sign-out`: xoá hàng `session` và cookie.
+
 ## 5. Mô hình dữ liệu (D1)
 
 | Bảng                                         | Cột chính                                                                                                                                                                                     | Ghi chú                                                              |
@@ -258,21 +268,21 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 - `sync_snapshots`: một hàng cho mỗi lượt tải lên nhiều chunk (`upload_id` do máy khách gửi kèm mỗi chunk); `created_at` là giờ máy khách (dùng khi xung đột), `received_at`/`completed_at` là giờ server; bản chưa có `completed_at` không bao giờ là "bản mới nhất".
 - `id` dạng INTEGER là rowid; riêng `page_versions.id` và `sync_snapshots.id` có AUTOINCREMENT để id đã xoá không bị cấp lại.
 - Xoá trang phải tự dọn theo slug trong một `db.batch`: `page_access` về `private` và tăng `cred_version`, thu hồi `share_links`, xoá `sync_snapshots`/`sync_chunks` (D-41), để trang mới dùng lại slug không thừa hưởng quyền cũ.
-- Token OAuth GitHub trong `account` phải được mã hoá (`encryptOAuthTokens`) hoặc không lưu (T2.2, D-41).
+- Đăng nhập (D-47): `user.email` là `github-<id>@docs-hub.invalid` (suy từ GitHub id, không lưu email thật); `account` không lưu token OAuth (cột token luôn NULL, `encryptOAuthTokens` bật làm lớp thứ hai); `verification` không được dùng (state OAuth nằm trong cookie mã hoá).
 
 Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự dễ đọc (`xxxx-xxxx-xxxx`, ~60 bit) hoặc chủ sở hữu tự đặt (≥ 12 ký tự). Lưu `PBKDF2-SHA256(HMAC-SHA256(PEPPER, mật khẩu), salt 16 byte, N lần)`, N mặc định 10.000 (cấu hình được, đo CPU ở T3.7). Đổi mật khẩu thì tăng `cred_version`, cookie cũ mất hiệu lực.
 
 ## 6. Bảo mật
 
 - **Cô lập:** hub (`*.workers.dev`) và trang (`*.pages.dev`) khác site; mỗi trang khác origin. Tài khoản Cloudflare chỉ dùng cho docs-hub, không deploy Worker lạ cùng subdomain `workers.dev`.
-- **Hub:** Better Auth (GitHub OAuth qua GitHub App), chỉ chấp nhận `OWNER_GITHUB_ID`; kiểm tra Origin cho mọi request thay đổi dữ liệu; cookie `Secure; HttpOnly; SameSite=Lax`.
+- **Hub (D-47):** Better Auth (GitHub OAuth qua GitHub App), chỉ chấp nhận `OWNER_GITHUB_ID` (kiểm lúc đăng nhập và ở mỗi request); mọi `/api/*` cần phiên trừ `GET /api/health` và 3 endpoint đăng nhập (`/api/auth/sign-in/social`, `/api/auth/callback/github`, `/api/auth/sign-out`), các endpoint Better Auth khác trả 404; request thay đổi dữ liệu phải có `Origin` của hub; cookie `__Secure-better-auth.session_token`, `Secure; HttpOnly; SameSite=Lax`, phiên 7 ngày, không cookie cache; không lưu token OAuth; không đăng nhập bằng ID token; phản hồi `/api/*` có `Cache-Control: no-store`; log không ghi tham số truy vấn D1.
 - **Gate:** cookie `__Host-` riêng từng origin, ký HMAC, có `cred_version`; vé từ hub sống 60 s, dùng một lần; token chia sẻ chỉ lưu hash SHA-256; giới hạn thử mật khẩu; fail closed.
 - **Secret:** không bao giờ nằm trong Git. Worker/Pages secret qua `wrangler secret`; Actions secret trong repo; máy local dùng `.dev.vars` và `.env` (gitignore, có bản `.example`).
 - **Repo công khai:** không chứa tên khách, địa chỉ trang cũ, IP, dữ liệu cá nhân; GitHub secret scanning + push protection, CodeQL, Dependabot, dependency review.
 
 | Nơi lưu                                       | Secret                                                                                                                                                                                                      |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker hub                                    | `BETTER_AUTH_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
+| Worker hub                                    | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (origin hub), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
 | Pages project                                 | `GRANT_SECRET`, `COOKIE_SECRET`, `PASSWORD_PEPPER`, `HUB_URL`                                                                                                                                               |
 | `docs-hub` Actions (environment `production`) | `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1: Edit), `CLOUDFLARE_ACCOUNT_ID`                                                                                                                                 |
 | `docs-hub-content` Actions                    | `CLOUDFLARE_API_TOKEN` (Pages: Edit), `CLOUDFLARE_ACCOUNT_ID`, `HUB_URL`, `HUB_DEPLOY_TOKEN`                                                                                                                |
@@ -283,7 +293,7 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 | Tài nguyên                | Hạn mức                                                                    | Cách giữ trong hạn mức                                                                                                     |
 | ------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Workers + Pages Functions | 100.000 request/ngày (cả tài khoản), reset 07:00 giờ VN                    | 1 người dùng; file tĩnh của hub không tính                                                                                 |
-| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44), production ở T3.7 |
+| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44, D-47), production ở T3.7; callback đăng nhập là đường nặng nhất (D-47) |
 | Subrequest                | 50 fetch/lần gọi; 1.000 tới D1                                             | Commit nhiều file bằng một tree; blob tải lên từng request                                                                 |
 | D1                        | 5 GB, 500 MB/DB, 100.000 dòng ghi/ngày, 2 MB/dòng, 50 truy vấn/lần gọi     | Chunk snapshot; `db.batch()`                                                                                               |
 | Pages                     | 20.000 file/deploy, 25 MiB/file; giữ deploy 30 ngày (trừ 100 bản mới nhất) | Kiểm tra trước khi đăng; lịch sử thật ở Git                                                                                |
@@ -298,6 +308,8 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 | ---------- | ------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local      | `wrangler dev` qua Vite plugin | `wrangler pages dev` với trang mẫu trong `e2e/fixtures` | Miniflare tại `apps/hub/.wrangler/state` (Vite plugin và `wrangler d1 … --local` dùng chung), tạo bảng bằng `npm run db:migrate:local`; test Worker tự migrate một D1 riêng |
 | Production | `docs-hub.<acct>.workers.dev`  | `<slug>.<pages-project>.pages.dev`                      | `docs-hub-db` (apac)                                                                                                                                                        |
+
+Đăng nhập trên local: `.dev.vars` có `BETTER_AUTH_URL=http://localhost:5173` và client ID/secret của GitHub App (App khai thêm callback `http://localhost:5173/api/auth/callback/github`). Test Worker dùng giá trị giả trong `apps/hub/vitest.config.ts`, không đọc `.dev.vars`.
 
 Không có staging. Thay đổi hub được kiểm tra bằng CI và e2e trên local trước khi merge.
 
