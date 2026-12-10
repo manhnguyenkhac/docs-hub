@@ -7,5 +7,9 @@
   "main": "worker/measure/github-cpu.ts",
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": false
+  "workers_dev": false,
+  // Local D1 only (wrangler dev --persist-to a temp folder); the measurement Worker creates kv_cache itself.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "docs-hub-measure", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ]
 }

@@ -2,11 +2,14 @@
 // It runs the GitHub App client against the in-process fake GitHub API so that a V8 CPU
 // profile of one request contains only CPU work. Never deployed, never imported by worker/index.ts.
 
+import { env } from 'cloudflare:workers'
+import { createDb, type Db } from '@docs-hub/db'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { createGitHubApp, type GitHubApp } from '../github/app.ts'
 import { createAppJwt, importAppPrivateKey } from '../github/app-jwt.ts'
 import { createMemoryKvCache, type KvCache } from '../lib/kv-cache.ts'
+import { createD1KvCache } from '../lib/kv-cache-d1.ts'
 import { createFakeGitHubApi, type FakeGitHubApi, generateTestAppKey } from '../test/fake-github-api.ts'
 
 const APP_ID = '1'
@@ -17,6 +20,7 @@ interface Setup {
   pem: string
   fake: FakeGitHubApi
   sharedCache: KvCache
+  db: Db
   importedKey: CryptoKey
   app: GitHubApp
 }
@@ -38,6 +42,8 @@ const SCENARIOS: Record<string, (s: Setup) => Promise<unknown>> = {
   'jwt-warm': (s) => createAppJwt(APP_ID, s.importedKey, Date.now()),
   'token-cold': (s) => newApp(s, createMemoryKvCache()).installationToken(),
   'token-kv-hit': (s) => newApp(s, s.sharedCache).installationToken(),
+  // A new isolate reading the sealed token from the D1 kv_cache table (the production path).
+  'token-d1-hit': (s) => newApp(s, createD1KvCache(s.db)).installationToken(),
   'token-memory-hit': (s) => s.app.installationToken(),
   'request-warm': async (s) => (await s.app.request(REF_PATH)).json(),
   'request-401-retry': async (s) => {
@@ -62,10 +68,22 @@ app.post('/setup', async (c) => {
     now: () => Date.now(),
   })
   const sharedCache = createMemoryKvCache()
-  const base = { pem: key.privateKeyPem, fake, sharedCache, importedKey: await importAppPrivateKey(key.privateKeyPem) }
+  // Same DDL as packages/db/migrations (kv_cache); the temp D1 of wrangler dev starts empty.
+  await env.DB.exec(
+    'CREATE TABLE IF NOT EXISTS kv_cache (key text PRIMARY KEY NOT NULL, value text NOT NULL, expires_at integer)',
+  )
+  const db = createDb(env.DB)
+  const base = {
+    pem: key.privateKeyPem,
+    fake,
+    sharedCache,
+    db,
+    importedKey: await importAppPrivateKey(key.privateKeyPem),
+  }
   // The persistent client keeps its memory token across scenario requests, like getGitHubApp does.
   const s: Setup = { ...base, app: newApp(base, sharedCache) }
   await s.app.installationToken()
+  await newApp(base, createD1KvCache(db)).installationToken()
   setup = s
   return c.json({ ok: true })
 })

@@ -1,6 +1,7 @@
 /**
  * Small key-value cache with expiry. In production it is backed by the D1 `kv_cache` table
- * (docs/ARCHITECTURE.md §5); tests and isolate-local use take the in-memory implementation.
+ * (`createD1KvCache` in kv-cache-d1.ts, docs/ARCHITECTURE.md §5); tests and isolate-local use
+ * take the in-memory implementation.
  *
  * `expiresAt` is a Unix epoch in milliseconds; `null` means the entry never expires.
  * `get` returns null when the key is missing or `now() >= expiresAt`.

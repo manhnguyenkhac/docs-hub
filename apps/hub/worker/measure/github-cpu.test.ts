@@ -28,6 +28,7 @@ describe('measurement Worker', () => {
       'jwt-warm',
       'token-cold',
       'token-kv-hit',
+      'token-d1-hit',
       'token-memory-hit',
       'request-warm',
       'request-401-retry',
