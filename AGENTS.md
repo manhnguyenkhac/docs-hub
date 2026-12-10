@@ -28,7 +28,7 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 - `apps/gate/src/client/` page script `sync.js` (built by Vite to `dist/client/sync.js`); `apps/gate/src/sync-protocol.ts` contract with the `/__hub/sync/*` endpoints.
 - `apps/gate/src/build/` prepare-site: turns `pages/<slug>/` of the content repo into a Pages deploy folder at deploy time (TypeScript run directly by Node; `npm run prepare-site -w @docs-hub/gate`).
 - `packages/shared` shared constants, schemas, types; `packages/db` Drizzle schema + SQL migrations.
-- `tools/migrate` one-off migration CLI (snapshot live pages, check them against the Vercel deployment, serve and compare them; TypeScript run directly by Node). Its output goes to the private content repo, never into this repo.
+- `tools/migrate` one-off migration CLI (snapshot live pages, check them against the Vercel deployment, import older Vercel deployments as dated commits, serve and compare them; TypeScript run directly by Node). Its output goes to the private content repo, never into this repo.
 - `e2e/` Playwright specs; `docs/` product docs (Vietnamese).
 
 ## Conventions
