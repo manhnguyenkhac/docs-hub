@@ -1,0 +1,265 @@
+import { type Db, eq, kvCache, pages, pageVersions } from '@docs-hub/db'
+import { type PageMeta, PageMetaSchema, viFold } from '@docs-hub/shared'
+import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
+
+// Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
+// runs it now; the 15-minute cron (T2.5) runs the same function. It always reads HEAD instead of trusting a webhook
+// payload, so a late, repeated or lost delivery can never move the catalog back to an older commit for long.
+//
+// CPU (10 ms per request): one D1 read batch, then one write batch with a fixed number of statements whatever the
+// number of pages (rows travel as one JSON parameter read by json_each). The writes are plain SQL on the D1 binding:
+// the query builder's per-statement cost dominated the first measurement (D-48).
+
+/** kv_cache key of the last commit whose pages were all processed (never expires, D-41). */
+export const CONTENT_HEAD_KEY = 'catalog:content-head'
+/**
+ * kv_cache key of the folders whose page.json was invalid, as { slug: treeSha }. They are skipped until their folder
+ * changes, so invalid pages that sort first can never hold back the others or the head pointer (D-48).
+ */
+export const INVALID_TREES_KEY = 'catalog:invalid-trees'
+/**
+ * page.json reads per run. CPU, not the 50 subrequests, sets it: 20 pages measured about 9 ms, 10 pages leave room
+ * (D-48). Pages beyond it wait for the next push or the cron.
+ */
+export const MAX_PAGES_PER_RUN = 10
+export const MAX_VERSION_MESSAGE_CHARS = 1000
+
+export interface ReconcileResult {
+  commit: string
+  /** HEAD equals the last fully processed commit: nothing was listed or written. */
+  upToDate: boolean
+  /** Pages added or changed in the catalog. */
+  updated: string[]
+  /** Pages whose folder is gone: catalog row deleted, access reset (D-41). */
+  removed: string[]
+  /** Updated pages whose customer changed: access reset like a removal, the slug now holds another client's page. */
+  reassigned: string[]
+  /** Changed pages whose page.json is missing or invalid; their catalog rows stay as they were. */
+  invalid: string[]
+  /** Changed pages skipped because the same folder tree was already found invalid. */
+  skipped: string[]
+  /** Changed pages left for the next run; the head pointer only moves once none remain. */
+  remaining: number
+}
+
+export interface ReconcileOptions {
+  db: Db
+  repo: ContentRepo
+  now?: () => number
+  maxPages?: number
+}
+
+/** Accent-folded text the catalog search runs on (D-23). */
+export function pageSearchText(slug: string, meta: PageMeta): string {
+  const parts = [meta.title, meta.summary, meta.project, meta.customer, meta.appliesTo, ...meta.tags, slug]
+  return viFold(parts.filter((part) => part !== undefined && part !== '').join(' '))
+}
+
+function parsePageMeta(text: string | null): PageMeta | null {
+  if (text === null) return null
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const parsed = PageMetaSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+const bySlug = (a: PageDir, b: PageDir) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)
+
+/** One catalog row as the JSON object the upsert statements read with json_extract. */
+function catalogRow(dir: PageDir, meta: PageMeta) {
+  return {
+    slug: dir.slug,
+    treeSha: dir.treeSha,
+    title: meta.title,
+    type: meta.type,
+    project: meta.project,
+    customer: meta.customer ?? null,
+    status: meta.status,
+    summary: meta.summary ?? null,
+    tags: meta.tags,
+    appliesTo: meta.appliesTo ?? null,
+    verifiedAt: meta.verifiedAt ?? null,
+    searchText: pageSearchText(dir.slug, meta),
+    entry: meta.entry,
+    spa: meta.spa,
+    sync: meta.sync,
+  }
+}
+
+// The write statements run on the D1 binding: Drizzle 0.45 cannot put a parameterised raw `db.run()` in a batch.
+// Column names are those of packages/db/src/schema.ts; reconcile.test.ts reads every one back through Drizzle.
+interface Statement {
+  sql: string
+  params: unknown[]
+}
+
+/** Adds a pending `push` version per row; a version the hub already recorded for the commit keeps its source. */
+const upsertVersions = (commit: string, message: string, rows: string): Statement => ({
+  sql: `INSERT INTO page_versions (slug, commit_sha, tree_sha, message, source, deploy_status)
+    SELECT json_extract(value, '$.slug'), ?1, json_extract(value, '$.treeSha'), ?2, 'push', 'pending'
+    FROM json_each(?3) WHERE true
+    ON CONFLICT (slug, commit_sha) DO UPDATE SET tree_sha = excluded.tree_sha`,
+  params: [commit, message, rows],
+})
+
+/** Writes the catalog rows, each pointing at its version of `commit` (WHERE true: SQLite's upsert-from-select rule). */
+const upsertPages = (commit: string, at: number, rows: string): Statement => ({
+  sql: `INSERT INTO pages (slug, title, type, project, customer, status, summary, tags, applies_to, verified_at,
+      search_text, entry, spa, sync, current_version_id, updated_at)
+    SELECT json_extract(j.value, '$.slug'), json_extract(j.value, '$.title'), json_extract(j.value, '$.type'),
+      json_extract(j.value, '$.project'), json_extract(j.value, '$.customer'), json_extract(j.value, '$.status'),
+      json_extract(j.value, '$.summary'), json_extract(j.value, '$.tags'), json_extract(j.value, '$.appliesTo'),
+      json_extract(j.value, '$.verifiedAt'), json_extract(j.value, '$.searchText'), json_extract(j.value, '$.entry'),
+      json_extract(j.value, '$.spa'), json_extract(j.value, '$.sync'),
+      (SELECT v.id FROM page_versions v WHERE v.slug = json_extract(j.value, '$.slug') AND v.commit_sha = ?1),
+      ?2
+    FROM json_each(?3) AS j WHERE true
+    ON CONFLICT (slug) DO UPDATE SET title = excluded.title, type = excluded.type, project = excluded.project,
+      customer = excluded.customer, status = excluded.status, summary = excluded.summary, tags = excluded.tags,
+      applies_to = excluded.applies_to, verified_at = excluded.verified_at, search_text = excluded.search_text,
+      entry = excluded.entry, spa = excluded.spa, sync = excluded.sync,
+      current_version_id = excluded.current_version_id, updated_at = excluded.updated_at`,
+  params: [commit, at, rows],
+})
+
+const deletePages = (slugs: string): Statement => ({
+  sql: 'DELETE FROM pages WHERE slug IN (SELECT value FROM json_each(?1))',
+  params: [slugs],
+})
+
+/**
+ * D-41: removing a page resets everything keyed by its slug, so a page that later reuses the slug inherits no access.
+ * No page_access row means private with cred_version 1, so a new row starts at 2 and an existing one counts up:
+ * owner cookies and grants carry the old cred_version and stop working. Versions and the access log are kept.
+ */
+const resetAccess = (at: number, slugs: string): Statement[] => [
+  {
+    sql: `INSERT INTO page_access (slug, visibility, cred_version, updated_at)
+      SELECT value, 'private', 2, ?2 FROM json_each(?1) WHERE true
+      ON CONFLICT (slug) DO UPDATE SET visibility = 'private', password_hash = NULL, password_salt = NULL,
+        cred_version = page_access.cred_version + 1, updated_at = excluded.updated_at`,
+    params: [slugs, at],
+  },
+  {
+    sql: `UPDATE share_links SET revoked_at = ?2
+      WHERE revoked_at IS NULL AND slug IN (SELECT value FROM json_each(?1))`,
+    params: [slugs, at],
+  },
+  {
+    sql: `DELETE FROM sync_chunks WHERE snapshot_id IN
+      (SELECT id FROM sync_snapshots WHERE slug IN (SELECT value FROM json_each(?1)))`,
+    params: [slugs],
+  },
+  { sql: 'DELETE FROM sync_snapshots WHERE slug IN (SELECT value FROM json_each(?1))', params: [slugs] },
+]
+
+const saveKey = (key: string, value: string): Statement => ({
+  sql: `INSERT INTO kv_cache (key, value, expires_at) VALUES (?1, ?2, NULL)
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL`,
+  params: [key, value],
+})
+
+function parseInvalidTrees(value: string | undefined): Record<string, string> {
+  if (value === undefined) return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+export async function reconcileCatalog(options: ReconcileOptions): Promise<ReconcileResult> {
+  const { db, repo } = options
+  const now = options.now ?? (() => Date.now())
+  const maxPages = options.maxPages ?? MAX_PAGES_PER_RUN
+
+  const head = await repo.head()
+  const [pointer, invalidTrees, known] = await db.batch([
+    db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, CONTENT_HEAD_KEY)),
+    db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, INVALID_TREES_KEY)),
+    // The tree SHA each catalog row was built from; null when the row has no version yet.
+    db
+      .select({ slug: pages.slug, customer: pages.customer, treeSha: pageVersions.treeSha })
+      .from(pages)
+      .leftJoin(pageVersions, eq(pageVersions.id, pages.currentVersionId)),
+  ])
+  if (pointer[0]?.value === head.sha) {
+    const nothing = { updated: [], removed: [], reassigned: [], invalid: [], skipped: [], remaining: 0 }
+    return { commit: head.sha, upToDate: true, ...nothing }
+  }
+
+  const dirs = await repo.listPageDirs(head.sha)
+  const catalog = new Map(known.map((row) => [row.slug, row.treeSha]))
+  const customers = new Map(known.map((row) => [row.slug, row.customer]))
+  // A listing with no page folder (only stray files left in pages/) would wipe the catalog and every page's access:
+  // refuse it like a missing pages/ folder. Removing pages one push at a time still works.
+  if (dirs.length === 0 && catalog.size > 0) {
+    throw new ContentRepoError(`pages/ has no page folder at ${head.sha.slice(0, 7)}; refusing to remove every page`)
+  }
+  const knownInvalid = parseInvalidTrees(invalidTrees[0]?.value)
+  const present = new Set(dirs.map((dir) => dir.slug))
+  const changed = dirs.filter((dir) => catalog.get(dir.slug) !== dir.treeSha).sort(bySlug)
+  const skipped = changed.filter((dir) => knownInvalid[dir.slug] === dir.treeSha)
+  const pending = changed.filter((dir) => knownInvalid[dir.slug] !== dir.treeSha)
+  const batch = pending.slice(0, maxPages)
+  const removed = [...catalog.keys()].filter((slug) => !present.has(slug)).sort()
+
+  const texts = await Promise.all(batch.map((dir) => repo.readPageJson(head.sha, dir.slug)))
+  const rows: ReturnType<typeof catalogRow>[] = []
+  const invalid: string[] = []
+  // Still-invalid folders stay remembered; a folder that changed, was fixed or is gone drops out.
+  const nextInvalid: Record<string, string> = {}
+  for (const dir of skipped) nextInvalid[dir.slug] = dir.treeSha
+  for (const [index, dir] of batch.entries()) {
+    const meta = parsePageMeta(texts[index] ?? null)
+    if (meta) {
+      rows.push(catalogRow(dir, meta))
+    } else {
+      invalid.push(dir.slug)
+      nextInvalid[dir.slug] = dir.treeSha
+      console.warn(`Catalog: page.json of "${dir.slug}" is missing or invalid at ${head.sha.slice(0, 7)}`)
+    }
+  }
+
+  // A folder deleted and re-created for another client before any run saw the deletion (same push, failed delivery,
+  // desktop git) looks like an edit: a changed customer resets access as a removal would (D-41, D-48).
+  const reassigned = rows
+    .filter((row) => customers.has(row.slug) && customers.get(row.slug) !== row.customer)
+    .map((row) => row.slug)
+
+  const at = now()
+  const remaining = pending.length - batch.length
+  const statements: Statement[] = []
+  if (rows.length > 0) {
+    const json = JSON.stringify(rows)
+    const message = head.message.slice(0, MAX_VERSION_MESSAGE_CHARS)
+    statements.push(upsertVersions(head.sha, message, json), upsertPages(head.sha, at, json))
+  }
+  if (removed.length > 0) statements.push(deletePages(JSON.stringify(removed)))
+  const reset = [...removed, ...reassigned]
+  if (reset.length > 0) statements.push(...resetAccess(at, JSON.stringify(reset)))
+  const invalidJson = JSON.stringify(nextInvalid)
+  if (invalidJson !== JSON.stringify(knownInvalid)) statements.push(saveKey(INVALID_TREES_KEY, invalidJson))
+  if (remaining === 0) statements.push(saveKey(CONTENT_HEAD_KEY, head.sha))
+  if (statements.length > 0) {
+    // One batch is one D1 transaction and counts as one query against the per-invocation limit.
+    const d1 = db.$client
+    await d1.batch(statements.map((statement) => d1.prepare(statement.sql).bind(...statement.params)))
+  }
+
+  return {
+    commit: head.sha,
+    upToDate: false,
+    updated: rows.map((row) => row.slug),
+    removed,
+    reassigned,
+    invalid,
+    skipped: skipped.map((dir) => dir.slug),
+    remaining,
+  }
+}

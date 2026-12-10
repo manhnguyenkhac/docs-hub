@@ -57,6 +57,7 @@ describe('isPublicApiPath', () => {
     ['GET', '/api/auth/'],
     ['POST', '/api/auth/sign-in/social'],
     ['GET', '/api/auth/callback/github'],
+    ['POST', '/api/github/webhook'],
   ])('%s %s is public', (method, path) => {
     expect(isPublicApiPath(method, path)).toBe(true)
   })
@@ -72,6 +73,11 @@ describe('isPublicApiPath', () => {
     ['GET', '/api/healthz'],
     ['GET', '/api/health/x'],
     ['GET', '/api/Auth'],
+    ['GET', '/api/github/webhook'],
+    ['DELETE', '/api/github/webhook'],
+    ['POST', '/api/github/webhook/'],
+    ['POST', '/api/github/webhooks'],
+    ['POST', '/api/github'],
   ])('%s %s needs the owner session', (method, path) => {
     expect(isPublicApiPath(method, path)).toBe(false)
   })
@@ -91,6 +97,9 @@ describe('/api/* while signed out', () => {
     ['GET', '/api/health/x'],
     ['GET', '/api/auth%2F..%2Fme'],
     ['POST', '/api/health'],
+    ['GET', '/api/github/webhook'],
+    ['POST', '/api/github/webhook/'],
+    ['POST', '/api/github/webhooks'],
   ])('%s %s answers 401', async (method, path) => {
     const response = await api(path, { method, headers: { Origin: TEST_HUB_ORIGIN } })
     expect(response.status).toBe(401)

@@ -12,6 +12,7 @@ import { createMemoryKvCache, type KvCache } from '../lib/kv-cache.ts'
 import { createD1KvCache } from '../lib/kv-cache-d1.ts'
 import { createFakeGitHubApi, type FakeGitHubApi, generateTestAppKey } from '../test/fake-github-api.ts'
 import { AUTH_PREPARE, AUTH_SCENARIOS, type AuthSetup, setupAuth } from './auth-scenarios.ts'
+import { setupWebhook, WEBHOOK_PREPARE, WEBHOOK_SCENARIOS, type WebhookSetup } from './webhook-scenarios.ts'
 
 const APP_ID = '1'
 const INSTALLATION_ID = '1'
@@ -25,6 +26,7 @@ interface Setup {
   importedKey: CryptoKey
   app: GitHubApp
   auth: AuthSetup
+  webhook: WebhookSetup
 }
 
 let setup: Setup | undefined
@@ -53,6 +55,7 @@ const SCENARIOS: Record<string, (s: Setup) => Promise<unknown>> = {
     return (await s.app.request(REF_PATH)).json()
   },
   ...Object.fromEntries(Object.entries(AUTH_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.auth)])),
+  ...Object.fromEntries(Object.entries(WEBHOOK_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.webhook)])),
 }
 
 const RepeatSchema = z.coerce.number().int().min(1).max(200)
@@ -82,7 +85,12 @@ app.post('/setup', async (c) => {
     importedKey: await importAppPrivateKey(key.privateKeyPem),
   }
   // The persistent client keeps its memory token across scenario requests, like getGitHubApp does.
-  const s: Setup = { ...base, app: newApp(base, sharedCache), auth: await setupAuth(db) }
+  const s: Setup = {
+    ...base,
+    app: newApp(base, sharedCache),
+    auth: await setupAuth(db),
+    webhook: await setupWebhook(db),
+  }
   await s.app.installationToken()
   await newApp(base, createD1KvCache(db)).installationToken()
   setup = s
@@ -91,9 +99,14 @@ app.post('/setup', async (c) => {
 
 // Unprofiled work a scenario needs before its profiled request (e.g. sign-ins started for auth-callback); the script
 // calls it before every batch, and it is a no-op for the other scenarios.
-const PREPARE: Record<string, (s: Setup, repeat: number) => Promise<void>> = Object.fromEntries(
-  Object.entries(AUTH_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.auth, repeat)]),
-)
+const PREPARE: Record<string, (s: Setup, repeat: number) => Promise<void>> = {
+  ...Object.fromEntries(
+    Object.entries(AUTH_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.auth, repeat)]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(WEBHOOK_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.webhook, repeat)]),
+  ),
+}
 
 app.post('/prepare/:name', async (c) => {
   if (!setup) return c.json({ error: 'call POST /setup first' }, 409)

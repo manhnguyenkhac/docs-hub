@@ -173,8 +173,23 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
 
 ### 4.4 Đồng bộ danh mục
 
-- Webhook `push` (kiểm chữ ký HMAC, chống xử lý lặp theo `X-GitHub-Delivery`): đọc `page.json` của các trang thay đổi, upsert bảng `pages`, thêm dòng `page_versions` (`deploy_status = pending`).
-- GitHub không tự gửi lại webhook bị lỗi, nên cron 15 phút so sánh HEAD của `docs-hub-content` với commit đã xử lý và bù phần thiếu; đồng thời kiểm tra các phiên bản kẹt ở `pending` qua API Actions.
+- Webhook `POST /api/github/webhook` (D-48):
+  - Kiểm chữ ký `X-Hub-Signature-256` (HMAC-SHA256, `GITHUB_WEBHOOK_SECRET`); body tối đa 512 KiB.
+  - Chống xử lý lặp theo chữ ký của body (`webhook_deliveries`: `done`, `failed`; chỉ lần `failed` mới chạy lại). `X-GitHub-Delivery` không được ký nên chỉ dùng trong log.
+  - Push chỉ là tín hiệu: payload không được đọc, hub đối soát với HEAD `main`. `ping` trả 200, sự kiện khác trả 202.
+- Đối soát `reconcileCatalog` (`apps/hub/worker/catalog/reconcile.ts`), dùng chung cho webhook và cron:
+  1. Đọc HEAD `main` (`GET /repos/{repo}/branches/main`).
+  2. Đọc con trỏ `kv_cache` `catalog:content-head`; trùng HEAD thì dừng.
+  3. Liệt kê `pages/` ở HEAD (`GET /repos/{repo}/contents/pages?ref=<sha>`) lấy tree SHA từng thư mục.
+  4. Chỉ tải `page.json` (raw) của thư mục có tree SHA khác với phiên bản mà hàng `pages` được dựng từ đó, tối đa 10 trang mỗi lượt; bỏ qua thư mục đã biết là sai (`kv_cache` `catalog:invalid-trees`) cho tới khi nó đổi.
+  5. Một batch D1 với số câu lệnh cố định:
+     - thêm `page_versions` (`push`, `pending`);
+     - upsert `pages` (kèm `search_text` = `viFold`, `current_version_id`);
+     - dọn theo D-41 cho thư mục đã biến mất, và reset quyền (không xoá hàng) cho trang đổi `customer`;
+     - tiến con trỏ khi không còn trang chờ.
+  - `page.json` sai thì giữ nguyên hàng cũ.
+  - `pages/` không tồn tại (404) hoặc không còn thư mục trang nào là lỗi, không bao giờ được hiểu là danh mục rỗng.
+- GitHub không tự gửi lại webhook bị lỗi, nên cron 15 phút (T2.5) chạy cùng hàm đối soát để bù phần thiếu (kể cả trang vượt giới hạn mỗi lượt); đồng thời kiểm tra các phiên bản kẹt ở `pending` qua API Actions.
 
 ### 4.5 Xem trang
 
@@ -255,7 +270,7 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 | `api_tokens`                                 | `id`, `name`, `token_hash`, `scopes` (JSON), `last_used_at`, `revoked_at`                                                                                                                     | Scope: `pages:write`, `deploys:report`, `sync:import`, `backup:read` |
 | `sync_snapshots`                             | `id`, `upload_id` (unique theo slug), `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at` (giờ máy khách), `received_at`, `completed_at`, `backed_up_at`       | Chỉ bản có `completed_at` mới được tính là snapshot                  |
 | `sync_chunks`                                | `snapshot_id`, `idx`, `data` (TEXT ≤ 1,9 MB)                                                                                                                                                  |                                                                      |
-| `webhook_deliveries`                         | `delivery_id` PK, `event`, `received_at`, `status`                                                                                                                                            | Idempotent                                                           |
+| `webhook_deliveries`                         | `delivery_id` PK (chữ ký hex của body), `event`, `received_at`, `status` (`done`/`failed`)                                                                                                      | Idempotent; chỉ lần `failed` mới chạy lại (D-48)                     |
 | `kv_cache`                                   | `key` PK, `value`, `expires_at`                                                                                                                                                               | Token cài đặt GitHub App (khoá `github:installation-token:<appId>:<installationId>`, giá trị `{token, expiresAt}` mã hoá AES-GCM, D-44), con trỏ cron; `expires_at` NULL = không hết hạn |
 
 **Quy ước** (D-41; mã ở `packages/db/src/schema.ts`, SQL ở `packages/db/migrations/0000_schema_v1.sql`):
@@ -267,7 +282,8 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 - Chỉ mục unique: `user.email`, `session.token`, `page_versions(slug, commit_sha)`, `share_links.token_hash`, `api_tokens.token_hash`, `sync_snapshots(slug, upload_id)`; chỉ mục thường `access_log(at)`, `access_log(slug, at)`, `sync_snapshots(slug, completed_at)`, `share_links(slug)`, `user_id` của `session`/`account` và `identifier` của `verification`.
 - `sync_snapshots`: một hàng cho mỗi lượt tải lên nhiều chunk (`upload_id` do máy khách gửi kèm mỗi chunk); `created_at` là giờ máy khách (dùng khi xung đột), `received_at`/`completed_at` là giờ server; bản chưa có `completed_at` không bao giờ là "bản mới nhất".
 - `id` dạng INTEGER là rowid; riêng `page_versions.id` và `sync_snapshots.id` có AUTOINCREMENT để id đã xoá không bị cấp lại.
-- Xoá trang phải tự dọn theo slug trong một `db.batch`: `page_access` về `private` và tăng `cred_version`, thu hồi `share_links`, xoá `sync_snapshots`/`sync_chunks` (D-41), để trang mới dùng lại slug không thừa hưởng quyền cũ.
+- Xoá trang phải tự dọn theo slug trong một batch: `page_access` về `private`, xoá mật khẩu và tăng `cred_version`, thu hồi `share_links`, xoá `sync_snapshots`/`sync_chunks` (D-41, làm trong `reconcileCatalog`, D-48), để trang mới dùng lại slug không thừa hưởng quyền cũ. Không có hàng `page_access` nghĩa là `private` với `cred_version` 1, nên lần xoá đầu tạo hàng với `cred_version` 2.
+- `pages.current_version_id` trỏ tới phiên bản mà hàng danh mục được dựng từ đó (commit mới nhất đã đối soát); trạng thái deploy nằm trên phiên bản. Con trỏ đối soát là khoá `catalog:content-head` trong `kv_cache`; thư mục có `page.json` sai nằm ở khoá `catalog:invalid-trees`.
 - Đăng nhập (D-47): `user.email` là `github-<id>@docs-hub.invalid` (suy từ GitHub id, không lưu email thật); `account` không lưu token OAuth (cột token luôn NULL, `encryptOAuthTokens` bật làm lớp thứ hai); `verification` không được dùng (state OAuth nằm trong cookie mã hoá).
 
 Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự dễ đọc (`xxxx-xxxx-xxxx`, ~60 bit) hoặc chủ sở hữu tự đặt (≥ 12 ký tự). Lưu `PBKDF2-SHA256(HMAC-SHA256(PEPPER, mật khẩu), salt 16 byte, N lần)`, N mặc định 10.000 (cấu hình được, đo CPU ở T3.7). Đổi mật khẩu thì tăng `cred_version`, cookie cũ mất hiệu lực.
@@ -275,14 +291,14 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 ## 6. Bảo mật
 
 - **Cô lập:** hub (`*.workers.dev`) và trang (`*.pages.dev`) khác site; mỗi trang khác origin. Tài khoản Cloudflare chỉ dùng cho docs-hub, không deploy Worker lạ cùng subdomain `workers.dev`.
-- **Hub (D-47):** Better Auth (GitHub OAuth qua GitHub App), chỉ chấp nhận `OWNER_GITHUB_ID` (kiểm lúc đăng nhập và ở mỗi request); mọi `/api/*` cần phiên trừ `GET /api/health` và 3 endpoint đăng nhập (`/api/auth/sign-in/social`, `/api/auth/callback/github`, `/api/auth/sign-out`), các endpoint Better Auth khác trả 404; request thay đổi dữ liệu phải có `Origin` của hub; cookie `__Secure-better-auth.session_token`, `Secure; HttpOnly; SameSite=Lax`, phiên 7 ngày, không cookie cache; không lưu token OAuth; không đăng nhập bằng ID token; phản hồi `/api/*` có `Cache-Control: no-store`; log không ghi tham số truy vấn D1.
+- **Hub (D-47):** Better Auth (GitHub OAuth qua GitHub App), chỉ chấp nhận `OWNER_GITHUB_ID` (kiểm lúc đăng nhập và ở mỗi request); mọi `/api/*` cần phiên trừ `GET /api/health`, 3 endpoint đăng nhập (`/api/auth/sign-in/social`, `/api/auth/callback/github`, `/api/auth/sign-out`) và `POST /api/github/webhook` (tự xác thực bằng chữ ký HMAC, D-48), các endpoint Better Auth khác trả 404; request thay đổi dữ liệu phải có `Origin` của hub; cookie `__Secure-better-auth.session_token`, `Secure; HttpOnly; SameSite=Lax`, phiên 7 ngày, không cookie cache; không lưu token OAuth; không đăng nhập bằng ID token; phản hồi `/api/*` có `Cache-Control: no-store`; log không ghi tham số truy vấn D1.
 - **Gate:** cookie `__Host-` riêng từng origin, ký HMAC, có `cred_version`; vé từ hub sống 60 s, dùng một lần; token chia sẻ chỉ lưu hash SHA-256; giới hạn thử mật khẩu; fail closed.
 - **Secret:** không bao giờ nằm trong Git. Worker/Pages secret qua `wrangler secret`; Actions secret trong repo; máy local dùng `.dev.vars` và `.env` (gitignore, có bản `.example`).
 - **Repo công khai:** không chứa tên khách, địa chỉ trang cũ, IP, dữ liệu cá nhân; GitHub secret scanning + push protection, CodeQL, Dependabot, dependency review.
 
 | Nơi lưu                                       | Secret                                                                                                                                                                                                      |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker hub                                    | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (origin hub), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
+| Worker hub                                    | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (origin hub), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` (≥ 32 ký tự), `GITHUB_CONTENT_REPO` (`owner/tên`, không bí mật nhưng để ngoài repo công khai), `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
 | Pages project                                 | `GRANT_SECRET`, `COOKIE_SECRET`, `PASSWORD_PEPPER`, `HUB_URL`                                                                                                                                               |
 | `docs-hub` Actions (environment `production`) | `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1: Edit), `CLOUDFLARE_ACCOUNT_ID`                                                                                                                                 |
 | `docs-hub-content` Actions                    | `CLOUDFLARE_API_TOKEN` (Pages: Edit), `CLOUDFLARE_ACCOUNT_ID`, `HUB_URL`, `HUB_DEPLOY_TOKEN`                                                                                                                |
@@ -293,13 +309,13 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 | Tài nguyên                | Hạn mức                                                                    | Cách giữ trong hạn mức                                                                                                     |
 | ------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Workers + Pages Functions | 100.000 request/ngày (cả tài khoản), reset 07:00 giờ VN                    | 1 người dùng; file tĩnh của hub không tính                                                                                 |
-| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44, D-47), production ở T3.7; callback đăng nhập là đường nặng nhất (D-47) |
+| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44, D-47), production ở T3.7; callback đăng nhập là đường nặng nhất (D-47); webhook ghi D1 bằng số câu lệnh cố định, tối đa 10 trang mỗi lượt, body ≤ 512 KiB (D-48) |
 | Subrequest                | 50 fetch/lần gọi; 1.000 tới D1                                             | Commit nhiều file bằng một tree; blob tải lên từng request                                                                 |
 | D1                        | 5 GB, 500 MB/DB, 100.000 dòng ghi/ngày, 2 MB/dòng, 50 truy vấn/lần gọi     | Chunk snapshot; `db.batch()`                                                                                               |
 | Pages                     | 20.000 file/deploy, 25 MiB/file; giữ deploy 30 ngày (trừ 100 bản mới nhất) | Kiểm tra trước khi đăng; lịch sử thật ở Git                                                                                |
 | GitHub Actions            | repo public: không giới hạn; repo private: 12 USD/tháng dùng chung         | Deploy trang trên `ubuntu-slim` (~1 phút)                                                                                  |
 | GitHub API                | 5.000 request/giờ cho App; 80 request tạo nội dung/phút                    | Gom file vào một commit                                                                                                    |
-| Webhook                   | phải trả lời trong 10 s; không tự gửi lại                                  | Xử lý nhanh rồi trả 202; cron đối soát                                                                                     |
+| Webhook                   | phải trả lời trong 10 s; không tự gửi lại                                  | Xử lý ngay (tối đa 10 trang, vài lần gọi GitHub) rồi trả 200; cron đối soát phần còn lại (D-48)                               |
 | Context7 (lúc phát triển) | 1.000 lượt/tháng                                                           | Hết thì tra docs qua web                                                                                                   |
 
 ## 8. Môi trường và triển khai

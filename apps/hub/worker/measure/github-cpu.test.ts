@@ -38,11 +38,18 @@ describe('measurement Worker', () => {
       'auth-cold',
       'auth-sign-in-start',
       'auth-callback',
+      'webhook-noop',
+      'webhook-noop-max-body',
+      'webhook-1-page',
+      'webhook-max-pages',
     ])
     for (const name of names) {
       const prepared = await app.request(`/prepare/${name}?repeat=2`, { method: 'POST' })
       expect(prepared.status, name).toBe(200)
-      expect(await prepared.json()).toStrictEqual({ scenario: name, prepared: name === 'auth-callback' })
+      expect(await prepared.json()).toStrictEqual({
+        scenario: name,
+        prepared: name === 'auth-callback' || name.startsWith('webhook-'),
+      })
       const res = await app.request(`/scenario/${name}?repeat=2`, { method: 'POST' })
       expect(res.status, name).toBe(200)
       expect(await res.json()).toStrictEqual({ scenario: name, repeat: 2, ok: true })

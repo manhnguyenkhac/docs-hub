@@ -13,7 +13,11 @@ GITHUB_APP_PRIVATE_KEY=
 GITHUB_APP_INSTALLATION_ID=
 GITHUB_APP_CLIENT_ID=
 GITHUB_APP_CLIENT_SECRET=
+# Push webhook (D-48): the same value as the GitHub App's webhook secret, at least 32 characters
+# (`openssl rand -hex 32`). The App's webhook URL is https://docs-hub.<acct>.workers.dev/api/github/webhook.
 GITHUB_WEBHOOK_SECRET=
+# The content repo as owner/name (docs-hub-content); not a secret, kept out of the public wrangler.jsonc.
+GITHUB_CONTENT_REPO=
 # Numeric GitHub user id of the owner (https://api.github.com/users/<login> → "id").
 OWNER_GITHUB_ID=
 GRANT_SECRET=

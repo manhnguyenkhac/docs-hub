@@ -17,6 +17,10 @@ export type DeployStatus = (typeof DEPLOY_STATUSES)[number]
 export const ACCESS_KINDS = ['owner', 'password', 'link', 'denied'] as const
 export type AccessKind = (typeof ACCESS_KINDS)[number]
 
+/** Handling state of a GitHub webhook delivery (`webhook_deliveries.status`); only `failed` ones run again. */
+export const WEBHOOK_DELIVERY_STATUSES = ['done', 'failed'] as const
+export type WebhookDeliveryStatus = (typeof WEBHOOK_DELIVERY_STATUSES)[number]
+
 /** Scopes an API token can carry (`api_tokens.scopes`). */
 export const API_TOKEN_SCOPES = ['pages:write', 'deploys:report', 'sync:import', 'backup:read'] as const
 export type ApiTokenScope = (typeof API_TOKEN_SCOPES)[number]

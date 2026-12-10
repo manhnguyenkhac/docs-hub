@@ -436,3 +436,53 @@
   - State OAuth trong `verification` (mặc định của Better Auth): mỗi lần bắt đầu đăng nhập, kể cả do người lạ gọi, đều ghi D1, mà CPU không rẻ hơn.
   - Khởi tạo khi nạp module bằng `env` của `cloudflare:workers`: luật hub đọc secret từ `c.env`, và không cần thiết.
   - Cookie tiền tố `__Host-` thay `__Secure-`: phải tự đặt lại prefix và `secure` cho Better Auth, và kiểm lại chạy local bằng http. Rủi ro còn lại chỉ là một host khác dưới `<acct>.workers.dev` đặt cookie làm chủ sở hữu bị đăng xuất, mà ARCHITECTURE §6 đã cấm Worker khác trên subdomain này.
+
+### D-48 · Webhook `push` và đối soát danh mục (T2.4, 10/12/2026)
+
+- **Bối cảnh:** ARCHITECTURE §4.4: webhook `push` cập nhật danh mục từ `page.json`, chống xử lý lặp theo `X-GitHub-Delivery`; cron 15 phút (T2.5) bù phần thiếu vì GitHub không tự gửi lại webhook lỗi. GitHub có thể gửi trùng, gửi trễ hoặc sai thứ tự. D-41 quy định cách xoá trang. Mỗi request có 10 ms CPU và 50 subrequest (D-14).
+- **Lựa chọn:**
+  - Route `POST /api/github/webhook` không cần phiên: chỉ POST trên đúng đường dẫn này nằm trong `isPublicApiPath`. Xác thực bằng chữ ký `X-Hub-Signature-256` (HMAC-SHA256 với `GITHUB_WEBHOOK_SECRET`, tối thiểu 32 ký tự), so bằng `crypto.subtle.verify` (thời gian không đổi). Sai chữ ký → 401, không đọc GitHub, không ghi D1. Body tối đa 512 KiB (413).
+  - Push chỉ là tín hiệu (chủ sở hữu chọn): hub không giải mã, không parse payload, luôn đối soát với HEAD `main` của repo nội dung. Push lớn, webhook đến trễ, gửi trùng, sai thứ tự hay bị mất đều không để danh mục nằm ở commit cũ quá một lượt. Push sang nhánh khác hoặc repo sao lưu tốn 1 lần gọi GitHub và không đổi gì. `ping` → 200; sự kiện khác → 202.
+  - Chống lặp: ghi `webhook_deliveries` với trạng thái `done` ngay khi nhận, trong một câu lệnh (`INSERT … ON CONFLICT … WHERE status = 'failed' RETURNING`). Khoá là chữ ký của body (hex), không phải header `X-GitHub-Delivery`: header đó không được ký, nên một delivery bị lộ có thể bị gửi lại vô hạn với id mới. GitHub gửi lại (Redeliver) đúng body cũ nên cùng khoá; `X-GitHub-Delivery` chỉ dùng trong log. Gửi trùng → 200 `{ duplicate: true }`. Chỉ lần đã `failed` mới chạy lại. Worker chết giữa chừng để lại `done`, nhưng con trỏ HEAD chưa tiến nên push sau hoặc cron làm nốt.
+  - App phải đặt "Where can this GitHub App be installed?" = **Only on this account** (T1.6): webhook của mọi bản cài đặt đều ký bằng cùng secret, nên "chữ ký đúng = chủ sở hữu" chỉ đúng khi không ai khác cài được App. Header cài đặt không được ký nên không kiểm được bằng code.
+  - Đối soát `reconcileCatalog` (`worker/catalog/reconcile.ts`, cron T2.5 dùng lại):
+    1. `GET /repos/{repo}/branches/main` lấy SHA và message.
+    2. Trong một batch D1, đọc con trỏ `kv_cache` `catalog:content-head` và tree SHA của mỗi hàng `pages` (qua `current_version_id`). Trùng HEAD thì dừng.
+    3. `GET /repos/{repo}/contents/pages?ref=<sha>` lấy tree SHA từng thư mục `pages/<slug>/`.
+    4. Chỉ tải `page.json` của thư mục có tree SHA khác (dạng raw, tối đa 64 KiB, bỏ BOM), tối đa 10 trang mỗi lượt, rồi kiểm bằng `PageMetaSchema`. Thư mục có `page.json` sai được nhớ trong `kv_cache` `catalog:invalid-trees` (`{ slug: treeSha }`, đọc cùng batch ở bước 2) và bị bỏ qua cho tới khi thư mục đổi, nên trang sai xếp trước không chặn được trang khác hay con trỏ.
+  - Ghi trong một batch D1 với số câu lệnh cố định: danh sách trang là một tham số JSON, đọc bằng `json_each`.
+    - Thêm `page_versions` (`push`, `pending`, commit HEAD, tree SHA, message tối đa 1.000 ký tự). Phiên bản hub đã ghi cho cùng commit (T4.2) giữ nguồn và trạng thái deploy.
+    - Upsert `pages` với `search_text` = `viFold(tiêu đề, mô tả, dự án, khách hàng, áp dụng cho, thẻ, slug)` và `current_version_id` = phiên bản đó, tức phiên bản mà hàng danh mục được dựng từ đó. Trạng thái deploy nằm trên phiên bản (T3.6 cập nhật).
+    - Con trỏ chỉ tiến khi không còn trang chờ.
+  - Xoá trang (thư mục biến mất; chủ sở hữu chọn làm đúng D-41), trong cùng batch:
+    - xoá hàng `pages`;
+    - `page_access` về `private`, xoá mật khẩu, tăng `cred_version`. Chưa có hàng thì tạo hàng với `cred_version` 2, vì không có hàng nghĩa là `private` với `cred_version` 1;
+    - thu hồi `share_links`;
+    - xoá `sync_snapshots` và `sync_chunks`;
+    - giữ `page_versions` và `access_log`.
+  - Trang có `customer` khác hàng cũ (xoá rồi tạo lại thư mục cho khách khác trước khi lượt nào thấy việc xoá: cùng một push, delivery lỗi, push từ git trên máy) cũng được reset quyền như khi xoá (`page_access`, `share_links`, snapshot), nhưng hàng `pages` được cập nhật. Kết quả trả về liệt kê ở `reassigned`.
+  - Danh sách `pages/` không còn thư mục trang nào (chỉ còn file lẻ) trong khi danh mục còn trang: lỗi, không xoá cả danh mục. Xoá từng trang vẫn được.
+  - `page.json` thiếu hoặc sai: giữ nguyên hàng cũ (trang mới thì không thêm), log cảnh báo chỉ nêu slug và 7 ký tự đầu của commit. Không có thư mục `pages/` (404) hoặc danh sách từ 1.000 mục trở lên (có thể bị cắt) là lỗi, không bao giờ được hiểu là "không còn trang".
+  - Lỗi GitHub → 502 `github_error`, delivery `failed`. App hoặc repo chưa cấu hình → 503. Log chỉ nêu endpoint dạng mẫu và mã trạng thái.
+  - Biến mới `GITHUB_CONTENT_REPO` (`owner/tên`), đặt cùng chỗ với secret để tên tài khoản không vào `wrangler.jsonc` công khai. `viFold` (D-23) nằm trong `packages/shared` để T2.7 dùng lại.
+- **CPU (local, `npm run measure:cpu`, gồm cả phần việc của GitHub giả lập):**
+  - Bản đầu dùng query builder Drizzle, mỗi trang 2 câu lệnh, có parse payload: không đổi gì 8,5 ms; body 1 MiB 16 ms; 8 trang 24 ms; 20 trang 51 ms. Điểm nóng là dựng câu lệnh Drizzle cộng lớp binding D1 (khoảng 0,3 ms mỗi câu lệnh), `TextDecoder` (4 ms/MiB) và HMAC (khoảng 3 ms/MiB). Một `db.batch()` chỉ tính là một truy vấn trong giới hạn 50 truy vấn mỗi lần gọi.
+  - Bản hiện tại dùng SQL thuần qua binding D1, số câu lệnh cố định, không đọc payload, gộp các lần đọc D1. Kết quả: không đổi gì 4,6 ms; body sát 512 KiB 7,6 ms; 1 trang 7,3 ms; 10 trang 8,6 ms. 20 trang đo được 9,3 ms nên giới hạn là 10.
+  - Phần cố định chủ yếu nằm ở lớp binding D1 của workerd (khoảng 0,7 ms mỗi lần gọi). Số đo trên production làm ở T3.7.
+- **Theo dõi:**
+  - Xoá rồi tạo lại cùng slug giữa hai lượt đối soát cho **cùng** khách hàng (hoặc cùng không có khách hàng) vẫn được coi là sửa trang, nên trang mới giữ quyền cũ. Cửa sổ này mở cả khi delivery của push xoá bị lỗi (GitHub không tự gửi lại), body > 512 KiB, hoặc push từ git trên máy. Cách chắc chắn: một `id` bất biến trong `page.json` (cần migration, chủ sở hữu duyệt); tạm thời hub chưa có chỗ xem delivery lỗi (T2.5 + màn hình trạng thái).
+  - Đổi `customer` của một trang (kể cả thêm lần đầu) reset quyền của nó: chủ sở hữu đặt lại quyền sau đó.
+  - Không xoá được trang cuối cùng bằng đối soát: khi `pages/` biến mất GitHub trả 404, hoặc chỉ còn file lẻ, và hub coi đó là lỗi.
+  - Ai push được vào repo nội dung (kể cả workflow giữ private key của App) xoá được snapshot dữ liệu app bằng một push (D-41, chủ sở hữu chọn xoá ngay); khôi phục chỉ bằng D1 Time Travel cho cả database.
+  - Hai lượt đối soát chạy cùng lúc có thể khiến kết quả của HEAD cũ ghi sau HEAD mới. Lượt kế tiếp (push hoặc cron) sửa lại.
+  - `webhook_deliveries` thêm một dòng mỗi push; T2.5 dọn các dòng cũ.
+  - Push đổi hơn 10 trang, hoặc body lớn hơn 512 KiB: phần còn lại chờ push sau hoặc cron T2.5.
+  - Drizzle 0.45 không đưa được `db.run(sql)` có tham số vào `db.batch()` (lỗi `stmt` undefined), nên phần ghi dùng `db.$client.prepare().bind()`.
+- **Lý do:** webhook và cron dùng chung một đường xử lý. Đạt tiêu chí T2.4 và đúng D-41, mọi trường hợp đo được dưới 10 ms, không thêm thư viện, không cần migration.
+- **Đã loại:**
+  - Đọc danh sách file trong payload: bị cắt khi push lớn; webhook sai thứ tự ghi đè bản mới bằng bản cũ; cron phải viết đường riêng.
+  - Compare API giữa con trỏ và HEAD: bản diff có thể rất lớn.
+  - Xử lý trong `waitUntil`: vẫn tính CPU, khó test, và lỗi không hiện trong nhật ký giao webhook của GitHub.
+  - Trạng thái `processing` có hạn chờ: con trỏ HEAD đã bảo đảm không mất việc.
+  - Query builder Drizzle cho batch ghi: tốn CPU.
+  - Giữ snapshot 30 ngày sau khi xoá trang: chủ sở hữu chọn làm đúng D-41.
