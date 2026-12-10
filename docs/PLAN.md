@@ -33,6 +33,7 @@
       Xong khi: đã thực hiện theo quyết định và ghi vào `INVENTORY.md`.
 - [ ] **T1.6** (bạn) Tạo GitHub App `docs-hub-bot` theo D-09, cài vào `docs-hub-content` và `docs-hub-backup`; tạo repo private `docs-hub-backup`.
       Xong khi: script kiểm tra tạo được token cài đặt và đọc được HEAD của `docs-hub-content`.
+      Đăng nhập (D-47): khai 2 callback URL `https://docs-hub.<acct>.workers.dev/api/auth/callback/github` và `http://localhost:5173/api/auth/callback/github`; không cần quyền Email; giữ bật "Expire user authorization tokens"; điền `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `OWNER_GITHUB_ID`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` vào `.dev.vars`.
 - [ ] **T1.7** Tạo D1 `docs-hub-db` (`--location apac`) và Pages project `<pages-project>` (production branch `main`, Functions fail closed).
       Xong khi: `wrangler d1 list` và `wrangler pages project list` hiện đúng; tên project ghi vào `INVENTORY.md`.
 - [ ] **T1.8** (tuỳ chọn, bạn) Nộp đơn eu.org dùng DNS tạm miễn phí, email không phải Gmail.
@@ -45,8 +46,9 @@
 
 - [x] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên. #9
       Xong khi: `npm run db:migrate:local` tạo đủ bảng; test CRUD cho `pages`, `page_access`, `page_versions` xanh.
-- [ ] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`.
+- [x] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`. #25
       Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập; token OAuth trong `account` không lưu dạng rõ (D-41).
+      Đã kiểm (D-47): `worker/auth/auth.test.ts` (luồng OAuth với GitHub giả lập: chủ có phiên; người lạ bị từ chối, không ghi dòng nào; cột token NULL ở lần đầu và lần sau, không có token gốc nào trong D1; state, PKCE, Origin, rate limit), `worker/auth/middleware.test.ts` (`/api/*` trả 401 khi chưa đăng nhập, cookie bị sửa, phiên hết hạn, phiên không phải chủ, sau khi đăng xuất; 403 Origin; 404 cho endpoint Better Auth khác; 503 khi thiếu secret), `e2e/auth.spec.ts` (màn hình `/login` và đăng xuất trên Pixel 7 + iPhone 15; thông báo lỗi không làm nút dịch chuyển; sáng/tối theo hệ thống, D-24). Màn hình đã xem ở 390×844 và 1280 px, sáng và tối; chữ thông báo lỗi dùng màu chữ chính để đạt AA. Đăng nhập thật cần T1.6.
 - [x] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`). #12
       Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
       Ghi chú: `wrangler dev` chỉ đo được CPU trung bình mỗi thao tác (tối đa 3,13 ms kể cả đọc token từ D1, D-44); CPU tối đa của từng request đo trên production ở T3.7.
@@ -61,6 +63,7 @@
       Xong khi: e2e trên khung iPhone: gõ "cai dat" thấy trang có tiêu đề "Cài đặt…"; từ mở hub tới mở trang ≤ 10 s.
 - [ ] **T2.8** PWA cho hub: manifest, icon, service worker app shell, lưu danh mục để xem khi mất mạng.
       Xong khi: e2e kiểm manifest và service worker; ở chế độ offline vẫn thấy danh mục đã lưu.
+      Ghi chú (D-47): trước khi có service worker, thêm header chống nhúng khung cho SPA (`X-Frame-Options: DENY`, `frame-ancestors 'none'`); service worker không cache `/api/*` (đã có `Cache-Control: no-store`).
 - [ ] **T2.9** Deploy hub lên production lần đầu (cần bạn đồng ý).
       Xong khi: đăng nhập được trên điện thoại tại `docs-hub.<acct>.workers.dev`.
 
@@ -74,6 +77,7 @@
       Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
       Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
+      Ghi chú (D-47): `/go/*` không nằm dưới `requireOwner` của `/api/*`; route phải tự kiểm phiên chủ sở hữu, kèm test người chưa đăng nhập không nhận được vé.
 - [ ] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử.
       Xong khi: test: lần sai thứ 6 trong 15 phút bị chặn; đổi mật khẩu thì cookie cũ không còn hiệu lực.
 - [ ] **T3.5** Link chia sẻ có hạn: tạo, liệt kê, thu hồi.
@@ -82,6 +86,7 @@
       Xong khi: push sửa một trang → bản mới chạy ≤ 3 phút và hub hiện trạng thái `live`; `page.json` sai làm workflow dừng.
       Lưu ý: `sync.js` build bằng `npm run build -w @docs-hub/gate` ra `apps/gate/dist/client/sync.js` (D-45) rồi truyền cho prepare-site.
 - [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
+      Lưu ý: đo cả callback đăng nhập GitHub của hub (11–19 ms trên máy local, D-47) và `GET /api/me`; nếu callback thường gặp lỗi 1102 thì đề xuất cách xử lý.
       Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
 - [ ] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
       Xong khi: không còn phát hiện mức cao hoặc nghiêm trọng.
