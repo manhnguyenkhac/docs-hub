@@ -43,14 +43,14 @@
 
 ## M2 — Hub: đăng nhập và danh mục
 
-- [ ] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên.
+- [x] **T2.1** Schema D1 v1 (ARCHITECTURE §5) + bảng Better Auth; migration đầu tiên. #9
       Xong khi: `npm run db:migrate:local` tạo đủ bảng; test CRUD cho `pages`, `page_access`, `page_versions` xanh.
 - [ ] **T2.2** Better Auth + đăng nhập GitHub, chỉ `OWNER_GITHUB_ID`.
-      Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập.
+      Xong khi: test: user GitHub khác bị từ chối; owner có phiên; route `/api/*` cần phiên trả 401 khi chưa đăng nhập; token OAuth trong `account` không lưu dạng rõ (D-41).
 - [ ] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`).
       Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
 - [ ] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`.
-      Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại.
+      Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại; slug dùng lại sau khi xoá trang thành `private`, link và cookie cũ bị từ chối (D-41).
 - [ ] **T2.5** Cron đối soát 15 phút.
       Xong khi: test: bỏ một webhook, sau một lượt cron danh mục vẫn đúng.
 - [ ] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client.
@@ -68,7 +68,7 @@
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
       Lưu ý (từ T5.1): `SYNC_SCRIPT_PATH` (`/__hub/sync.js`, `apps/gate/src/sync-protocol.ts`) trùng `SYNC_SCRIPT_FILE` của T3.1: khi gộp, suy một hằng từ hằng kia hoặc thêm test `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`. Trước khi bật `sync: true` cho trang nào: ghi thuộc tính `data-sync-exclude` từ một trường mới của `page.json` (cần chủ duyệt; ARCHITECTURE §4.6 "Loại trừ").
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
-      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh.
+      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41).
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
       Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
 - [ ] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử.
@@ -105,8 +105,8 @@
 - [x] **T5.1** `sync.js`: ghi nhận localStorage và IndexedDB, tạo snapshot, đẩy khi ẩn trang. #13
       Xong khi: test trên trình duyệt với app mẫu dùng cả hai loại lưu trữ; dữ liệu Blob và Date giữ đúng kiểu.
 - [ ] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản.
-      Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra.
-      Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; thêm migration cho lượt upload dở dang (`upload_id`, `completed_at`); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật; `OPTIONS` không trả header `Access-Control-*`, chỉ nhận phiên chủ sở hữu; kiểm `deviceId` là UUID; chốt hạn mức byte mỗi trang để sync không làm đầy D1 của gate, và mã hoá chunk (AES-GCM) hay ghi DECISIONS chấp nhận dữ liệu rõ.
+      Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra (cùng chunk của nó); `upload_id` của trang khác bị từ chối (D-41).
+      Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; dùng `upload_id`/`completed_at` của schema v1 cho lượt upload dở dang (D-41); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật; `OPTIONS` không trả header `Access-Control-*`, chỉ nhận phiên chủ sở hữu; kiểm `deviceId` là UUID; chốt hạn mức byte mỗi trang để sync không làm đầy D1 của gate, và mã hoá chunk (AES-GCM) hay ghi DECISIONS chấp nhận dữ liệu rõ.
 - [ ] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột.
       Xong khi: e2e hai trình duyệt: dữ liệu nhập ở máy A hiện ở máy B; sửa đồng thời thì bản mới hơn thắng, có thông báo, bản thua còn trong lịch sử.
       Lưu ý: thay chốt chặn `needs-restore` của `sync.js` (T5.1) bằng khôi phục thật (hiện `sync.js` gỡ hết bản vá khi `needs-restore`, cần bật lại sau khi khôi phục); không ghi hay xoá khoá/DB bị loại trừ (`SYNC_DEFAULT_EXCLUDE` + `data-sync-exclude`).

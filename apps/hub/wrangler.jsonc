@@ -8,6 +8,16 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/go/*"]
   },
+  // D1 database (docs/ARCHITECTURE.md §5). database_id is a placeholder until task T1.7 creates the real database;
+  // local commands (`npm run db:migrate:local`, `npm run dev`, tests) do not need the real id.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "docs-hub-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../packages/db/migrations"
+    }
+  ],
   "observability": {
     "enabled": true
   },
