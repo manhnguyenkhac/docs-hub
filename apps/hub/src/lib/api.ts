@@ -1,3 +1,4 @@
+import type { CatalogResponse } from '@docs-hub/shared'
 import { queryOptions } from '@tanstack/react-query'
 
 // The typed client for the hub API: every component goes through these functions and TanStack Query.
@@ -45,6 +46,16 @@ export const meQuery = queryOptions({
   queryFn: () => request<Me>('/api/me'),
   retry: false,
   staleTime: 60_000,
+})
+
+/**
+ * The whole catalog (GET /api/pages). It is loaded once without filters and searched and filtered on the device
+ * (D-23), so project and customer names never appear in request URLs, logs or query keys.
+ */
+export const pagesQuery = queryOptions({
+  queryKey: ['pages'],
+  queryFn: () => request<CatalogResponse>('/api/pages'),
+  staleTime: 30_000,
 })
 
 export const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize'

@@ -6,6 +6,7 @@ import { apiError } from './lib/api-error.ts'
 import { authRoutes } from './routes/auth.ts'
 import { defaultWebhookDeps, githubWebhookRoutes, type WebhookDeps } from './routes/github-webhook.ts'
 import { meRoutes } from './routes/me.ts'
+import { pagesRoutes } from './routes/pages.ts'
 
 /**
  * The hub API. Tests pass their own `resolveAuth` (e.g. an unconfigured state) and webhook dependencies (a fake content
@@ -24,6 +25,7 @@ export function createApp(resolveAuth: ResolveAuth = getAuthState, webhookDeps: 
   app.get('/api/health', (c) => c.json({ ok: true }))
   app.route('/api/auth', authRoutes(resolveAuth))
   app.route('/api/me', meRoutes)
+  app.route('/api/pages', pagesRoutes)
   app.route(GITHUB_WEBHOOK_PATH, githubWebhookRoutes(webhookDeps))
   app.all('/api/*', (c) => apiError(c, 404, 'not_found', 'Not found'))
   // Only the error's name is logged: a failed D1 query error carries its parameters (session token, IP address).

@@ -3,6 +3,8 @@ import { z } from 'zod'
 /** Kinds of pages the hub manages (docs/ARCHITECTURE.md §3). */
 export const PAGE_TYPES = ['runbook', 'guide', 'handbook', 'app', 'note', 'other'] as const
 export const PAGE_STATUSES = ['active', 'archived', 'draft'] as const
+export type PageType = (typeof PAGE_TYPES)[number]
+export type PageStatus = (typeof PAGE_STATUSES)[number]
 
 /**
  * Metadata stored next to every page in the content repo as `pages/<slug>/page.json`.

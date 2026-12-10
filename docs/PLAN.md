@@ -60,13 +60,15 @@
       Xong khi: test: bỏ một webhook, sau một lượt cron danh mục vẫn đúng.
       Lưu ý: `kv_cache` không tự xoá bản hết hạn (D-44); nếu cron thêm khoá theo từng trang hay từng lượt chạy thì cron phải dọn các bản đã hết hạn.
       Ghi chú (D-48): cron gọi `reconcileCatalog` (`worker/catalog/reconcile.ts`), không viết lại; cũng làm nốt các trang vượt giới hạn 10 trang mỗi lượt và push bị từ chối vì quá 512 KiB; dọn `webhook_deliveries` cũ (ví dụ > 30 ngày).
-- [ ] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client.
+- [x] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client. #29
       Xong khi: test API xanh; typecheck phía client xanh.
+      Đã kiểm: `worker/routes/pages.test.ts` (cần phiên chủ sở hữu → 401; đủ trường, mới cập nhật trước, `private` khi chưa có quyền, trạng thái deploy của phiên bản hiện tại; lọc theo dự án, loại, trạng thái và kết hợp; tham số lạ (kể cả `customer`) bị bỏ qua; giá trị sai → 400; không trả mật khẩu, salt, `cred_version`; trạng thái deploy `pending`/`failed`; `no-store`); `npm run typecheck` xanh với `pagesQuery` trong `src/lib/api.ts` dùng kiểu `CatalogResponse` của `packages/shared`. Review: `code-reviewer` APPROVE; `security-auditor` LOW (đã bỏ lọc theo khách hàng, thêm test không lộ mật khẩu).
 - [ ] **T2.7** Màn hình danh mục: tìm kiếm `viFold`, bộ lọc trên URL, thẻ trang, cảnh báo trang cũ (`verifiedAt` > 90 ngày).
       Xong khi: e2e trên khung iPhone: gõ "cai dat" thấy trang có tiêu đề "Cài đặt…"; từ mở hub tới mở trang ≤ 10 s.
+      Ghi chú (T2.6): dùng `pagesQuery` (cả danh mục, không bộ lọc) và lọc trên máy; bộ lọc trên URL của SPA kiểm bằng zod với `.catch(undefined)` từng trường để bookmark cũ không làm hỏng danh sách; hiện tiêu đề, mô tả, thẻ, khách hàng dạng text (không `dangerouslySetInnerHTML`); link trang chỉ dựng từ `slug`; nhãn loại/trạng thái có giá trị dự phòng.
 - [ ] **T2.8** PWA cho hub: manifest, icon, service worker app shell, lưu danh mục để xem khi mất mạng.
       Xong khi: e2e kiểm manifest và service worker; ở chế độ offline vẫn thấy danh mục đã lưu.
-      Ghi chú (D-47): trước khi có service worker, thêm header chống nhúng khung cho SPA (`X-Frame-Options: DENY`, `frame-ancestors 'none'`); service worker không cache `/api/*` (đã có `Cache-Control: no-store`).
+      Ghi chú (D-47): trước khi có service worker, thêm header chống nhúng khung cho SPA (`X-Frame-Options: DENY`, `frame-ancestors 'none'`); service worker không cache `/api/*` (đã có `Cache-Control: no-store`). Danh mục offline (T2.6): chỉ lưu phản hồi 200 của đúng `/api/pages` (không query string), xoá khi đăng xuất hoặc gặp 401, không lưu `/api/auth/*` hay phản hồi có `Set-Cookie`; ghi thành quyết định mới thay ghi chú "không cache `/api/*`" của D-47.
 - [ ] **T2.9** Deploy hub lên production lần đầu (cần bạn đồng ý).
       Xong khi: đăng nhập được trên điện thoại tại `docs-hub.<acct>.workers.dev`.
 

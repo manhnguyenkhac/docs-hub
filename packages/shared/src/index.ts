@@ -9,6 +9,7 @@ export function isValidSlug(slug: string): boolean {
 }
 
 // Explicit .ts extensions: plain Node (prepare-site) loads this package through type stripping.
+export * from './catalog.ts'
 export * from './page-meta.ts'
 export * from './site.ts'
 export * from './vi-fold.ts'
