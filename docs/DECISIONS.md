@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ### D-40 · Sao lưu bản đang chạy của 8 trang (T1.3, 07/12/2026)
 
 - **Bối cảnh:** bắt đầu khi chưa có `VERCEL_TOKEN`; phần đối chiếu qua Vercel API làm sau, cùng ngày. Vercel Hobby luôn giữ bản deploy đang gắn domain production; chỉ lịch sử cũ hơn 30 ngày bị xoá dần (đính chính so với PRD bản đầu).
@@ -270,3 +277,4 @@
 - **Repo nội dung:** thư mục `pages/*/site/` và `pages/*/vercel/` đánh dấu `-text` trong `.gitattributes` để lưu nguyên byte (git từng đổi CRLF→LF làm lệch mã băm service worker/SRI). Bản sao lưu giữ mọi file của bản deploy, kể cả bản HTML trùng nội dung dưới tên khác; việc lọc file làm khi đăng lên địa chỉ mới (T6.3).
 - **Phát hiện:** hai trang (P3, P7) có API phía server trên Vercel ghi dữ liệu vào kho Redis bên ngoài; bản tĩnh không chép được phần này → task T1.9 (xuất dữ liệu) trước khi gỡ trang cũ. Lịch sử chỉ còn trên Vercel ở P1 và P3 (deploy bằng CLI) → ghi hạn vào T6.1.
 - **Đã loại:** đợi token (chậm, trong khi bản tĩnh đã đủ để kiểm tra); dùng thư viện HTML parser (thêm phụ thuộc cho công cụ dùng một lần); tải mọi file qua API thay vì từ trang đang chạy (byte trang đang chạy trả về mới là thứ người dùng nhận; API chỉ dùng cho file không được phục vụ).
+

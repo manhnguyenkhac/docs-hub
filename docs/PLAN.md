@@ -16,14 +16,14 @@
       Xong khi: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` đều xanh trên máy; có commit đầu tiên.
 - [x] **T0.3** Cấu hình Claude Code: CLAUDE.md, AGENTS.md, rules, settings, hooks, subagents, skills, `.mcp.json`.
       Xong khi: mọi file JSON hợp lệ; từng hook pass khi chạy với JSON mẫu; sửa thử một file thì được format.
-- [ ] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý).
+- [x] **T0.4** Tạo repo `docs-hub` (public) và push (cần bạn đồng ý). #1
       Xong khi: repo public trên GitHub; bật branch protection cho `main`, secret scanning + push protection, CodeQL, Dependabot; push thẳng vào `main` bị từ chối; một PR thử chạy CI xanh.
 
 ## M1 — Hạ tầng và cứu dữ liệu
 
-- [ ] **T1.1** (bạn) Tạo tài khoản Cloudflare gói Free, chọn subdomain `workers.dev`; không gắn thanh toán.
+- [x] **T1.1** (bạn) Tạo tài khoản Cloudflare gói Free, chọn subdomain `workers.dev`; không gắn thanh toán. #3
       Xong khi: `npx wrangler whoami` hiện đúng tài khoản.
-- [ ] **T1.2** Tạo repo private `docs-hub-content` theo cấu trúc trong ARCHITECTURE §3; chuyển `.private/INVENTORY.md` sang đó.
+- [x] **T1.2** Tạo repo private `docs-hub-content` theo cấu trúc trong ARCHITECTURE §3; chuyển `.private/INVENTORY.md` sang đó. #5
       Xong khi: repo có `pages/`, `INVENTORY.md`, schema `page.json`; thư mục `.private/` trên máy đã xoá.
 - [x] **T1.3** Sao lưu bản đang chạy của P1–P8 vào `pages/<slug>/site/`, gồm cả manifest, service worker, icon (qua Vercel API hoặc tải trực tiếp). #7
       Xong khi: mỗi `site/` chạy bằng `npx serve` giống bản đang chạy (đối chiếu ảnh chụp màn hình); danh sách file khớp file tree của bản deploy.

@@ -38,7 +38,7 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 
 ## Public repository rules
 
-This repository is public. Never put customer names, old page URLs, IP addresses, credentials or personal data in code, tests, fixtures, docs or commit messages. Refer to existing pages as P1–P8; the real inventory is private (`.private/INVENTORY.md`, later the `docs-hub-content` repo).
+This repository is public. Never put customer names, old page URLs, IP addresses, credentials or personal data in code, tests, fixtures, docs or commit messages. Refer to existing pages as P1–P8; the real inventory is `INVENTORY.md` in the private `docs-hub-content` repo (cloned next to this one as `../docs-hub-content`).
 
 ## Workflow
 

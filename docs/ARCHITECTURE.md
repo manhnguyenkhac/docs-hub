@@ -95,17 +95,20 @@ docs-hub/
 
 ```
 docs-hub-content/
-├─ INVENTORY.md                 # danh sách trang thật, địa chỉ cũ, ghi chú di trú
+├─ INVENTORY.md                 # danh sách trang thật, địa chỉ cũ, checklist di trú
+├─ pages/README.md              # quy ước slug, page.json, site/
 ├─ pages/<slug>/
 │  ├─ page.json                 # thông tin mô tả (không deploy)
 │  └─ site/                     # file được phục vụ tại gốc địa chỉ của trang
-├─ .docs-hub/gate-ref           # tag của docs-hub dùng để build gate
-└─ .github/workflows/deploy-pages.yml
+├─ schema/page.schema.json      # sinh từ zod (packages/shared), không sửa tay
+├─ .vscode/settings.json        # gắn schema cho pages/*/page.json trong VS Code
+├─ .docs-hub/gate-ref           # (T3.6) tag của docs-hub dùng để build gate
+└─ .github/workflows/deploy-pages.yml   # (T3.6)
 ```
 
 Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `vercel/` (file của bản deploy cũ không được phục vụ: cấu hình, mã function) trong `pages/<slug>/`; `tools/migrate` ghi chúng, chỉ để lưu trữ, không deploy. Công cụ từ chối ghi vào mọi bản checkout của repo `docs-hub` (public).
 
-`page.json` (schema zod trong `packages/shared`, xuất JSON Schema cho editor):
+`page.json` (schema zod `PageMetaSchema` trong `packages/shared/src/page-meta.ts`; xuất JSON Schema bằng `npm run schema:export -w @docs-hub/shared -- <file>`):
 
 ```json
 {
