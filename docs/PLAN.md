@@ -64,11 +64,11 @@
 
 ## M3 — Gate: phục vụ trang và phân quyền
 
-- [ ] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`.
+- [~] **T3.1** `prepare-site`: copy `site/`, chèn `sync.js` khi `sync: true`, ghi `/__hub/page.json`, tạo `404.html` khi `spa: false`, chặn `__hub/` trong `site/`. #10
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
       Lưu ý (từ T5.1): `SYNC_SCRIPT_PATH` (`/__hub/sync.js`, `apps/gate/src/sync-protocol.ts`) trùng `SYNC_SCRIPT_FILE` của T3.1: khi gộp, suy một hằng từ hằng kia hoặc thêm test `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`. Trước khi bật `sync: true` cho trang nào: ghi thuộc tính `data-sync-exclude` từ một trường mới của `page.json` (cần chủ duyệt; ARCHITECTURE §4.6 "Loại trừ").
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
-      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41).
+      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
       Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
 - [ ] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử.

@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "typecheck": "wrangler types && tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsc -p tsconfig.node.json",
-    "cf-typegen": "wrangler types"
+    "typecheck": "wrangler types && tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsc -p tsconfig.node.json && tsc -p tsconfig.build.json",
+    "cf-typegen": "wrangler types",
+    "prepare-site": "node --disable-warning=ExperimentalWarning src/build/main.ts"
   },
   "devDependencies": {
     "vite": "^8.4.1",
     "wrangler": "^4.171.0"
+  },
+  "dependencies": {
+    "@docs-hub/shared": "*"
   }
 }
