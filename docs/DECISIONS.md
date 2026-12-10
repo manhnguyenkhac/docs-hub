@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ### D-45 · `sync.js` phía trang (T5.1, 09/12/2026)
 
 - **Bối cảnh:** D-21 cần một script chèn vào trang để ghi nhận localStorage + IndexedDB và đẩy snapshot về gate, nhưng chưa chốt cách build, định dạng dữ liệu, giao thức upload và nhịp đẩy. Mỗi request gate chỉ có 10 ms CPU (D-14), chunk D1 ≤ 1,9 MB (D-13), và trình duyệt chỉ cho 64 KiB body `keepalive` mỗi tài liệu.
@@ -274,3 +281,4 @@
 - **Lý do:** gate chỉ chuyển tiếp từng chunk và kiểm SHA-256 của chunk đó nên nằm trong 10 ms CPU; snapshot chuẩn bị sẵn giúp dữ liệu kịp rời máy khi người dùng chuyển app trên điện thoại; zod v4 thử `new Function` (bị CSP chặt báo vi phạm) và làm script chặn tải ở mọi trang lớn gấp đôi; id số khớp bảng `sync_snapshots` (T2.1).
 - **Còn mở (chốt trước khi bật `sync: true` cho trang nào):** trường `page.json` để prepare-site ghi `data-sync-exclude` (cần chủ duyệt, T3.1/T5.2); mã hoá chunk trong D1 hay chấp nhận dữ liệu rõ; hạn mức dung lượng để sync không làm đầy D1 của gate (T5.2).
 - **Đã loại:** `sendBeacon` (không gửi được header riêng, cùng giới hạn 64 KiB); một body 20 MB để gate tự cắt (vượt CPU); gate băm lại cả payload ở chunk cuối (không giữ được trạng thái băm giữa các request, quá 10 ms); zod hoặc zod/mini trong script trang; lưu siêu dữ liệu trong localStorage (lẫn vào khoá của app, hỏng app `JSON.parse` mọi khoá); đọc từng bản ghi bằng cursor (chậm); Proxy bọc localStorage (dễ vỡ); `navigator.locks` khi đẩy lúc ẩn trang (callback bất đồng bộ, request không kịp gửi; trùng lặp giữa các tab đã được gate bỏ qua theo checksum).
+

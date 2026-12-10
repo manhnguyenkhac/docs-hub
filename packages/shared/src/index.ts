@@ -7,3 +7,4 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set(['main', 'www', 'hub'
 export function isValidSlug(slug: string): boolean {
   return SLUG_PATTERN.test(slug) && !RESERVED_SLUGS.has(slug)
 }
+export * from './page-meta'

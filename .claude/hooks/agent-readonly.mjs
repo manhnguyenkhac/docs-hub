@@ -7,9 +7,11 @@ const tool = input.tool_name
 const toolInput = input.tool_input ?? {}
 
 const READ_ONLY = [
-  /^git\s+(status|diff|log|show|blame|grep|ls-files|rev-parse|merge-base|branch(\s+--show-current|\s+-a|\s+--list)?)\b/,
-  /^npm\s+(test|run\s+(lint|typecheck|build|test:e2e|dev))\b/,
-  /^npx\s+(vitest|playwright\s+test|biome\s+(check|lint|format\s+(?!.*--write))|tsc)\b/,
+  /^cd(\s|$)/,
+  /^git(\s+-C\s+\S+)?\s+(status|diff|log|show|blame|grep|ls-files|rev-parse|merge-base|branch(\s+--show-current|\s+-a|\s+--list)?)\b/,
+  /^npm\s+(test|run\s+(lint|typecheck|build|test:e2e|dev))(\s|$)/,
+  /^npx\s+(vitest|playwright\s+test|tsc)\b/,
+  /^npx\s+biome\s+(check|lint|format)\b(?!.*--(write|fix))/,
   /^gh\s+(pr\s+(view|diff|checks|list)|issue\s+(view|list)|run\s+(view|list))\b/,
   /^(ls|cat|head|tail|wc|grep|rg|find|pwd|echo|node\s+--version)\b/,
 ]
