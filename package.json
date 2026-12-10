@@ -13,6 +13,7 @@
   },
   "scripts": {
     "dev": "npm run dev -w @docs-hub/hub",
+    "db:migrate:local": "npm run db:migrate:local -w @docs-hub/hub",
     "build": "npm run build --workspaces --if-present",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
