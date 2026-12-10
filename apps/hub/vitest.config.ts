@@ -17,6 +17,14 @@ export default defineConfig({
           GITHUB_APP_CLIENT_ID: 'Iv-test-client',
           GITHUB_APP_CLIENT_SECRET: 'test-client-secret',
           OWNER_GITHUB_ID: '1001',
+          // Fake push webhook settings (D-48), also overriding .dev.vars.
+          GITHUB_WEBHOOK_SECRET: 'test-only-webhook-secret-0123456789abcdef',
+          GITHUB_CONTENT_REPO: 'owner-test/docs-hub-content',
+          // Empty, so the Worker's own GitHub App client is never configured in tests (no real GitHub calls even with
+          // a filled .dev.vars); tests that need GitHub inject a fake.
+          GITHUB_APP_ID: '',
+          GITHUB_APP_INSTALLATION_ID: '',
+          GITHUB_APP_PRIVATE_KEY: '',
         },
       },
     })),

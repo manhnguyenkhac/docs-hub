@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from 'hono'
+import { GITHUB_WEBHOOK_PATH } from '../github/webhook.ts'
 import { apiError } from '../lib/api-error.ts'
 import { AUTH_BASE_PATH } from './auth.ts'
 import { emailForGitHubId } from './config.ts'
@@ -17,6 +18,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 /** The only /api requests that answer without the owner's session; each has its own protection. */
 export function isPublicApiPath(method: string, path: string): boolean {
   if (path === '/api/health') return method === 'GET' || method === 'HEAD'
+  // GitHub signs every delivery (HMAC, routes/github-webhook.ts); it never has a session or an Origin.
+  if (path === GITHUB_WEBHOOK_PATH) return method === 'POST'
   return path === AUTH_BASE_PATH || path.startsWith(`${AUTH_BASE_PATH}/`)
 }
 

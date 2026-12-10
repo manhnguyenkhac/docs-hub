@@ -34,6 +34,7 @@
 - [ ] **T1.6** (bạn) Tạo GitHub App `docs-hub-bot` theo D-09, cài vào `docs-hub-content` và `docs-hub-backup`; tạo repo private `docs-hub-backup`.
       Xong khi: script kiểm tra tạo được token cài đặt và đọc được HEAD của `docs-hub-content`.
       Đăng nhập (D-47): khai 2 callback URL `https://docs-hub.<acct>.workers.dev/api/auth/callback/github` và `http://localhost:5173/api/auth/callback/github`; không cần quyền Email; giữ bật "Expire user authorization tokens"; điền `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `OWNER_GITHUB_ID`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` vào `.dev.vars`.
+      Webhook (D-48): đặt "Where can this GitHub App be installed?" = Only on this account; bật webhook của App, URL `https://docs-hub.<acct>.workers.dev/api/github/webhook`, đăng ký sự kiện `push`, secret ≥ 32 ký tự (`openssl rand -hex 32`); điền `GITHUB_WEBHOOK_SECRET` và `GITHUB_CONTENT_REPO` (`owner/docs-hub-content`) vào `.dev.vars`.
 - [ ] **T1.7** Tạo D1 `docs-hub-db` (`--location apac`) và Pages project `<pages-project>` (production branch `main`, Functions fail closed).
       Xong khi: `wrangler d1 list` và `wrangler pages project list` hiện đúng; tên project ghi vào `INVENTORY.md`.
 - [ ] **T1.8** (tuỳ chọn, bạn) Nộp đơn eu.org dùng DNS tạm miễn phí, email không phải Gmail.
@@ -52,11 +53,13 @@
 - [x] **T2.3** Client GitHub App trong Worker (JWT RS256, cache token cài đặt trong `kv_cache`). #12
       Xong khi: unit test ký và kiểm JWT; test tích hợp với GitHub API giả lập; CPU mỗi request < 10 ms khi đo bằng `wrangler dev`.
       Ghi chú: `wrangler dev` chỉ đo được CPU trung bình mỗi thao tác (tối đa 3,13 ms kể cả đọc token từ D1, D-44); CPU tối đa của từng request đo trên production ở T3.7.
-- [ ] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`.
+- [x] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`. #27
       Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại; slug dùng lại sau khi xoá trang thành `private`, link và cookie cũ bị từ chối (D-41).
+      Đã kiểm (D-48): `worker/routes/github-webhook.test.ts` (payload push mẫu đã ký: thêm, sửa, xoá trang; không có chữ ký, sai secret, chữ ký của body khác, kiểu SHA-1 → 401, không gọi GitHub, không ghi D1; gửi lại cùng delivery, hoặc cùng body với `delivery_id` mới → `duplicate`, không đọc GitHub; lần `failed` được chạy lại; body quá 512 KiB → 413), `worker/catalog/reconcile.test.ts` (chỉ đọc `page.json` của thư mục đổi tree; `page.json` hỏng giữ hàng cũ; xoá trang → `private`, xoá mật khẩu, `cred_version` tăng, link bị thu hồi, snapshot bị xoá; slug dùng lại vẫn `private` với `cred_version` mới; tạo lại thư mục cho khách khác trong cùng push → reset quyền; `page.json` sai không chặn trang khác; không còn thư mục trang nào → lỗi, không xoá cả danh mục; revert đưa trang trở lại; lỗi GitHub không ghi gì), `worker/catalog/content-repo.test.ts`, `worker/github/webhook.test.ts` (ví dụ chữ ký trong tài liệu GitHub). Cookie cũ bị từ chối nhờ `cred_version` tăng; gate kiểm ở T3.2. CPU local ≤ 8,6 ms (D-48); production ở T3.7.
 - [ ] **T2.5** Cron đối soát 15 phút.
       Xong khi: test: bỏ một webhook, sau một lượt cron danh mục vẫn đúng.
       Lưu ý: `kv_cache` không tự xoá bản hết hạn (D-44); nếu cron thêm khoá theo từng trang hay từng lượt chạy thì cron phải dọn các bản đã hết hạn.
+      Ghi chú (D-48): cron gọi `reconcileCatalog` (`worker/catalog/reconcile.ts`), không viết lại; cũng làm nốt các trang vượt giới hạn 10 trang mỗi lượt và push bị từ chối vì quá 512 KiB; dọn `webhook_deliveries` cũ (ví dụ > 30 ngày).
 - [ ] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client.
       Xong khi: test API xanh; typecheck phía client xanh.
 - [ ] **T2.7** Màn hình danh mục: tìm kiếm `viFold`, bộ lọc trên URL, thẻ trang, cảnh báo trang cũ (`verifiedAt` > 90 ngày).
@@ -74,7 +77,7 @@
       Đã kiểm: `html.test.ts` (có/không `<head>`, BOM, UTF-16, 20 MiB), `prepare-site.test.ts` (404, `spa`, `__hub/`, file lớn đầu cuối); `sync-protocol.test.ts` giữ `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`; trang 404 đã kiểm ở 390×844 và 1280×800, sáng/tối.
       Việc ghi `data-sync-exclude` từ `page.json` tách thành T5.6.
 - [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
-      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
+      Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối (coi là `private`, `cred_version` 1; D-48); cookie mang `cred_version` cũ sau khi trang bị xoá rồi dùng lại slug bị từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
 - [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
       Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
       Ghi chú (D-47): `/go/*` không nằm dưới `requireOwner` của `/api/*`; route phải tự kiểm phiên chủ sở hữu, kèm test người chưa đăng nhập không nhận được vé.
