@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ## Dữ liệu trang (09/12/2026)
 
 ### D-43 · Kiểm tra `page.json` trong repo nội dung (T1.4, 09/12/2026)
@@ -273,3 +280,4 @@
 - **Phát hiện:** ứng dụng có service worker Angular (P8) ghi mã băm của `index.html` trong `ngsw.json`; chèn `sync.js` sẽ làm hỏng service worker, nên P8 giữ `sync: false`; `validate` chặn `sync: true` khi có `ngsw.json` và `prepare-site` (T3.1) sẽ chặn như vậy.
 - **Đồng bộ:** đổi `PageMetaSchema` thì xuất lại schema sang repo nội dung (`npm run schema:export`) rồi chạy `npm test` và `npm run validate` ở đó; đổi slug hay quy tắc `site/` thì sửa cả `scripts/validate-pages.mjs`. Khi T3.1 merge: đối chiếu `prepare-site` chặn đủ từng quy tắc `site/` nêu trên (tên dành riêng, symlink, `spa`/`404.html`, `ngsw.json`, `sync: true` không có `sync.js`), rồi xuất lại schema (mô tả `spa` mới) và chạy `npm test`, `npm run validate` ở repo nội dung.
 - **Đã loại:** ajv (thêm thư viện, vẫn không có `.trim()`/`.refine()`); chép `page-meta.ts` và cài zod trong repo nội dung (phải cài, hai bản dễ lệch); gọi `page-meta.ts` từ bản clone `docs-hub` bên cạnh (kết quả phụ thuộc nhánh đang checkout và `node_modules`).
+
