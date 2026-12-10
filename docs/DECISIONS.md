@@ -313,5 +313,21 @@
 - **Lý do:** mọi thứ có thể vượt qua hoặc làm rối gate bị chặn ngay lúc build (D-20); kiểm tra ở một chỗ dùng chung cho cả hub và `git push` (D-07/D-08); sửa HTML một lần lúc deploy, không tốn CPU lúc phục vụ (D-14); không thêm thư viện.
 - **Đã loại:** thư viện phân tích HTML (thêm dependency, có thể đổi byte); HTMLRewriter lúc phục vụ (D-14, CPU); copy `functions/` vào thư mục deploy (import theo tên package hỏng khi ra ngoài monorepo); cho phép `_redirects`; vẫn deploy trang `sync: true` khi chưa có `sync.js` (dữ liệu âm thầm không được đồng bộ); cấm `_headers` (trang cần nó cho cache file tĩnh, gate đặt đè header của mình ở T3.2).
 
+## Dữ liệu trang (09/12/2026)
+
+### D-43 · Kiểm tra `page.json` trong repo nội dung (T1.4, 09/12/2026)
+
+- **Bối cảnh:** repo nội dung cần một lệnh kiểm tra `pages/<slug>/` trước khi commit. `PageMetaSchema` (zod) nằm ở repo `docs-hub`; JSON Schema xuất ra từ đó không mang được `.trim()` và `.refine()`. Lúc deploy (T3.6) workflow vẫn phải `npm ci` trong `docs-hub` (zod qua `@docs-hub/shared`, wrangler, vite cho `sync.js`) và `prepare-site` kiểm tra lại `page.json` bằng `PageMetaSchema`.
+- **Lựa chọn:**
+  - Script Node không thư viện phụ thuộc trong repo nội dung (`scripts/validate-pages.mjs`, `npm run validate`), test bằng `node:test` (`npm test`). Đây là ngoại lệ của D-26, chỉ áp dụng cho repo nội dung; mã `docs-hub` vẫn dùng Vitest.
+  - Phần cấu trúc đọc từ `schema/page.schema.json`; script chỉ hiểu đúng các từ khoá zod đang xuất và dừng với lỗi rõ ràng khi gặp từ khoá khác, nên không bỏ sót quy tắc trong im lặng.
+  - Chép tay, giữ ít nhất có thể: slug (`SLUG_PATTERN`, `RESERVED_SLUGS`), các đoạn của `entry`, khoảng trắng đầu/cuối (báo lỗi, chặt hơn zod), và quy tắc `site/` mà `prepare-site` (T3.1) sẽ chặn: tên dành riêng ở gốc với mọi kiểu chữ (`__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions`), từ chối symlink (lstat), `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc, `sync: true` bị từ chối khi `site/` có `ngsw.json`, BOM UTF-8 ở đầu được bỏ qua như `prepare-site` sẽ làm. Giới hạn trừ phần `prepare-site` thêm vào: tối đa 19.997 file (hub thêm tối đa 3 file), file HTML khi `sync: true` nhỏ hơn 25 MiB 39 byte.
+  - `sync: false` cho cả 8 trang lúc này; dự định bật cho P1, P3, P5, P7 sau T5.2/T5.3 (ghi trong `INVENTORY.md` của repo nội dung). Thay đổi ở repo nội dung đi qua draft PR do chủ sở hữu merge.
+- **Lý do:** lợi ích duy nhất là kiểm tra ngay trên máy mà không cần `npm install` (deploy không bớt được bước cài nào). Lần kiểm tra quyết định vẫn là zod trong `prepare-site`; ở những điểm đã chép, script chặt bằng hoặc hơn nó, để trang qua `validate` không bị `prepare-site` chặn vì các quy tắc đó.
+- **Phát hiện:** ứng dụng có service worker Angular (P8) ghi mã băm của `index.html` trong `ngsw.json`; chèn `sync.js` sẽ làm hỏng service worker, nên P8 giữ `sync: false`; `validate` chặn `sync: true` khi có `ngsw.json` và `prepare-site` (T3.1) sẽ chặn như vậy.
+- **Đồng bộ:** đổi `PageMetaSchema` thì xuất lại schema sang repo nội dung (`npm run schema:export`) rồi chạy `npm test` và `npm run validate` ở đó; đổi slug hay quy tắc `site/` thì sửa cả `scripts/validate-pages.mjs`. Khi T3.1 merge: đối chiếu `prepare-site` chặn đủ từng quy tắc `site/` nêu trên (tên dành riêng, symlink, `spa`/`404.html`, `ngsw.json`, `sync: true` không có `sync.js`), rồi xuất lại schema (mô tả `spa` mới) và chạy `npm test`, `npm run validate` ở repo nội dung.
+- **Đã loại:** ajv (thêm thư viện, vẫn không có `.trim()`/`.refine()`); chép `page-meta.ts` và cài zod trong repo nội dung (phải cài, hai bản dễ lệch); gọi `page-meta.ts` từ bản clone `docs-hub` bên cạnh (kết quả phụ thuộc nhánh đang checkout và `node_modules`).
+
+
 
 
