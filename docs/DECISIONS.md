@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ## M2 — Hub
 
 ### D-44 · Client GitHub App trong Worker (T2.3)
@@ -290,3 +297,4 @@
   Đường nặng nhất (tạo token) dưới 2,5 ms, còn xa giới hạn 10 ms. Số CPU tối đa của từng request thật đo trên production ở T3.7.
 - **Lý do:** không thêm phụ thuộc; ký chỉ xảy ra khi cache trượt (≈ 24–50 lần/ngày); mã hoá tốn < 0,2 ms và khoá suy từ chính khoá App nên ai có khoá đó vốn đã tạo được token, không mở thêm bề mặt tấn công.
 - **Đã loại:** `jose` hoặc thư viện JWT khác (thêm phụ thuộc); lưu token dạng rõ trong D1 (lộ token khi lộ bản đọc D1); secret mã hoá riêng (thêm một secret phải xoay vòng); Workers KV (D-13); đo bằng observability local (luôn ra 0); đo từng request đơn lẻ (độ phân giải lấy mẫu không đủ).
+

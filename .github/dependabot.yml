@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Ho_Chi_Minh
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Drizzle is pinned on purpose (D-18): 1.0 is adopted deliberately, not by a bot.
+      - dependency-name: drizzle-orm
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: drizzle-kit
+        update-types: [version-update:semver-major, version-update:semver-minor]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Ho_Chi_Minh
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
