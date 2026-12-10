@@ -32,7 +32,11 @@ function checkWrite(filePath) {
 
 function checkCommand(command) {
   for (const part of splitCommands(command)) {
-    const c = part.replace(/^(sudo|command|builtin|time|nohup)\s+/, '')
+    // Drop wrappers, quotes and git global options (`git -C dir`, `git -c k=v`) so checks see the real command.
+    const c = part
+      .replace(/^(sudo|command|builtin|time|nohup)\s+/, '')
+      .replace(/["']/g, '')
+      .replace(/^git(\s+-[Cc]\s+\S+|\s+--[\w-]+(=\S+)?)+\s+(?=[a-z])/, 'git ')
     const lower = c.toLowerCase()
 
     // Secrets: .env*, .dev.vars* (except *.example) and environment dumps.
@@ -65,8 +69,10 @@ function checkCommand(command) {
       if (/\s(--force(-with-lease)?|-f|--mirror|--delete|-d)(\s|=|$)/.test(c) || /\s\+[\w/.-]+/.test(c)) {
         decide('deny', 'Force push, mirror push and remote branch deletion are blocked.')
       }
-      const pushesMain = /\s(main|master|HEAD:main|[\w/.-]+:main)(\s|$)/.test(c)
-      const bare = /^git\s+push(\s+(-u|--set-upstream))?(\s+origin)?\s*$/.test(c)
+      // Destination main/master as a bare ref, `src:main` or `src:refs/heads/main`.
+      const pushesMain = /(\s|:)(refs\/heads\/)?(main|master)(\s|$)/.test(c)
+      // `git push`, `git push origin` and `git push origin HEAD` target the current branch.
+      const bare = /^git\s+push(\s+(-u|--set-upstream))?(\s+origin)?(\s+HEAD)?\s*$/.test(c)
       if (pushesMain || (bare && currentBranch() === 'main')) {
         decide('ask', 'Pushing to main always needs the owner’s approval.')
       }

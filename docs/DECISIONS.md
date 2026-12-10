@@ -259,6 +259,13 @@
 - **MCP:** `@playwright/mcp` ghim 0.0.86 với `--isolated`; nâng phiên bản thủ công. Context7 đọc `${CONTEXT7_API_KEY}` từ biến môi trường của người dùng (Claude Code không đọc `.env`).
 - **Cá nhân:** `CLAUDE.local.md` và `.claude/settings.local.json` (`"language": "Vietnamese"`) không commit.
 
+### D-39 · Repo GitHub và CI (T0.4, 04/12/2026)
+
+- **Repo:** `docs-hub` public; chỉ cho squash merge, tự xoá nhánh sau merge. Ruleset `protect-main` cho nhánh mặc định: cấm xoá, cấm force push, lịch sử tuyến tính, bắt buộc PR (0 người duyệt, vì tác giả không tự duyệt được PR của mình; chủ sở hữu merge là duyệt), bắt buộc 2 check `verify` và `e2e`. Đã thử push thẳng vào `main`: bị GitHub từ chối.
+- **Bảo mật:** secret scanning + push protection, Dependabot alerts + security updates, CodeQL default setup.
+- **CI:** Action ghim theo commit SHA (Dependabot cập nhật); `permissions: contents: read`; lượt chạy PR cũ bị huỷ khi có push mới, lượt chạy trên `main` không bị huỷ; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày. CI chạy Node 24 (bản khuyên dùng); mốc dưới `engines` ≥ 22.22 chỉ được kiểm trên máy chủ sở hữu, chấp nhận vì công cụ đều hỗ trợ cả hai.
+- **Hook có test:** `.claude/hooks/hooks.test.mjs` (project Vitest `claude-hooks`) chạy hook như Claude Code (JSON qua stdin) để mọi thay đổi luật chặn được kiểm trong CI.
+
 ### D-42 · prepare-site: luật cho `site/` và cách chèn `sync.js` (T3.1)
 
 - **Bối cảnh:** đọc mã nguồn wrangler 4.171.0: nếu thư mục deploy có `_worker.js` thì nó thay toàn bộ `functions/` của gate; `_routes.json` của trang được dùng thay bản tự sinh, nên có thể loại đường dẫn khỏi middleware; Pages áp `_redirects` trước khi tìm file, nên một luật có thể che `/__hub/page.json`; thư mục `functions/` ở gốc bị bỏ qua lặng lẽ khi tải lên; bộ duyệt file của wrangler đi theo symlink (có thể tải file ngoài `site/`); Pages chỉ trả `/index.html` cho đường dẫn lạ khi không có `404.html` nào trên đường dẫn. Chèn script vào HTML làm sai bảng mã băm trong `ngsw.json` của service worker Angular. Wrangler chỉ đọc `functions/` ở thư mục đang đứng.
@@ -270,3 +277,4 @@
   - Đầu ra: copy nguyên `site/`, `/__hub/page.json` = `{ slug, commit }`, `/__hub/sync.js` khi `sync: true`, `404.html` tiếng Việt khi `spa: false` và trang chưa có. Workflow chạy `wrangler pages deploy` trong `apps/gate`.
 - **Lý do:** mọi thứ có thể vượt qua hoặc làm rối gate bị chặn ngay lúc build (D-20); kiểm tra ở một chỗ dùng chung cho cả hub và `git push` (D-07/D-08); sửa HTML một lần lúc deploy, không tốn CPU lúc phục vụ (D-14); không thêm thư viện.
 - **Đã loại:** thư viện phân tích HTML (thêm dependency, có thể đổi byte); HTMLRewriter lúc phục vụ (D-14, CPU); copy `functions/` vào thư mục deploy (import theo tên package hỏng khi ra ngoài monorepo); cho phép `_redirects`; vẫn deploy trang `sync: true` khi chưa có `sync.js` (dữ liệu âm thầm không được đồng bộ); cấm `_headers` (trang cần nó cho cache file tĩnh, gate đặt đè header của mình ở T3.2).
+
