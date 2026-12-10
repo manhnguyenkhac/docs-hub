@@ -80,7 +80,7 @@ docs-hub/
 │  └─ gate/
 │     ├─ functions/         # _middleware.ts, __hub/[[path]].ts
 │     ├─ src/client/        # sync.ts → /__hub/sync.js
-│     ├─ src/build/         # prepare-site: copy site, chèn script, ghi /__hub/page.json
+│     ├─ src/build/         # prepare-site (Node chạy thẳng TypeScript): kiểm tra site/, copy, chèn sync.js, ghi /__hub/page.json, 404.html
 │     └─ wrangler.toml      # binding D1 cho production + preview
 ├─ packages/
 │  ├─ db/                   # schema.ts, migrations/
@@ -131,15 +131,149 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
 
 - Bắt buộc: `title`, `type` (`runbook | guide | handbook | app | note | other`), `project`, `status` (`active | archived | draft`).
 - Quyền truy cập **không** nằm trong Git (xem §5).
-- Slug: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`; cấm `main`, `www`, `hub`, `api`; thư mục `site/` không được có `__hub/`.
-- `npm run validate` (repo nội dung, D-43) là bước kiểm tra nhanh trên máy, không cần cài thư viện: đọc `schema/page.schema.json` cho phần cấu trúc và dừng nếu gặp từ khoá schema chưa hỗ trợ; chép tay các quy tắc JSON Schema không mang được: slug, các đoạn của `entry`, khoảng trắng đầu/cuối (báo lỗi, chặt hơn zod vốn tự cắt), và quy tắc `site/` mà `prepare-site` (T3.1) sẽ chặn (tên dành riêng ở gốc với mọi kiểu chữ: `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions`; không symlink; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` bị từ chối khi có `ngsw.json`; tối đa 19.997 file, mỗi file ≤ 25 MiB, trừ 39 byte cho file HTML khi `sync: true`). BOM UTF-8 ở đầu `page.json` được bỏ qua như `prepare-site`. Đổi một trong các quy tắc này ở `packages/shared` hay `prepare-site` thì sửa cả `scripts/validate-pages.mjs`.
+- Slug: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?# ARCHITECTURE — docs-hub
+
+> Phiên bản 1.0 · 04/12/2026 · Lý do của từng lựa chọn: xem [DECISIONS.md](DECISIONS.md)
+
+## 1. Tổng quan
+
+```mermaid
+flowchart LR
+  subgraph Owner["Chủ sở hữu"]
+    Phone["Điện thoại / máy tính<br/>(trình duyệt, PWA)"]
+    Local["Máy tính: clone docs-hub-content<br/>Claude Code / CLI"]
+  end
+  Viewer["Người xem<br/>(khách, đồng nghiệp)"]
+
+  subgraph CF["Cloudflare (gói Free, không gắn thẻ)"]
+    Hub["Worker <b>hub</b><br/>docs-hub.&lt;acct&gt;.workers.dev<br/>Hono API + React SPA"]
+    Gate["Pages project <b>&lt;pages-project&gt;</b><br/>&lt;slug&gt;.&lt;pages-project&gt;.pages.dev<br/>file trang + middleware gate"]
+    DB[("D1 docs-hub-db")]
+  end
+
+  subgraph GH["GitHub (tài khoản Free)"]
+    Code["docs-hub (public)<br/>mã nguồn"]
+    Content["docs-hub-content (private)<br/>nội dung trang + page.json"]
+    Backup["docs-hub-backup (private)"]
+    Apps["repo app riêng (private)"]
+    App["GitHub App docs-hub-bot"]
+    Actions["GitHub Actions"]
+  end
+
+  Phone -->|đăng nhập, quản trị| Hub
+  Phone -->|mở trang| Gate
+  Viewer -->|link + mật khẩu / link chia sẻ| Gate
+  Hub <--> DB
+  Gate <--> DB
+  Hub -->|commit qua App| Content
+  Local -->|git push| Content
+  Apps -->|Actions build rồi commit bản build| Content
+  Content -->|push| Actions
+  Actions -->|wrangler pages deploy| Gate
+  Actions -->|báo kết quả deploy| Hub
+  Content -->|webhook push| Hub
+  Hub -->|cron: snapshot dữ liệu app| Backup
+  Code -->|merge main: deploy hub| Hub
+```
+
+Ba điểm cốt lõi:
+
+1. **GitHub là nguồn sự thật** cho nội dung và lịch sử phiên bản. Mọi thay đổi trang đi qua một commit vào `docs-hub-content`; Cloudflare chỉ là nơi phục vụ.
+2. **Mỗi trang một địa chỉ gốc riêng**: branch alias `<slug>.<pages-project>.pages.dev`. Service worker, localStorage, IndexedDB của từng trang không đụng nhau; ứng dụng Angular chạy ở `/` như trên Vercel.
+3. **Hub và trang là hai site khác nhau**: `workers.dev` và `pages.dev` là hai mục riêng trong Public Suffix List, nên JavaScript trong trang không gửi được request kèm cookie của hub.
+
+## 2. Thành phần
+
+| Thành phần                | Công nghệ                                                                             | Vai trò                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/hub`                | Cloudflare Worker: Hono 4.13 (API) + React 19.3 SPA (Vite 8.4, Workers Static Assets) | Đăng nhập, danh mục, đăng trang, phiên bản, phân quyền, token API, webhook GitHub, cron                                           |
+| `apps/gate`               | Cloudflare Pages Functions (`functions/_middleware.ts`, `/__hub/*`) + công cụ build   | Kiểm tra quyền trước mọi file của trang, form mật khẩu, nhận vé từ hub, endpoint đồng bộ dữ liệu; công cụ chuẩn bị thư mục deploy |
+| `packages/db`             | Drizzle ORM 0.45.4 + migration SQL                                                    | Schema D1 dùng chung cho hub và gate                                                                                              |
+| `packages/shared`         | TypeScript + zod 4                                                                    | Schema `page.json`, kiểu API, hàm `viFold` chuẩn hoá tiếng Việt, hằng số                                                          |
+| `tools/cli`               | Node                                                                                  | `docs-hub push`, `docs-hub backup`                                                                                                |
+| `tools/migrate`           | Node (chạy thẳng TypeScript), Playwright                                              | `snapshot`: tải bản đang chạy của trang (`--extra` cho file không trang nào liên kết tới; chỉ theo chuyển hướng trong cùng nguồn, không vào `/api`; chỉ ghi vào `site/` trống, nên làm lại một trang thì tải vào thư mục mới, so sánh rồi thay `site/` và `snapshot.json`); `vercel-check`: đối chiếu với file tree của bản deploy trên Vercel bằng SHA-1, giữ file cấu hình và mã function vào `vercel/`, ghi `deployment.json`; `serve`: server tĩnh chỉ trên 127.0.0.1; `compare`: so bản đang chạy với bản sao lưu (chỉ cho trang gửi GET/HEAD ngoài `/api`, kiểm tra cả từng bước chuyển hướng; chặn và liệt kê mọi request khác, WebSocket và worker). Các lệnh ghi file từ chối mọi bản checkout của repo này, ở mọi nhánh. Sau này: nhập lịch sử từ Vercel API, trang trợ giúp chuyển dữ liệu |
+| `tools/mcp` (sau cùng)    | Node, MCP stdio                                                                       | Công cụ cho trợ lý AI gọi API hub                                                                                                 |
+| D1 `docs-hub-db`          | SQLite (location hint `apac`)                                                         | Danh mục, phiên bản, quyền, phiên đăng nhập, snapshot dữ liệu app                                                                 |
+| GitHub App `docs-hub-bot` | Quyền: Contents RW, Metadata R, Actions R; webhook `push`                             | Hub commit vào repo nội dung và sao lưu; nhận webhook; đăng nhập OAuth của chủ sở hữu                                             |
+
+## 3. Cấu trúc thư mục
+
+### Repo mã `docs-hub` (public)
+
+```
+docs-hub/
+├─ apps/
+│  ├─ hub/
+│  │  ├─ worker/            # Hono (Worker): index.ts, routes/, auth/, github/, cron/, *.test.ts
+│  │  ├─ src/               # React SPA: routes/ (TanStack Router, routeTree.gen.ts), components/ui (shadcn), lib/
+│  │  ├─ public/            # favicon, manifest, icon PWA
+│  │  ├─ components.json    # cấu hình shadcn (style base-maia, không đổi được)
+│  │  ├─ vite.config.ts, vitest.config.ts
+│  │  └─ wrangler.jsonc
+│  └─ gate/
+│     ├─ functions/         # _middleware.ts, __hub/[[path]].ts
+│     ├─ src/client/        # sync.ts → /__hub/sync.js
+│     ├─ src/build/         # prepare-site (Node chạy thẳng TypeScript): kiểm tra site/, copy, chèn sync.js, ghi /__hub/page.json, 404.html
+│     └─ wrangler.toml      # binding D1 cho production + preview
+├─ packages/
+│  ├─ db/                   # schema.ts, migrations/
+│  └─ shared/
+├─ tools/{cli,migrate,mcp}/
+├─ e2e/                     # Playwright
+├─ docs/
+└─ .claude/, AGENTS.md, CLAUDE.md
+```
+
+### Repo nội dung `docs-hub-content` (private)
+
+```
+docs-hub-content/
+├─ INVENTORY.md                 # danh sách trang thật, địa chỉ cũ, checklist di trú
+├─ pages/README.md              # quy ước slug, page.json, site/
+├─ pages/<slug>/
+│  ├─ page.json                 # thông tin mô tả (không deploy)
+│  └─ site/                     # file được phục vụ tại gốc địa chỉ của trang
+├─ schema/page.schema.json      # sinh từ zod (packages/shared), không sửa tay
+├─ scripts/validate*.mjs        # kiểm tra pages/<slug>/: npm run validate, npm test (node:test)
+├─ package.json                 # chỉ có script, không thư viện phụ thuộc (chạy không cần npm install)
+├─ .vscode/settings.json        # gắn schema cho pages/*/page.json trong VS Code
+├─ .docs-hub/gate-ref           # (T3.6) tag của docs-hub dùng để build gate
+└─ .github/workflows/deploy-pages.yml   # (T3.6)
+```
+
+Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `vercel/` (file của bản deploy cũ không được phục vụ: cấu hình, mã function) trong `pages/<slug>/`; `tools/migrate` ghi chúng, chỉ để lưu trữ, không deploy. Công cụ từ chối ghi vào mọi bản checkout của repo `docs-hub` (public).
+
+`page.json` (schema zod `PageMetaSchema` trong `packages/shared/src/page-meta.ts`; xuất JSON Schema bằng `npm run schema:export -w @docs-hub/shared -- <file>`):
+
+```json
+{
+  "title": "Hướng dẫn cài đặt hệ thống X (môi trường thử nghiệm)",
+  "type": "runbook",
+  "project": "Dự án A",
+  "customer": "Khách A",
+  "status": "active",
+  "summary": "Các bước cài đặt và kiểm tra",
+  "tags": ["cai-dat", "thu-nghiem"],
+  "appliesTo": "Hệ thống X v2.1",
+  "verifiedAt": "2026-11-05",
+  "entry": "index.html",
+  "spa": false,
+  "sync": true
+}
+```
+
+- Bắt buộc: `title`, `type` (`runbook | guide | handbook | app | note | other`), `project`, `status` (`active | archived | draft`).
+- Quyền truy cập **không** nằm trong Git (xem §5).
+; cấm `main`, `www`, `hub`, `api`.
+- `site/`: ở gốc không được có `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường; `_headers` vẫn dùng được); không có symlink; không có file bí mật thường gặp ở mọi cấp (biến môi trường `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`, khoá SSH `id_rsa`…, vì wrangler tải cả dotfile lên); tên có `\`, ký tự điều khiển hoặc kết thúc bằng dấu chấm/khoảng trắng; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` không dùng được khi `site/` có `ngsw.json` (service worker Angular). `prepare-site` kiểm tra các luật này lúc deploy (D-42).
+- `npm run validate` (repo nội dung, D-43) là bước kiểm tra nhanh trên máy, không cần cài thư viện: đọc `schema/page.schema.json` cho phần cấu trúc và dừng nếu gặp từ khoá schema chưa hỗ trợ; chép tay các quy tắc JSON Schema không mang được: slug, các đoạn của `entry`, khoảng trắng đầu/cuối (báo lỗi, chặt hơn zod vốn tự cắt), và một phần luật `site/` của `prepare-site` (tên dành riêng ở gốc với mọi kiểu chữ: `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions`; không symlink; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` bị từ chối khi có `ngsw.json`; tối đa 19.997 file, mỗi file ≤ 25 MiB, trừ 39 byte cho file HTML khi `sync: true`); file bí mật, tên không an toàn và HTML UTF-16/UTF-32 chỉ `prepare-site` chặn lúc deploy. BOM UTF-8 ở đầu `page.json` được bỏ qua như `prepare-site`. Đổi một trong các quy tắc này ở `packages/shared` hay `prepare-site` thì sửa cả `scripts/validate-pages.mjs`.
 
 ## 4. Luồng dữ liệu
 
 ### 4.1 Đăng hoặc cập nhật trang từ hub (điện thoại)
 
 1. Trình duyệt đọc file người dùng chọn; `.zip` được giải nén bằng fflate ngay trên trình duyệt; HTML dán vào được lưu thành `index.html`.
-2. Kiểm tra: có file `entry`, mỗi file ≤ 25 MiB, tổng ≤ 20.000 file, không có `__hub/`; form thông tin mô tả bắt buộc.
+2. Kiểm tra: có file `entry`, mỗi file ≤ 25 MiB, tổng ≤ 20.000 file, đúng luật `site/` ở §3; form thông tin mô tả bắt buộc.
 3. Trình duyệt gửi từng blob qua `POST /api/publish/blobs`; Worker chuyển tiếp nguyên luồng tới GitHub Git Data API (không phân tích nội dung, gần như không tốn CPU).
 4. `POST /api/publish/commit`: Worker tạo một tree (gồm `page.json` và các blob), một commit và cập nhật `main` của `docs-hub-content`. Nếu `main` vừa đổi do push khác, Worker dựng lại tree trên HEAD mới.
 5. Push kích hoạt workflow `deploy-pages` (mục 4.3), đồng thời GitHub gửi webhook `push` về hub để cập nhật danh mục (mục 4.4).
@@ -152,12 +286,15 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
 
 1. Xác định các `pages/<slug>/` thay đổi (hoặc toàn bộ khi chạy tay với `all`).
 2. Kiểm tra `page.json` theo schema; sai thì dừng và báo lỗi. Lần kiểm tra quyết định là `PageMetaSchema` (zod) trong `prepare-site`; `npm run validate` của repo nội dung chỉ là bước kiểm tra nhanh trước khi commit.
-3. Checkout `docs-hub` (public) theo tag trong `.docs-hub/gate-ref`, chạy `prepare-site`:
-   - copy `site/`; nếu `sync: true` thì chèn `<script src="/__hub/sync.js"></script>` ngay sau `<head>` của mọi file HTML (không có `<head>` thì chèn đầu tài liệu);
-   - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ;
-   - `spa: false` thì tạo `404.html`; `spa: true` thì để Pages tự trả `index.html` cho đường dẫn lạ;
-   - copy `functions/` của gate.
-4. `wrangler pages deploy <dir> --project-name <pages-project> --branch <slug>`.
+3. Checkout `docs-hub` (public) theo tag trong `.docs-hub/gate-ref`, `npm ci`, `npm run build -w @docs-hub/gate` (T5.1 build `sync.js`), rồi chạy `prepare-site` cho từng trang:
+   `npm run prepare-site -w @docs-hub/gate -- --page <content>/pages/<slug> --commit <sha> --out apps/gate/site --sync-script apps/gate/dist/client/sync.js`
+   (đường dẫn tương đối tính từ thư mục gọi lệnh; mã thoát 0 = xong, 1 = lỗi nội dung, 2 = sai tham số). Công cụ:
+   - đọc `page.json` (bỏ BOM UTF-8 ở đầu nếu có) và kiểm tra bằng `PageMetaSchema` — đây là bước kiểm tra chính thức; slug lấy từ tên thư mục;
+   - kiểm tra **trước khi ghi bất cứ gì**: slug, commit SHA đủ 40 ký tự, luật `site/` ở §3 (tên dành riêng ở gốc, symlink, file đặc biệt, file bí mật, tên không an toàn, `entry` tồn tại đúng hoa thường, luật `spa`, `ngsw.json`, file HTML UTF-16/UTF-32 khi `sync: true`), thư mục đầu ra chưa có hoặc đang trống và không chồng lên `site/`; `sync: true` mà không có `--sync-script` thì dừng (không bao giờ deploy thiếu script);
+   - copy `site/` giữ nguyên từng byte; nếu `sync: true` thì chèn `<script src="/__hub/sync.js"></script>` ngay sau thẻ `<head …>` của mọi file `.html`/`.htm`. Không có `<head>` thì chèn sau BOM, `<!DOCTYPE>`, chú thích và thẻ `<html …>` (chèn trước `<!DOCTYPE>` sẽ đẩy trang sang quirks mode). Quét theo byte, không giải mã, không cần thư viện HTML; file UTF-16/UTF-32 bị từ chối;
+   - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ, và `/__hub/sync.js` khi `sync: true`. Đây là hai file tĩnh: Function bắt mọi đường dẫn `functions/__hub/[[path]].ts` (T3.2/T5.2) phải chuyển `__hub/page.json` và `__hub/sync.js` sang file tĩnh bằng `next()`, nếu không gate mất nguồn lấy slug;
+   - `spa: false`: giữ `404.html` của trang nếu có, không thì tạo trang 404 tiếng Việt (không chèn `sync.js`); `spa: true`: không có `404.html`, Pages tự trả `/index.html` cho đường dẫn lạ.
+4. Chạy `wrangler pages deploy site --project-name <pages-project> --branch <slug>` **trong `apps/gate`**: wrangler đọc `functions/` và `wrangler.toml` ở thư mục đang đứng, nên không copy `functions/` vào thư mục deploy.
 5. Gọi `POST /api/deploys` (token `deploys:report`) với `slug`, `commit`, `deploymentId`, `url`, trạng thái.
 
 ### 4.4 Đồng bộ danh mục
@@ -175,7 +312,7 @@ Middleware gate chạy trước mọi request (`_routes.json` bao `/*`):
    - `private` → chuyển tới `hub/go/<slug>`. Hub kiểm tra phiên đăng nhập, tạo **vé** (JWT HS256, `aud = slug`, sống 60 s, `jti` dùng một lần) → `/__hub/grant?t=…` trên trang → gate kiểm vé, ghi `jti` đã dùng, đặt cookie chủ sở hữu (7 ngày).
    - `password` → form mật khẩu (HTML do gate trả) → `POST /__hub/login` → giới hạn số lần thử → so khớp → cookie 30 ngày.
    - `link` → `?k=<token>`: băm token, tra `share_links` (chưa hết hạn, chưa thu hồi) → cookie tới hạn của link (tối đa 7 ngày) → chuyển hướng bỏ `k` khỏi URL.
-4. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, CSP `frame-ancestors` chỉ cho hub. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In).
+4. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, CSP `frame-ancestors` chỉ cho hub. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In). Trang được dùng `_headers`, nên gate **đặt đè** (`set`) bốn header đầu, gửi `frame-ancestors` thành một header CSP riêng (không thay CSP của trang) và bỏ `Set-Cookie`, `Access-Control-Allow-*` do file tĩnh trả về.
 5. Ghi `access_log` cho request tài liệu HTML của trang không công khai.
 6. Khi vượt hạn mức Pages Functions, project đặt **fail closed**: trả lỗi, không phục vụ file.
 

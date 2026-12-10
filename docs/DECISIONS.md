@@ -301,6 +301,18 @@
 - **Lý do:** xoá một dòng danh mục hay dựng lại bảng không được làm mất snapshot, lịch sử phiên bản hay nhật ký truy cập; thêm giá trị liệt kê mới không cần dựng lại bảng; số nguyên mili giây so sánh nhanh và khớp `Date` của Better Auth. Nếu sau này dựng lại bảng `user`, phiên và tài khoản liên kết bị xoá: chỉ cần đăng nhập lại, không mất nội dung.
 - **Đã loại:** khoá ngoại + CASCADE giữa bảng nghiệp vụ (xoá trang sẽ xoá snapshot và nhật ký); CHECK constraint (mỗi giá trị mới phải dựng lại bảng); thời điểm dạng chuỗi ISO; `casing: 'snake_case'` của Drizzle (mọi client phải nhớ bật); `expires_at` NOT NULL với hạn rất xa cho con trỏ cron; để cột theo dõi tải lên cho một migration sau ở T5.2.
 
+### D-42 · prepare-site: luật cho `site/` và cách chèn `sync.js` (T3.1)
+
+- **Bối cảnh:** đọc mã nguồn wrangler 4.171.0: nếu thư mục deploy có `_worker.js` thì nó thay toàn bộ `functions/` của gate; `_routes.json` của trang được dùng thay bản tự sinh, nên có thể loại đường dẫn khỏi middleware; Pages áp `_redirects` trước khi tìm file, nên một luật có thể che `/__hub/page.json`; thư mục `functions/` ở gốc bị bỏ qua lặng lẽ khi tải lên; bộ duyệt file của wrangler đi theo symlink (có thể tải file ngoài `site/`); Pages chỉ trả `/index.html` cho đường dẫn lạ khi không có `404.html` nào trên đường dẫn. Chèn script vào HTML làm sai bảng mã băm trong `ngsw.json` của service worker Angular. Wrangler chỉ đọc `functions/` ở thư mục đang đứng.
+- **Lựa chọn:**
+  - `prepare-site` (`apps/gate/src/build`, TypeScript chạy thẳng bằng Node ≥ 22.18, mỗi lần một trang) kiểm tra hết trước khi ghi: `page.json` bằng `PageMetaSchema` (bỏ BOM UTF-8 ở đầu, bộ kiểm tra của repo nội dung làm giống vậy), slug, commit SHA 40 ký tự, thư mục đầu ra trống và không chồng lên `site/`.
+  - Luật `site/`: ở gốc cấm `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường, vẫn cho `_headers`); cấm symlink/junction và file đặc biệt; cấm file bí mật thường gặp ở mọi cấp (biến môi trường `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`, khoá SSH `id_rsa`…, vì wrangler tải cả dotfile lên); tên có `\`, ký tự điều khiển hoặc kết thúc bằng dấu chấm/khoảng trắng; `entry` phải tồn tại (đúng hoa thường); `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` bị từ chối khi `site/` có `ngsw.json` ở bất kỳ cấp nào. Danh sách tên dành riêng ở `packages/shared/src/site.ts` để bộ kiểm tra của repo nội dung (T1.4) làm theo.
+  - `sync: true` mà không có `--sync-script` (bản build của T5.1, `apps/gate/dist/client/sync.js`) thì dừng với lỗi rõ ràng (fail closed), không bao giờ deploy thiếu script.
+  - Chèn `<script src="/__hub/sync.js"></script>` theo byte, ngay sau `<head …>`; không có `<head>` thì sau BOM, doctype, chú thích, `<?…>` và `<html …>`. Không giải mã, mọi byte khác giữ nguyên (D-40), chèn hai lần cho kết quả như một lần, từ chối file UTF-16/UTF-32.
+  - Đầu ra: copy nguyên `site/`, `/__hub/page.json` = `{ slug, commit }`, `/__hub/sync.js` khi `sync: true`, `404.html` tiếng Việt khi `spa: false` và trang chưa có. Workflow chạy `wrangler pages deploy` trong `apps/gate`.
+- **Lý do:** mọi thứ có thể vượt qua hoặc làm rối gate bị chặn ngay lúc build (D-20); kiểm tra ở một chỗ dùng chung cho cả hub và `git push` (D-07/D-08); sửa HTML một lần lúc deploy, không tốn CPU lúc phục vụ (D-14); không thêm thư viện.
+- **Đã loại:** thư viện phân tích HTML (thêm dependency, có thể đổi byte); HTMLRewriter lúc phục vụ (D-14, CPU); copy `functions/` vào thư mục deploy (import theo tên package hỏng khi ra ngoài monorepo); cho phép `_redirects`; vẫn deploy trang `sync: true` khi chưa có `sync.js` (dữ liệu âm thầm không được đồng bộ); cấm `_headers` (trang cần nó cho cache file tĩnh, gate đặt đè header của mình ở T3.2).
+
 ## Dữ liệu trang (09/12/2026)
 
 ### D-43 · Kiểm tra `page.json` trong repo nội dung (T1.4, 09/12/2026)
@@ -315,6 +327,7 @@
 - **Phát hiện:** ứng dụng có service worker Angular (P8) ghi mã băm của `index.html` trong `ngsw.json`; chèn `sync.js` sẽ làm hỏng service worker, nên P8 giữ `sync: false`; `validate` chặn `sync: true` khi có `ngsw.json` và `prepare-site` (T3.1) sẽ chặn như vậy.
 - **Đồng bộ:** đổi `PageMetaSchema` thì xuất lại schema sang repo nội dung (`npm run schema:export`) rồi chạy `npm test` và `npm run validate` ở đó; đổi slug hay quy tắc `site/` thì sửa cả `scripts/validate-pages.mjs`. Khi T3.1 merge: đối chiếu `prepare-site` chặn đủ từng quy tắc `site/` nêu trên (tên dành riêng, symlink, `spa`/`404.html`, `ngsw.json`, `sync: true` không có `sync.js`), rồi xuất lại schema (mô tả `spa` mới) và chạy `npm test`, `npm run validate` ở repo nội dung.
 - **Đã loại:** ajv (thêm thư viện, vẫn không có `.trim()`/`.refine()`); chép `page-meta.ts` và cài zod trong repo nội dung (phải cài, hai bản dễ lệch); gọi `page-meta.ts` từ bản clone `docs-hub` bên cạnh (kết quả phụ thuộc nhánh đang checkout và `node_modules`).
+
 
 
 
