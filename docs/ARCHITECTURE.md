@@ -71,11 +71,14 @@ Ba điểm cốt lõi:
 docs-hub/
 ├─ apps/
 │  ├─ hub/
-│  │  ├─ worker/            # Hono (Worker): index.ts, routes/, auth/, github/, cron/, *.test.ts
+│  │  ├─ worker/            # Hono (Worker): index.ts, routes/, auth/, github/, cron/, lib/, *.test.ts
+│  │  │                     #   test/ (công cụ chỉ cho test: GitHub API giả lập), measure/ (Worker đo CPU, không deploy)
 │  │  ├─ src/               # React SPA: routes/ (TanStack Router, routeTree.gen.ts), components/ui (shadcn), lib/
 │  │  ├─ public/            # favicon, manifest, icon PWA
 │  │  ├─ components.json    # cấu hình shadcn (style base-maia, không đổi được)
+│  │  ├─ scripts/           # measure-cpu.mjs (`npm run measure:cpu`, đo CPU dưới wrangler dev)
 │  │  ├─ vite.config.ts, vitest.config.ts
+│  │  ├─ wrangler.measure.jsonc # chỉ để đo CPU local, không bao giờ deploy
 │  │  └─ wrangler.jsonc
 │  └─ gate/
 │     ├─ functions/         # _middleware.ts, __hub/[[path]].ts
@@ -376,7 +379,7 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 | `sync_snapshots`                             | `id`, `upload_id` (unique theo slug), `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at` (giờ máy khách), `received_at`, `completed_at`, `backed_up_at`       | Chỉ bản có `completed_at` mới được tính là snapshot                  |
 | `sync_chunks`                                | `snapshot_id`, `idx`, `data` (TEXT ≤ 1,9 MB)                                                                                                                                                  |                                                                      |
 | `webhook_deliveries`                         | `delivery_id` PK, `event`, `received_at`, `status`                                                                                                                                            | Idempotent                                                           |
-| `kv_cache`                                   | `key` PK, `value`, `expires_at` (NULL = không hết hạn)                                                                                                                                        | Token cài đặt GitHub App, con trỏ cron                               |
+| `kv_cache`                                   | `key` PK, `value`, `expires_at`                                                                                                                                                               | Token cài đặt GitHub App (khoá `github:installation-token:<appId>:<installationId>`, giá trị `{token, expiresAt}` mã hoá AES-GCM, D-44), con trỏ cron; `expires_at` NULL = không hết hạn |
 
 **Quy ước** (D-41; mã ở `packages/db/src/schema.ts`, SQL ở `packages/db/migrations/0000_schema_v1.sql`):
 
@@ -402,7 +405,7 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 
 | Nơi lưu                                       | Secret                                                                                                                                                                                                      |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker hub                                    | `BETTER_AUTH_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
+| Worker hub                                    | `BETTER_AUTH_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`, `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
 | Pages project                                 | `GRANT_SECRET`, `COOKIE_SECRET`, `PASSWORD_PEPPER`, `HUB_URL`                                                                                                                                               |
 | `docs-hub` Actions (environment `production`) | `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1: Edit), `CLOUDFLARE_ACCOUNT_ID`                                                                                                                                 |
 | `docs-hub-content` Actions                    | `CLOUDFLARE_API_TOKEN` (Pages: Edit), `CLOUDFLARE_ACCOUNT_ID`, `HUB_URL`, `HUB_DEPLOY_TOKEN`                                                                                                                |
@@ -413,7 +416,7 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 | Tài nguyên                | Hạn mức                                                                    | Cách giữ trong hạn mức                                                                                                     |
 | ------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Workers + Pages Functions | 100.000 request/ngày (cả tài khoản), reset 07:00 giờ VN                    | 1 người dùng; file tĩnh của hub không tính                                                                                 |
-| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần |
+| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44), production ở T3.7 |
 | Subrequest                | 50 fetch/lần gọi; 1.000 tới D1                                             | Commit nhiều file bằng một tree; blob tải lên từng request                                                                 |
 | D1                        | 5 GB, 500 MB/DB, 100.000 dòng ghi/ngày, 2 MB/dòng, 50 truy vấn/lần gọi     | Chunk snapshot; `db.batch()`                                                                                               |
 | Pages                     | 20.000 file/deploy, 25 MiB/file; giữ deploy 30 ngày (trừ 100 bản mới nhất) | Kiểm tra trước khi đăng; lịch sử thật ở Git                                                                                |

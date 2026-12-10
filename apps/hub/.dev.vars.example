@@ -2,7 +2,12 @@
 # Production values are set with `npx wrangler secret put <NAME>` (docs/ARCHITECTURE.md §6).
 BETTER_AUTH_SECRET=
 GITHUB_APP_ID=
+# PKCS#8 only. GitHub downloads PKCS#1; convert with
+#   openssl pkcs8 -topk8 -nocrypt -in <downloaded>.pem -out <app>.pkcs8.pem
+# and write it on one line, double-quoted, with \n escapes: "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
 GITHUB_APP_PRIVATE_KEY=
+# The number at the end of the installation's settings URL (github.com/settings/installations/<id>).
+GITHUB_APP_INSTALLATION_ID=
 GITHUB_APP_CLIENT_ID=
 GITHUB_APP_CLIENT_SECRET=
 GITHUB_WEBHOOK_SECRET=
