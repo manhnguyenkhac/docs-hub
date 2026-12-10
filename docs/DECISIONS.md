@@ -382,3 +382,15 @@
 
 
 
+
+### D-46 · Nhập lịch sử Vercel vào repo nội dung (T6.1, 10/12/2026)
+
+- **Bối cảnh:** D-10 chọn lấy file các bản deploy cũ qua Vercel API và tạo commit theo ngày thật. Ngày 10/12 Vercel còn giữ 12 bản production cũ của P1 (24/11–07/12) và 4 bản của P3 (18/11, gồm 3 lần redeploy); P2, P4, P5, P6 chỉ còn bản đang chạy; P7, P8 deploy từ Git. Repo nội dung đã có commit sao lưu bản đang chạy (T1.3) và các commit sau đó.
+- **Lựa chọn:**
+  - Lệnh `vercel-history` trong `tools/migrate` (dùng chung phần gọi API của `vercel-check`): liệt kê bản production `READY` cũ hơn bản đang chạy, tải file tree từng bản, kiểm SHA-1 từng file theo `uid` (file dùng chung chỉ tải một lần); tải xong hết mới ghi, nên lỗi mạng không để lại gì trong repo.
+  - Mỗi bản một commit trên một nhánh của repo nội dung (lệnh từ chối chạy trên `main` hoặc khi có thay đổi chưa commit), nối **sau** HEAD: chỉ thay `site/` và `vercel/` của trang (`deployment.json`, `snapshot.json`, `page.json` giữ nguyên); ngày author và committer = ngày deploy; trailer `Vercel-Deployment`, `Deployed-At`, `Vercel-Source`. Bản trùng nội dung bản trước (redeploy) không tạo commit. Commit cuối (không có trailer, vì không phải một bản deploy) trả `site/` và `vercel/` về đúng bản đang chạy, và lệnh kiểm lại thư mục trang khớp với lúc bắt đầu.
+  - Lưu nguyên byte: lệnh từ chối chạy nếu `.gitattributes` không đánh dấu `site/` và `vercel/` là `-text`, và gọi git với `core.autocrlf=false`. Không ghi `.gitignore`, `.gitattributes`, `.gitmodules` lấy từ bản deploy (chúng đổi cách `git add` ghi nhận); giá trị `source` từ API chỉ nhận một từ đơn giản. Git chạy không có `VERCEL_TOKEN` trong biến môi trường (hook của repo không thấy token); lỗi git chỉ nêu lệnh và mã thoát. Lỗi giữa chừng không tự hoàn tác: thông báo nêu đúng commit để `git reset --hard` về.
+  - Chạy lại thì bỏ qua các bản đã có trailer trong lịch sử của trang. Bản Vercel tự build từ mã nguồn bị bỏ qua (file được phục vụ không có trong file tree).
+  - Chủ sở hữu merge PR của repo nội dung bằng **merge commit** (không squash) để giữ từng commit. Hub nạp `page_versions` nguồn `import` từ các trailer khi có D1 production.
+- **Lý do:** không viết lại lịch sử `main` và không force-push (D-33); thứ tự hiển thị phiên bản trên hub theo `Deployed-At` nên vẫn đúng dù `git log` thô có ngày cũ nằm sau; SHA-1 theo `uid` xác nhận từng byte như ở T1.3.
+- **Đã loại:** viết lại `main` để các bản cũ nằm trước commit sao lưu (cần force-push, đổi SHA của mọi commit đã merge); lưu bản cũ thành thư mục riêng (`history/<ngày>/`) thay vì commit (mất diff và khôi phục theo tree của F4); nhập lịch sử Git của P7, P8 (đã có trong repo riêng, làm ở T6.5).

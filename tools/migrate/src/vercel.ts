@@ -21,14 +21,14 @@ import { pathToFile } from './extract.ts'
 const API = 'https://api.vercel.com'
 const TIMEOUT_MS = 30_000
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
-const DEPLOYMENT_ID = /^dpl_[A-Za-z0-9]+$/
-const PROJECT_ID = /^prj_[A-Za-z0-9]+$/
+export const DEPLOYMENT_ID = /^dpl_[A-Za-z0-9]+$/
+export const PROJECT_ID = /^prj_[A-Za-z0-9]+$/
 /** File uids are the SHA-1 of the uploaded bytes. */
-const FILE_UID = /^[0-9a-f]{40}$/
+export const FILE_UID = /^[0-9a-f]{40}$/
 /** Uploaded files that Vercel reads as project config and does not serve (checked on the live hosts: 404). */
 const NOT_SERVED = new Set(['package.json', 'vercel.json'])
 /** Build Output API uploads (drag and drop, prebuilt): only static/ is served. */
-const OUTPUT = '.vercel/output/'
+export const OUTPUT = '.vercel/output/'
 const STATIC = `${OUTPUT}static/`
 
 export interface TreeEntry {
@@ -75,10 +75,10 @@ export interface DeploymentReport {
   summary: Record<EntryStatus, number>
 }
 
-const sha1 = (data: Uint8Array) => createHash('sha1').update(data).digest('hex')
-const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null)
+export const sha1 = (data: Uint8Array) => createHash('sha1').update(data).digest('hex')
+export const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null)
 /** Reads a nested field of an untrusted JSON value (API responses are checked by hand: this tool has no dependencies). */
-const field = (value: unknown, ...keys: string[]): unknown =>
+export const field = (value: unknown, ...keys: string[]): unknown =>
   keys.reduce<unknown>(
     (v, k) => (v !== null && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined),
     value,
@@ -145,9 +145,14 @@ export interface CheckOptions {
   fetchImpl?: typeof fetch
 }
 
-export async function checkDeployment({ host, pageDir, token, fetchImpl = fetch }: CheckOptions) {
-  if (!HOST.test(host)) throw new Error('invalid --host: expected a host name such as my-page.vercel.app')
-  const call = async (label: string, apiPath: string): Promise<unknown> => {
+export type VercelCall = (label: string, apiPath: string) => Promise<unknown>
+
+/**
+ * GET on api.vercel.com with the token. Never follows redirects and never echoes a network error message (some
+ * contain the token); API errors keep only Vercel's error code and message.
+ */
+export function vercelApi(token: string, fetchImpl: typeof fetch = fetch): VercelCall {
+  return async (label, apiPath) => {
     let status: number
     let text: string
     try {
@@ -179,6 +184,21 @@ export async function checkDeployment({ host, pageDir, token, fetchImpl = fetch 
       throw new Error(`Vercel API ${label}: the response is not JSON`)
     }
   }
+}
+
+/** Downloads one uploaded file of a deployment and checks its bytes against the uid (their SHA-1). */
+export async function downloadFile(call: VercelCall, deploymentId: string, uid: string): Promise<Buffer> {
+  const data = field(await call('file content', `/v8/deployments/${deploymentId}/files/${uid}`), 'data')
+  if (typeof data !== 'string') throw new Error('Vercel API file content: expected base64 data')
+  const bytes = Buffer.from(data, 'base64')
+  // Errors name the uid, not the file: file names stay out of the console.
+  if (sha1(bytes) !== uid) throw new Error(`file ${uid.slice(0, 10)}: downloaded bytes do not match its SHA-1`)
+  return bytes
+}
+
+export async function checkDeployment({ host, pageDir, token, fetchImpl = fetch }: CheckOptions) {
+  if (!HOST.test(host)) throw new Error('invalid --host: expected a host name such as my-page.vercel.app')
+  const call = vercelApi(token, fetchImpl)
 
   const alias = await call('alias', `/v4/aliases/${host}`)
   const deploymentId = str(field(alias, 'deploymentId'))
@@ -230,11 +250,7 @@ export async function checkDeployment({ host, pageDir, token, fetchImpl = fetch 
     }
     const built = !buildOutputApi && Object.values(build).some(Boolean)
     if (built) report.build = build
-    const download = async (uid: string) => {
-      const data = field(await call('file content', `/v8/deployments/${deploymentId}/files/${uid}`), 'data')
-      if (typeof data !== 'string') throw new Error('Vercel API file content: expected base64 data')
-      return Buffer.from(data, 'base64')
-    }
+    const download = (uid: string) => downloadFile(call, deploymentId, uid)
     const claimed = new Set<string>()
     const served = new Set<string>()
     for (const entry of entries) {
@@ -285,11 +301,8 @@ async function checkEntry(
     return { ...entry, kind, target, status: sha1(readFileSync(file)) === entry.uid ? 'same' : 'different' }
   }
   if (!FILE_UID.test(entry.uid)) return { ...entry, kind, target, status: 'listed' }
-  // Not served, so the live site cannot give us these bytes: download them and check them against the tree.
-  // Errors name the uid, not the file: file names stay out of the console.
+  // Not served, so the live site cannot give us these bytes: download them (checked against the uid).
   const data = await download(entry.uid)
-  if (sha1(data) !== entry.uid)
-    throw new Error(`file ${entry.uid.slice(0, 10)}: downloaded bytes do not match its SHA-1`)
   try {
     mkdirSync(path.dirname(file), { recursive: true })
     writeFileSync(file, data)
@@ -307,15 +320,7 @@ async function main() {
     )
     process.exit(2)
   }
-  const token = process.env.VERCEL_TOKEN?.trim()
-  if (!token) {
-    console.error('VERCEL_TOKEN is not set (vercel.com/account/tokens: short expiry, revoke after the migration)')
-    process.exit(2)
-  }
-  if (!/^[\x21-\x7e]+$/.test(token)) {
-    console.error('VERCEL_TOKEN contains spaces or control characters')
-    process.exit(2)
-  }
+  const token = tokenFromEnv()
   const pageDir = resolveOutsideRepo(values.page)
   if (!existsSync(path.join(pageDir, 'site'))) {
     console.error('the page folder has no site/ (run snapshot first)')
@@ -331,6 +336,20 @@ async function main() {
   const { message, ok } = verdict(report)
   console.log(message)
   if (!ok) process.exitCode = 1
+}
+
+/** VERCEL_TOKEN for the CLIs; exits with 2 when it is missing or malformed. */
+export function tokenFromEnv(): string {
+  const token = process.env.VERCEL_TOKEN?.trim()
+  if (!token) {
+    console.error('VERCEL_TOKEN is not set (vercel.com/account/tokens: short expiry, revoke after the migration)')
+    process.exit(2)
+  }
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    console.error('VERCEL_TOKEN contains spaces or control characters')
+    process.exit(2)
+  }
+  return token
 }
 
 /** The error text the CLI prints: Node file-system errors contain full paths, so only their code is shown. */

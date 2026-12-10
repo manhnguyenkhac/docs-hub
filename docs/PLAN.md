@@ -119,8 +119,9 @@
 
 ## M6 — Chuyển 8 trang
 
-- [ ] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật.
-      Lưu ý: lịch sử chỉ còn trên Vercel ở P1 (8 bản cũ, từ 24/11/2026) và P3 (4 bản cũ, ngày 18/11/2026); P7, P8 có lịch sử trong Git, các trang khác chỉ có một bản. Bản cũ hơn 30 ngày có thể bị xoá dần → lấy trước 18/12/2026.
+- [~] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật. #22
+      Lưu ý: lịch sử chỉ còn trên Vercel ở P1 (12 bản cũ, 24/11–07/12/2026, kiểm lại ngày 10/12) và P3 (4 bản cũ, ngày 18/11/2026); P7, P8 có lịch sử trong Git, các trang khác chỉ có một bản. Bản cũ hơn 30 ngày có thể bị xoá dần → lấy trước 18/12/2026.
+      Cách làm (D-46): `npm run vercel-history -w @docs-hub/migrate -- --page ../docs-hub-content/pages/<slug>` trên một nhánh của repo nội dung, merge bằng merge commit (không squash). Phần nạp `page_versions` nguồn `import` (đọc trailer `Vercel-Deployment`/`Deployed-At` trong `git log`) làm khi hub có D1 production; task giữ `[~]` tới lúc đó.
       Xong khi: mỗi trang có ít nhất một phiên bản nguồn `import`.
 - [ ] **T6.2** Trang trợ giúp chuyển dữ liệu: deploy tạm lên project Vercel cũ, đẩy dữ liệu sang hub (cần bạn đồng ý từng project).
       Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
