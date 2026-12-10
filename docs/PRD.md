@@ -97,7 +97,7 @@ Người xem (khách, đồng nghiệp):
 | Rủi ro                                                      | Ảnh hưởng                                                | Giảm thiểu                                                                          |
 | ----------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Vượt hạn mức free (Workers 100.000 request/ngày, 10 ms CPU) | Trang báo lỗi tới 7h sáng hôm sau                        | Fail closed; việc nặng làm trên trình duyệt hoặc lúc deploy; đo CPU trên production |
-| Vercel xoá bản deploy cũ hơn 30 ngày                        | Mất lịch sử và mã nguồn gốc của 6 trang không gắn Git    | Sao lưu ngay ở milestone đầu                                                        |
+| Vercel xoá bản deploy cũ hơn 30 ngày (bản đang chạy được giữ) | Mất lịch sử phiên bản của 6 trang không gắn Git | Sao lưu bản đang chạy (T1.3) và nhập lịch sử còn lại sớm (T6.1) |
 | Dữ liệu ứng dụng chỉ nằm trong một trình duyệt              | Mất dữ liệu khi đổi địa chỉ hoặc xoá dữ liệu trình duyệt | Trang trợ giúp chuyển dữ liệu; đồng bộ và sao lưu tự động                           |
 | Cloudflare thay đổi chính sách Pages                        | Phải chuyển cách phục vụ trang                           | Nội dung gốc ở GitHub; tầng phục vụ tách riêng (`apps/gate`)                        |
 | Lộ thông tin trong repo mã công khai                        | Lộ thông tin khách hàng                                  | Quy tắc trong CLAUDE.md, review bảo mật, GitHub secret scanning + push protection   |
