@@ -56,6 +56,8 @@ export const pagesQuery = queryOptions({
   queryKey: ['pages'],
   queryFn: () => request<CatalogResponse>('/api/pages'),
   staleTime: 30_000,
+  // A 4xx will not change on retry (401 sends the owner to sign in); a server or network error gets one retry.
+  retry: (failures, error) => failures < 1 && !(error instanceof ApiError && error.status < 500),
 })
 
 export const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize'

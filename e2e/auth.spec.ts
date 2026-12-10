@@ -72,9 +72,10 @@ test('tells the owner when the sign-in cannot start', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Đăng nhập bằng GitHub' })).toBeEnabled()
 })
 
-test('signed in: the home page greets the owner, who can sign out', async ({ page }) => {
+test('signed in: the home page shows the catalog, and the owner can sign out', async ({ page }) => {
   let signedIn = true
   await mockMe(page, () => signedIn)
+  await page.route('**/api/pages', (route) => route.fulfill({ json: { pages: [] } }))
   const signOutMethods: string[] = []
   await page.route('**/api/auth/sign-out', async (route) => {
     signOutMethods.push(route.request().method())
@@ -84,7 +85,8 @@ test('signed in: the home page greets the owner, who can sign out', async ({ pag
 
   await page.goto('/login')
   await expect(page).toHaveURL(/\/$/)
-  await expect(page.getByText('Xin chào, Chủ sở hữu.')).toBeVisible()
+  // The catalog replaced the greeting (T2.7).
+  await expect(page.getByRole('heading', { name: 'Danh mục' })).toBeVisible()
   const signOut = page.getByRole('button', { name: 'Đăng xuất' })
   expect((await signOut.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await signOut.click()

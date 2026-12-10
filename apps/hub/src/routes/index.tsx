@@ -1,11 +1,24 @@
-import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import {
+  type CatalogPage,
+  type CatalogSearch,
+  isStale,
+  matchesSearch,
+  PAGE_STATUSES,
+  PAGE_TYPES,
+  parseCatalogSearch,
+} from '@docs-hub/shared'
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
-import { LogOut } from 'lucide-react'
+import { LogOut, Search } from 'lucide-react'
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
+import { PageCard } from '@/components/page-card'
 import { Button } from '@/components/ui/button'
-import { ApiError, meQuery, signOut } from '@/lib/api'
+import { ApiError, meQuery, pagesQuery, signOut } from '@/lib/api'
+import { label, STATUS_LABELS, TYPE_LABELS } from '@/lib/catalog-labels'
 
 export const Route = createFileRoute('/')({
+  validateSearch: (search: Record<string, unknown>): CatalogSearch => parseCatalogSearch(search),
   beforeLoad: async ({ context }) => {
     try {
       await context.queryClient.ensureQueryData(meQuery)
@@ -15,10 +28,141 @@ export const Route = createFileRoute('/')({
       throw error
     }
   },
-  component: HomePage,
+  component: CatalogScreen,
 })
 
-function HomePage() {
+const collator = new Intl.Collator('vi')
+/** Typing updates the list at once; the URL (for reload and sharing the view) follows after a short pause. */
+const URL_DELAY_MS = 300
+
+function filterPages(pages: CatalogPage[], search: CatalogSearch, query: string): CatalogPage[] {
+  return pages.filter(
+    (page) =>
+      (search.type === undefined || page.type === search.type) &&
+      (search.status === undefined || page.status === search.status) &&
+      (search.project === undefined || page.project === search.project) &&
+      matchesSearch(page.searchText, query),
+  )
+}
+
+function CatalogScreen() {
+  const search = Route.useSearch()
+  const navigate = useNavigate({ from: '/' })
+  const queryClient = useQueryClient()
+  const pages = useQuery(pagesQuery)
+  const [query, setQuery] = useState(search.q ?? '')
+  // The staleness clock is read once per visit: a day boundary passing while the screen is open does not matter.
+  const [now] = useState(() => Date.now())
+  /** The last `q` this screen wrote to the URL; any other change of `q` came from outside (a link, back/forward). */
+  const written = useRef(search.q)
+
+  useEffect(() => {
+    if (search.q === written.current) return
+    written.current = search.q
+    setQuery(search.q ?? '')
+  }, [search.q])
+
+  // Keep the URL in step with the search box without a navigation per keystroke (Vietnamese input composes words).
+  useEffect(() => {
+    const q = query.trim() || undefined
+    if (q === search.q) return
+    const timer = setTimeout(() => {
+      written.current = q
+      void navigate({ search: (previous) => ({ ...previous, q }), replace: true })
+    }, URL_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [query, search.q, navigate])
+
+  // The session ended while the hub was open: back to the login screen.
+  useEffect(() => {
+    if (pages.error instanceof ApiError && pages.error.status === 401) {
+      queryClient.removeQueries({ queryKey: meQuery.queryKey })
+      void navigate({ to: '/login' })
+    }
+  }, [pages.error, queryClient, navigate])
+
+  const all = pages.data?.pages
+  const projects = useMemo(() => [...new Set(all?.map((page) => page.project))].sort(collator.compare), [all])
+  const visible = useMemo(() => (all ? filterPages(all, search, query) : []), [all, search, query])
+  const filtered = query.trim() !== '' || search.type !== undefined || search.status !== undefined || !!search.project
+
+  const setFilter = (patch: Partial<CatalogSearch>) =>
+    void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true })
+  const clearFilters = () => {
+    written.current = undefined
+    setQuery('')
+    void navigate({ search: {}, replace: true })
+  }
+  const sessionEnded = pages.error instanceof ApiError && pages.error.status === 401
+  const offline = pages.error instanceof TypeError || (pages.isError && !navigator.onLine)
+
+  return (
+    <main className="mx-auto max-w-2xl pt-4 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(2.5rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]">
+      <CatalogHeader />
+      <search className="mt-4 block">
+        <SearchBox value={query} onChange={setQuery} />
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <FilterSelect
+            label="Loại"
+            value={search.type}
+            allLabel="Tất cả"
+            options={PAGE_TYPES.map((type) => [type, label(TYPE_LABELS, type)])}
+            onChange={(type) => setFilter({ type: type as CatalogSearch['type'] })}
+          />
+          <FilterSelect
+            label="Trạng thái"
+            value={search.status}
+            allLabel="Tất cả"
+            options={PAGE_STATUSES.map((status) => [status, label(STATUS_LABELS, status)])}
+            onChange={(status) => setFilter({ status: status as CatalogSearch['status'] })}
+          />
+          <FilterSelect
+            label="Dự án"
+            value={search.project}
+            allLabel="Tất cả"
+            options={[
+              ...(search.project && !projects.includes(search.project) ? [search.project] : []),
+              ...projects,
+            ].map((project) => [project, project])}
+            onChange={(project) => setFilter({ project })}
+          />
+        </div>
+      </search>
+
+      <section aria-labelledby="catalog-heading" className="mt-5">
+        <div className="flex min-h-11 items-center justify-between gap-3">
+          <h2 id="catalog-heading" className="font-semibold text-lg">
+            Danh mục
+          </h2>
+          <p aria-live="polite" className="text-muted-foreground text-sm">
+            {all ? (filtered ? `${visible.length} / ${all.length} trang` : `${all.length} trang`) : ''}
+          </p>
+        </div>
+        <CatalogBody
+          state={
+            pages.isPending || sessionEnded ? 'loading' : pages.isError ? (offline ? 'offline' : 'error') : 'ready'
+          }
+          onRetry={() => void pages.refetch()}
+          retrying={pages.isFetching}
+          total={all?.length ?? 0}
+          shown={visible.length}
+          filtered={filtered}
+          onClear={clearFilters}
+        >
+          <ul className="mt-3 flex min-w-0 flex-col gap-3">
+            {visible.map((page) => (
+              <li key={page.slug} className="min-w-0">
+                <PageCard page={page} stale={isStale(page.verifiedAt, now)} />
+              </li>
+            ))}
+          </ul>
+        </CatalogBody>
+      </section>
+    </main>
+  )
+}
+
+function CatalogHeader() {
   const { data: me } = useSuspenseQuery(meQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -26,25 +170,170 @@ function HomePage() {
     mutationFn: signOut,
     onSuccess: async () => {
       queryClient.removeQueries({ queryKey: meQuery.queryKey })
+      queryClient.removeQueries({ queryKey: pagesQuery.queryKey })
       await navigate({ to: '/login' })
     },
   })
 
   return (
-    <main className="mx-auto max-w-2xl p-6">
-      <header className="flex items-center justify-between gap-4">
+    <header>
+      <div className="flex items-center justify-between gap-4">
         <h1 className="font-semibold text-2xl">docs-hub</h1>
-        <Button variant="outline" className="h-11 px-4" disabled={leave.isPending} onClick={() => leave.mutate()}>
+        <Button
+          variant="outline"
+          className="h-11 px-4"
+          disabled={leave.isPending}
+          onClick={() => leave.mutate()}
+          title={me.name}
+        >
           <LogOut aria-hidden="true" />
           Đăng xuất
         </Button>
-      </header>
+      </div>
       <ErrorAlert
         message={leave.isError ? 'Không đăng xuất được. Vui lòng thử lại.' : null}
         className="mt-4 empty:mt-0"
       />
-      <p className="mt-4">Xin chào, {me.name}.</p>
-      <p className="mt-2 text-muted-foreground">Nơi quản lý tập trung các trang HTML, runbook và ứng dụng nhỏ.</p>
-    </main>
+    </header>
+  )
+}
+
+function SearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const id = useId()
+  return (
+    <div className="relative">
+      <label htmlFor={id} className="sr-only">
+        Tìm trang
+      </label>
+      <Search
+        aria-hidden="true"
+        className="-translate-y-1/2 pointer-events-none absolute top-1/2 left-3.5 size-4 text-muted-foreground"
+      />
+      <input
+        id={id}
+        type="search"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder="Tìm theo tiêu đề, dự án, thẻ…"
+        autoComplete="off"
+        enterKeyHint="search"
+        className="h-12 w-full rounded-4xl border border-border bg-input/30 pr-4 pl-10 text-base outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      />
+    </div>
+  )
+}
+
+function FilterSelect({
+  label: text,
+  value,
+  allLabel,
+  options,
+  onChange,
+}: {
+  label: string
+  value: string | undefined
+  allLabel: string
+  options: [string, string][]
+  onChange: (value: string | undefined) => void
+}) {
+  const id = useId()
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="text-muted-foreground text-xs">
+        {text}
+      </label>
+      <select
+        id={id}
+        value={value ?? ''}
+        onChange={(event) => onChange(event.target.value || undefined)}
+        className="h-11 w-full min-w-0 truncate rounded-xl border border-border bg-input/30 px-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
+      >
+        <option value="">{allLabel}</option>
+        {options.map(([optionValue, optionLabel]) => (
+          <option key={optionValue} value={optionValue}>
+            {optionLabel}
+          </option>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+function CatalogBody({
+  state,
+  onRetry,
+  retrying,
+  total,
+  shown,
+  filtered,
+  onClear,
+  children,
+}: {
+  state: 'loading' | 'error' | 'offline' | 'ready'
+  onRetry: () => void
+  retrying: boolean
+  total: number
+  shown: number
+  filtered: boolean
+  onClear: () => void
+  children: ReactNode
+}) {
+  if (state === 'loading') {
+    return (
+      <div aria-busy="true" className="mt-3 flex flex-col gap-3">
+        <span className="sr-only">Đang tải danh mục…</span>
+        {[0, 1, 2].map((key) => (
+          <div key={key} className="h-28 animate-pulse rounded-2xl bg-muted motion-reduce:animate-none" />
+        ))}
+      </div>
+    )
+  }
+  if (state === 'error' || state === 'offline') {
+    return (
+      <div className="mt-3">
+        <ErrorAlert
+          message={
+            state === 'offline'
+              ? 'Không có kết nối mạng. Kiểm tra mạng rồi thử lại.'
+              : 'Không tải được danh mục. Vui lòng thử lại.'
+          }
+        />
+        <Button variant="outline" className="mt-3 h-11 px-4" disabled={retrying} onClick={onRetry}>
+          Thử lại
+        </Button>
+      </div>
+    )
+  }
+  if (total === 0) {
+    return (
+      <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
+        <p className="font-medium">Chưa có trang nào.</p>
+        <p className="mt-1 text-muted-foreground text-sm">
+          Trang trong repo nội dung sẽ hiện ở đây sau lần push tiếp theo.
+        </p>
+      </div>
+    )
+  }
+  if (shown === 0) {
+    return (
+      <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
+        <p className="font-medium">Không có trang nào khớp.</p>
+        <Button variant="outline" className="mt-3 h-11 px-4" onClick={onClear}>
+          Xoá bộ lọc
+        </Button>
+      </div>
+    )
+  }
+  return (
+    <>
+      {children}
+      {filtered && (
+        <div className="mt-4 flex justify-center">
+          <Button variant="ghost" className="h-11 px-4" onClick={onClear}>
+            Xoá bộ lọc
+          </Button>
+        </div>
+      )}
+    </>
   )
 }
