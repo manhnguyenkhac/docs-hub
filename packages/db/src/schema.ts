@@ -60,8 +60,8 @@ export const account = sqliteTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    // Better Auth stores OAuth tokens in plain text unless `account.encryptOAuthTokens` is on; T2.2 must turn it on
-    // (or not persist them): this D1 is shared with the gate, which has no BETTER_AUTH_SECRET (D-41).
+    // Always NULL: the hub blanks the OAuth tokens before every write and keeps encryptOAuthTokens on as a second
+    // line (D-41, D-47). This D1 is shared with the gate, which has no BETTER_AUTH_SECRET.
     accessToken: text('access_token'),
     refreshToken: text('refresh_token'),
     idToken: text('id_token'),
