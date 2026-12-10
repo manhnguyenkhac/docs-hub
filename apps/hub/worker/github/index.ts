@@ -51,10 +51,9 @@ export function parseGitHubAppEnv(env: unknown): GitHubAppConfig {
 let isolate: { config: GitHubAppConfig; state: GitHubAppState } | undefined
 
 /**
- * The GitHub App client for one request. Route handlers call `getGitHubApp(c.env, cache)`
- * with a KvCache for this request (the D1 `kv_cache` adapter once that table exists); the
- * cache stays per call while the imported keys and the memory token survive across requests
- * in the isolate.
+ * The GitHub App client for one request. Route handlers call
+ * `getGitHubApp(c.env, createD1KvCache(createDb(c.env.DB)))`; the cache stays per call while
+ * the imported keys and the memory token survive across requests in the isolate.
  */
 export function getGitHubApp(env: unknown, cache: KvCache): GitHubApp {
   const config = parseGitHubAppEnv(env)

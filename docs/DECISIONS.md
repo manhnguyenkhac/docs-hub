@@ -359,6 +359,7 @@
   Đường nặng nhất (tạo token) dưới 2,5 ms, còn xa giới hạn 10 ms. Số CPU tối đa của từng request thật đo trên production ở T3.7.
 - **Lý do:** không thêm phụ thuộc; ký chỉ xảy ra khi cache trượt (≈ 24–50 lần/ngày); mã hoá tốn < 0,2 ms và khoá suy từ chính khoá App nên ai có khoá đó vốn đã tạo được token, không mở thêm bề mặt tấn công.
 - **Đã loại:** `jose` hoặc thư viện JWT khác (thêm phụ thuộc); lưu token dạng rõ trong D1 (lộ token khi lộ bản đọc D1); secret mã hoá riêng (thêm một secret phải xoay vòng); Workers KV (D-13); đo bằng observability local (luôn ra 0); đo từng request đơn lẻ (độ phân giải lấy mẫu không đủ).
+- **Bổ sung (10/12/2026, bước cuối T2.3):** adapter D1 `createD1KvCache` (`apps/hub/worker/lib/kv-cache-d1.ts`) dùng Drizzle, mỗi lời gọi là một câu lệnh theo khoá chính; `get` chỉ ẩn bản đã hết hạn, không xoá (đọc không bao giờ tốn một lần ghi), `put` ghi đè bằng upsert. Chạy cùng bộ test hợp đồng trên D1 local, cộng test token mã hoá trong `kv_cache` được một client mới (isolate khác) dùng lại mà không ký JWT, không gọi GitHub. Đo lại cùng máy và phiên bản: kịch bản mới `token-d1-hit` (isolate mới đọc token từ D1 local) tối đa 2,62 ms CPU JS mỗi thao tác; lần đo này lớn nhất là `request-401-retry` 3,13 ms, vẫn dưới 10 ms.
 
 ### D-45 · `sync.js` phía trang (T5.1, 09/12/2026)
 
