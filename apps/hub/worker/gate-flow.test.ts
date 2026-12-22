@@ -195,6 +195,20 @@ describe('what ends every access at once', () => {
     expect((await openFromHub(owner, lostPhone)).status).toBe(200)
     expect((await callHub('/api/devices/sign-out', { method: 'POST', jar: owner })).status).toBe(200)
     expect((await visit('/', lostPhone)).status).toBe(302)
+    // A grant signed in the second of the sign-out is refused as well (next test).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 })
+    expect((await openFromHub(owner, new CookieJar())).status).toBe(200)
+  })
+
+  it('signing out the other devices ends the grants they fetched before; one fetched a second later works', async () => {
+    const lostPhone = await signInOwner()
+    vi.useFakeTimers({ toFake: ['Date'], now: Math.floor(Date.now() / 1000) * 1000 + 100 })
+    const stolen = locationOf(await callHub(`/go/${SLUG}`, { jar: lostPhone }))
+    expect((await callHub('/api/devices/sign-out', { method: 'POST', jar: owner })).status).toBe(200)
+    const thief = new CookieJar()
+    expect((await visit(stolen, thief)).status).toBe(403)
+    expect(thief.values.size).toBe(0)
+    vi.setSystemTime(Date.now() + 1000)
     expect((await openFromHub(owner, new CookieJar())).status).toBe(200)
   })
 })

@@ -68,7 +68,11 @@ describe('owner grant', () => {
   it('is accepted for its page within 60 seconds, with a new id each time', async () => {
     const token = await signGrant(SECRET, 'cai-dat', NOW)
     const grant = await verifyGrant(SECRET, token, 'cai-dat', NOW + 59_000)
-    expect(grant).toEqual({ jti: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/), expiresAt: NOW + 60_000 })
+    expect(grant).toEqual({
+      jti: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+      issuedAt: NOW / 1000,
+      expiresAt: NOW + 60_000,
+    })
     const other = await verifyGrant(SECRET, await signGrant(SECRET, 'cai-dat', NOW), 'cai-dat', NOW)
     expect(other?.jti).not.toBe(grant?.jti)
   })

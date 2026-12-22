@@ -87,6 +87,18 @@ describe('GET /__hub/grant', () => {
     expect((await accessLog()).map((row) => `${row.kind} ${row.path}`)).toEqual(Array(4).fill('denied /__hub/grant'))
   })
 
+  it('opens nothing when signed before the other devices were signed out; one signed a second later works', async () => {
+    const signOut = NOW / 1000
+    await setRule('private', signOut)
+    await expectRefused(await send(grantUrl(await grantFor())))
+    expect(await accessLog()).toMatchObject([{ kind: 'denied', path: '/__hub/grant' }])
+    vi.mocked(Date.now).mockReturnValue(NOW + 1000)
+    const later = await signGrant(env.GRANT_SECRET, 'trang-mau', NOW + 1000)
+    const response = await send(grantUrl(later))
+    expect(response.status).toBe(302)
+    expect(response.headers.get('Set-Cookie')).toContain(`__Host-dh=1.owner.${signOut}.`)
+  })
+
   it.each(['empty', 'iframe'])('logs a refused and a used grant that a script sends as %s', async (dest) => {
     const headers = { ...NAVIGATION, 'Sec-Fetch-Dest': dest }
     await expectRefused(await send('/__hub/grant?t=x', { headers }))

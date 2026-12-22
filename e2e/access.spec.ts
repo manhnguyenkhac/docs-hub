@@ -176,6 +176,7 @@ test('shows the current level and changes it', async ({ page }) => {
 
 test('keeps what was loaded when the catalog cannot be read again, and says so', async ({ page }) => {
   await openPage(page)
+  await expect(level(page)).toHaveText('Mức truy cập: Riêng tư')
   // No answer: the page screen goes on with the catalog saved on this device, and says so.
   await page.route('**/api/pages', (route) => route.abort('internetdisconnected'))
   await chooseLevel(page, 'Link chia sẻ')
@@ -415,7 +416,7 @@ test('explains an error and keeps what the owner typed', async ({ page }) => {
   await create.click()
   // No answer: the link may exist. The list read again has none, which is what the hub has now.
   await expect(section(page).getByRole('alert').filter({ hasText: 'không rõ' })).toHaveText(
-    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ link đã được tạo chưa. Lúc kiểm tra lại, hub chưa có thay đổi này nên bạn có thể thử lại.',
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ link đã được tạo chưa. Lúc kiểm tra lại, hub chưa có thay đổi này.',
   )
   await expect(label).toHaveValue('Khách A')
 })

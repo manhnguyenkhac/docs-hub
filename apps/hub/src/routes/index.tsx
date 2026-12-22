@@ -141,17 +141,19 @@ function CatalogScreen() {
           </p>
         </div>
         <SavedCopyNotice savedAt={pages.data?.savedAt} className="mt-1" />
-        {/* A refresh failed: the list loaded before stays, marked as possibly old. */}
-        <ErrorAlert
-          message={
-            !refreshFailed
-              ? null
-              : offline
-                ? 'Không có kết nối mạng nên danh mục chưa được làm mới. Danh sách dưới đây có thể đã cũ.'
-                : 'Không làm mới được danh mục. Danh sách dưới đây có thể đã cũ.'
-          }
-          className="mt-1 empty:mt-0"
-        />
+        {/* Only below a list that was loaded: without one, CatalogBody says what went wrong. */}
+        {pages.data && (
+          <ErrorAlert
+            message={
+              !refreshFailed
+                ? null
+                : offline
+                  ? 'Không có kết nối mạng nên danh mục chưa được làm mới. Danh sách dưới đây có thể đã cũ.'
+                  : 'Không làm mới được danh mục. Danh sách dưới đây có thể đã cũ.'
+            }
+            className="mt-1 empty:mt-0"
+          />
+        )}
         {refreshFailed && (
           <Button
             variant="outline"

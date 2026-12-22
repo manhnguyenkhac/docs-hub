@@ -118,6 +118,8 @@ const MAX_GRANT_LENGTH = 1000
 export interface VerifiedGrant {
   /** Single-use id: the gate stores it in `used_grants` until `expiresAt`. */
   jti: string
+  /** When the hub signed it, epoch seconds. */
+  issuedAt: number
   /** Epoch milliseconds. */
   expiresAt: number
 }
@@ -155,7 +157,7 @@ export async function verifyGrant(
   if (typeof iat !== 'number' || typeof exp !== 'number' || exp - iat > GRANT_TTL_S) return null
   const now = nowMs / 1000
   if (now >= exp || iat > now + GRANT_SKEW_S) return null
-  return { jti, expiresAt: exp * 1000 }
+  return { jti, issuedAt: iat, expiresAt: exp * 1000 }
 }
 
 // --- Page passwords ---
