@@ -50,6 +50,10 @@ const PAGES = [
   }),
 ]
 
+/** The one message of the catalog; an alert without text only waits for the next one. */
+const catalogAlert = (page: Page) =>
+  page.getByRole('region', { name: 'Danh mục' }).getByRole('alert').filter({ hasText: /\S/ })
+
 async function mockApi(page: Page, pages: unknown = { pages: PAGES }, status = 200) {
   await page.route('**/api/me', (route) => route.fulfill({ json: OWNER }))
   await page.route('**/api/pages', (route) => route.fulfill({ status, json: pages }))
@@ -195,9 +199,7 @@ test('offers a retry when the catalog cannot load', async ({ page }) => {
       : route.fulfill({ json: { pages: PAGES } }),
   )
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'Danh mục' }).getByRole('alert')).toHaveText(
-    'Không tải được danh mục. Vui lòng thử lại.',
-  )
+  await expect(catalogAlert(page)).toHaveText('Không tải được danh mục. Vui lòng thử lại.')
   fail = false
   await page.getByRole('button', { name: 'Thử lại' }).click()
   await expect(page.getByRole('list').getByRole('listitem')).toHaveCount(3)
@@ -276,9 +278,7 @@ test('says when the network is down', async ({ page }) => {
   await page.route('**/api/me', (route) => route.fulfill({ json: OWNER }))
   await page.route('**/api/pages', (route) => route.abort('internetdisconnected'))
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'Danh mục' }).getByRole('alert')).toHaveText(
-    'Không có kết nối mạng. Kiểm tra mạng rồi thử lại.',
-  )
+  await expect(catalogAlert(page)).toHaveText('Không có kết nối mạng. Kiểm tra mạng rồi thử lại.')
   await expect(page.getByRole('button', { name: 'Thử lại' })).toBeVisible()
 })
 

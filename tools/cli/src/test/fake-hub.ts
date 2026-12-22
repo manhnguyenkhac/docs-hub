@@ -64,7 +64,8 @@ export class FakeHub {
   readonly #server = createServer((request, response) => {
     this.#answer(request).then(
       ({ status, body, bytes, headers }) => {
-        this.meanwhile.get(`${request.method} ${request.url}`)?.()
+        const meanwhile = this.meanwhile.get(`${request.method} ${request.url}`)
+        if (typeof meanwhile === 'function') meanwhile()
         const type = bytes ? 'application/octet-stream' : 'application/json'
         response.writeHead(status, { 'Content-Type': type, ...headers })
         response.end(bytes ?? JSON.stringify(body ?? null))

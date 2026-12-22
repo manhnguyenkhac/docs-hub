@@ -13,13 +13,19 @@ function decodeEntities(text: string): string {
   })
 }
 
+/**
+ * What decides the title, in document order: a comment (to the end of the file when it is never closed), the start of
+ * the body or of an <svg>, which has titles of its own, or the title.
+ */
+const TITLE_PARTS = /<!--[\s\S]*?(?:--!?>|$)|<(?:body|svg)[\s>]|<title(?:\s[^>]*)?>([\s\S]*?)<\/title\s*>/gi
+
 /** Text of the document's `<title>`, or an empty string. */
 export function detectTitle(html: string): string {
-  const start = html.slice(0, TITLE_SEARCH_CHARS).replace(/<!--[\s\S]*?-->/g, '')
-  // An <svg> in the body has titles of its own.
-  const head = start.split(/<(?:body|svg)[\s>]/i, 1)[0] ?? ''
-  const title = /<title(?:\s[^>]*)?>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1] ?? ''
-  return decodeEntities(title).replace(/\s+/g, ' ').trim().slice(0, 200)
+  for (const [part, title = ''] of html.slice(0, TITLE_SEARCH_CHARS).matchAll(TITLE_PARTS)) {
+    if (part.startsWith('<!--')) continue
+    return decodeEntities(title).replace(/\s+/g, ' ').trim().slice(0, 200)
+  }
+  return ''
 }
 
 /**

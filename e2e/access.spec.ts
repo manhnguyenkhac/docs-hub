@@ -123,7 +123,8 @@ async function openPage(page: Page, access: Partial<Access> = {}): Promise<Hub> 
     await page.route(`**${base}/${path}`, answer)
   }
   await page.goto(`/pages/${ENTRY.slug}`)
-  await expect(section(page).getByText('Đang tải quyền truy cập…')).toHaveCount(0)
+  // Loaded, not merely "no longer loading": that also holds before the screen is there.
+  await expect(level(page)).toHaveCount(1)
   return hub
 }
 

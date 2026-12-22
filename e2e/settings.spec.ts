@@ -176,8 +176,8 @@ test('signs out every other device after a confirmation', async ({ page }) => {
   )
   status = 200
   await dialog.getByRole('button', { name: 'Đăng xuất', exact: true }).click()
-  await expect(devices.getByRole('status')).toContainText('Đã đăng xuất mọi thiết bị khác.')
   await expect(dialog).toBeHidden()
+  await expect(devices.getByRole('status')).toContainText('Đã đăng xuất mọi thiết bị khác.')
   expect(calls).toBe(2)
 })
 

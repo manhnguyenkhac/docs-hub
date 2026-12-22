@@ -386,8 +386,9 @@ describe('access log', () => {
     })
 
     it('keeps only the start of a long path: 100 characters of a refusal, 200 of a visit', async () => {
+      // Short parts: this visit looks for the file, and Linux refuses a name of more than 255 characters.
       await send(`/${'x'.repeat(600)}`)
-      await send(`/${'y'.repeat(600)}`, { cookie: await cookieFor('owner') })
+      await send('/yyyyyyyyy'.repeat(60), { cookie: await cookieFor('owner') })
       expect((await accessLog()).map(({ kind, path }) => `${kind} ${path.length}`)).toEqual(['denied 100', 'owner 200'])
     })
 
