@@ -1,4 +1,4 @@
-import { type CustomerNames, type SiteProblem, siteProblemMessage } from '@docs-hub/shared'
+import { type AccessReset, type CustomerNames, type SiteProblem, siteProblemMessage } from '@docs-hub/shared'
 import { safeJson } from './format.ts'
 
 /** A refusal the user can act on. `message` and `details` are Vietnamese and never carry a secret or page content. */
@@ -8,13 +8,22 @@ export class HubToolError extends Error {
   readonly details: readonly string[]
   /** The names the hub asks about, for `customer_change_required`: the question is asked again with them. */
   readonly customer: CustomerNames | null
+  /** `done`: the hub gave the page away before it failed (withGivenAway). */
+  readonly accessReset: AccessReset | null
 
-  constructor(code: string, message: string, details: readonly string[] = [], customer: CustomerNames | null = null) {
+  constructor(
+    code: string,
+    message: string,
+    details: readonly string[] = [],
+    customer: CustomerNames | null = null,
+    accessReset: AccessReset | null = null,
+  ) {
     super(message)
     this.name = 'HubToolError'
     this.code = code
     this.details = details
     this.customer = customer
+    this.accessReset = accessReset
   }
 }
 
@@ -24,6 +33,17 @@ export class UsageError extends HubToolError {
     super(code, message, details)
     this.name = 'UsageError'
   }
+}
+
+/** What the hub had done already when a request failed after it gave the page away (D-67). */
+export const GIVEN_AWAY =
+  'Dù vậy, hub đã giao trang cho khách khác như đã chọn: mật khẩu và link chia sẻ cũ không còn mở được trang, dữ liệu ứng dụng đã lưu đã bị xoá. Đặt lại quyền truy cập trên hub nếu cần.'
+
+/** The failure with what the hub did to the access before it, when `accessReset` of the answer says so. */
+export function withGivenAway(failure: HubToolError, accessReset: AccessReset | null): HubToolError {
+  if (accessReset !== 'done') return failure
+  const { code, message, details, customer } = failure
+  return new HubToolError(code, `${message} ${GIVEN_AWAY}`, details, customer, accessReset)
 }
 
 /** What is sent must be what was checked and shown. */

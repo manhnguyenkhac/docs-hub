@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { PageMetaSchema } from './page-meta.ts'
 import {
+  accessResetOf,
   customerNamesOf,
   gitBlobSha,
   type HubFetch,
@@ -299,6 +300,19 @@ it('customerNamesOf reads only the names of a customer_change_required answer', 
   expect(customerNamesOf({ error: { code: 'customer_change_required', customer } })).toEqual(customer)
   for (const body of [null, {}, { error: { customer: { from: 1, to: 'x' } } }, { error: { customer: {} } }]) {
     expect(customerNamesOf(body)).toBeNull()
+  }
+})
+
+it('accessResetOf reads only what the hub did to the access of a page before a request failed', () => {
+  expect(accessResetOf({ error: { code: 'commit_refused', accessReset: 'done' } })).toBe('done')
+  for (const body of [
+    null,
+    {},
+    { error: { code: 'x' } },
+    { error: { accessReset: 'later' } },
+    { accessReset: 'done' },
+  ]) {
+    expect(accessResetOf(body)).toBeNull()
   }
 })
 

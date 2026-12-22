@@ -21,7 +21,7 @@ import {
   siteFilesOf,
   siteProblemMessage,
 } from '@docs-hub/shared'
-import { fileChanged, HubToolError, hubError, UsageError } from './errors.ts'
+import { fileChanged, HubToolError, hubError, UsageError, withGivenAway } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { changedFields, type MetaOverrides, resolveMeta } from './page-meta.ts'
 import {
@@ -213,8 +213,11 @@ export async function executePublish(
     })
   } catch (error) {
     if (!(error instanceof PublishError)) throw error
-    if (committing && mayHaveCommitted(error)) throw commitUnknown(plan.slug)
-    throw hubError(error.code, error.status, error.problems, error.customer)
+    const unknown = committing && mayHaveCommitted(error)
+    const failure = unknown
+      ? commitUnknown(plan.slug)
+      : hubError(error.code, error.status, error.problems, error.customer)
+    throw withGivenAway(failure, error.accessReset)
   }
   if (!COMMIT_SHA_PATTERN.test(commit)) throw commitUnknown(plan.slug)
   return { commit, ...(accessReset ? { accessReset } : {}) }

@@ -1,6 +1,7 @@
-import { mayHaveCommitted } from '@docs-hub/shared'
+import { type CustomerChange, mayHaveCommitted } from '@docs-hub/shared'
 import { ApiError } from '../api'
 import { NOT_SENT_TEXT, NotSent } from '../api-access'
+import { notGivenAwayText, unclearChangeText, withGivenAway } from '../customer-outcome'
 
 // Vietnamese text for failed requests of the version history screens.
 
@@ -24,7 +25,21 @@ export function loadErrorMessage(error: unknown, what: string): string {
 /** Whether a restore may have been made although it failed; one that was never sent was not. */
 export const restoreUnclear = (error: unknown) => !(error instanceof NotSent) && mayHaveCommitted(error)
 
-export function restoreErrorMessage(error: unknown): string {
+/** What the restore screens say about a failed restore, with what the hub did to the access before it failed. */
+export const restoreErrorMessage = (error: unknown): string => withGivenAway(restoreFailure(error), error)
+
+/** The page has the content of that version already: another device may have restored it first. */
+export const isAlreadyCurrent = (error: unknown) => error instanceof ApiError && error.code === 'already_current'
+
+/** The whole text of a failed restore whose dialog is gone, with the answer about the customer that was sent. */
+export function leftRestoreMessage(error: unknown, sent: CustomerChange | null, gone: boolean): string {
+  const parts = [restoreErrorMessage(error)]
+  if (sent && restoreUnclear(error)) parts.push(unclearChangeText(sent, null, gone, false))
+  if (sent === 'transfer' && isAlreadyCurrent(error)) parts.push(notGivenAwayText(gone))
+  return parts.filter(Boolean).join(' ')
+}
+
+function restoreFailure(error: unknown): string {
   if (error instanceof NotSent) return NOT_SENT_TEXT
   if (mayHaveCommitted(error)) {
     return 'Mất kết nối hoặc GitHub gặp lỗi khi đang khôi phục nên chưa rõ kết quả. Xem lại danh sách phiên bản trước khi thử lại.'

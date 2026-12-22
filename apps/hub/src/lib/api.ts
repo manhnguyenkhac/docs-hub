@@ -1,4 +1,6 @@
 import {
+  type AccessReset,
+  accessResetOf,
   type CatalogResponse,
   type CustomerNames,
   customerNamesOf,
@@ -17,12 +19,15 @@ export class ApiError extends Error {
   readonly problems: readonly SiteProblem[]
   /** The customer before and after the change, for `customer_change_required`. */
   readonly customer: CustomerNames | null
+  /** `done`: the hub gave the page away before the request failed (accessResetOf). */
+  readonly accessReset: AccessReset | null
 
   constructor(
     status: number,
     code: string,
     problems: readonly SiteProblem[] = [],
     customer: CustomerNames | null = null,
+    accessReset: AccessReset | null = null,
   ) {
     super(`API ${status} ${code}`)
     this.name = 'ApiError'
@@ -30,6 +35,7 @@ export class ApiError extends Error {
     this.code = code
     this.problems = problems
     this.customer = customer
+    this.accessReset = accessReset
   }
 }
 
@@ -48,6 +54,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       typeof code === 'string' ? code : `http_${response.status}`,
       siteProblemsOf(body),
       customerNamesOf(body),
+      accessResetOf(body),
     )
   }
   return (await response.json()) as T

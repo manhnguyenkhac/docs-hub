@@ -5,14 +5,14 @@ import {
   type CatalogCustomer,
   catalogCustomer,
   dropRename,
-  dropRenames,
+  dropRenamesTo,
   explains,
   run,
   saveRename,
 } from '../catalog/customer.ts'
 import { parsePageMeta, recordCustomer, recordHubCommit } from '../catalog/reconcile.ts'
 import { GitHubApiError, GitHubBusyError } from '../github/errors.ts'
-import { ContentError } from './errors.ts'
+import { ContentError, markAccessReset } from './errors.ts'
 import type { PageFolder, PageRepo, TreeEntry } from './page-repo.ts'
 
 // The one way the hub changes docs-hub-content (T4.2, T4.5, T4.6): a commit on top of `main` that replaces paths under
@@ -70,6 +70,12 @@ interface CustomerMove {
   names: CustomerNames
   /** The page changes hands: a transfer, or a correction on top of a push that gave the page to somebody else. */
   reset: boolean
+  /**
+   * Reset before `main` moves: `main` will not tell a later run that the page changed hands, so the reset must not wait
+   * for writes after the move that may never happen. `created`: what is reset belongs to a page that `main` no longer
+   * has. `given`: the page that `main` has already names the new customer, and the owner gives it away.
+   */
+  early?: 'created' | 'given'
 }
 
 /**
@@ -88,35 +94,77 @@ export async function commitPage(
   /** The names of the first round: an answer is for them only. */
   let asked: CustomerNames | null | undefined
   const heads = new Set<string>()
-  for (let round = 0; round < MAX_COMMIT_ROUNDS; round++) {
-    const tip = await repo.tip()
-    heads.add(tip.commit)
-    const current = await repo.pageFolder(tip.commit, slug)
-    change.check(current)
-    const before = current && parsePageMeta(await repo.readPageJson(tip.commit, slug))
-    const catalog = await catalogCustomer(db, slug, now)
-    const names = current && customerNames(change, before, catalog)
-    asked = asked === undefined ? names : asked
-    if (names) checkAnswer(change, names, asked)
-    entries ??= await change.entries(current, tip.commit, before)
-    const tree = await repo.createTree(entries, tip.tree)
-    // Nothing to change: an empty commit would never be deployed, so the answer is the version that is already there.
-    if (tree === tip.tree) return { commit: (await repo.lastPageCommit(slug, tip.commit)) ?? tip.commit }
-    const commit = await repo.createCommit(message, tree, tip.commit)
-    const move = customerMove(change, current === null, names, asked, catalog)
-    // From the moment `main` may move, whatever the phone does: the catalog and the reset of the page get written.
-    // Nothing of it starts before it is kept alive.
-    const work = Promise.resolve().then(async () => {
-      if (!(move ? await moveMainNoted(db, repo, commit, slug, move, now) : await moveMain(repo, commit))) return null
-      return { commit, ...(await settle(db, repo, change, { commit, created: current === null, move, catalog }, now)) }
-    })
-    keepAlive(work.catch(() => undefined))
-    const done = await work
-    if (done) return done
+  /** The reset done before `main` moved, with updated_at of the row as it left it. */
+  let early: { kind: 'created' | 'given'; seen: number | null } | undefined
+  try {
+    for (let round = 0; round < MAX_COMMIT_ROUNDS; round++) {
+      const tip = await repo.tip()
+      heads.add(tip.commit)
+      const current = await repo.pageFolder(tip.commit, slug)
+      change.check(current)
+      const before = current && parsePageMeta(await repo.readPageJson(tip.commit, slug))
+      const catalog = await catalogCustomer(db, slug, now)
+      const names = current && customerNames(change, before, catalog)
+      asked = asked === undefined ? names : asked
+      if (names) checkAnswer(change, names, asked)
+      const move = customerMove(change, current === null, names, asked, catalog)
+      entries ??= await change.entries(current, tip.commit, before)
+      const tree = await repo.createTree(entries, tip.tree)
+      // Nothing to change: an empty commit would never be deployed, so the answer is the version that is already
+      // there. A page given away that `main` already has is given away all the same.
+      if (tree === tip.tree) {
+        if (move?.early && !early) early = await resetEarly(db, slug, move, catalog, tip.commit, now)
+        const last = (await repo.lastPageCommit(slug, tip.commit)) ?? tip.commit
+        return { commit: last, ...(early && { accessReset: 'done' as const }) }
+      }
+      const commit = await repo.createCommit(message, tree, tip.commit)
+      // Right whether `main` moves or not; when this write fails, nothing is written to `main`.
+      if (move?.early && !early) early = await resetEarly(db, slug, move, catalog, commit, now)
+      const settled = { commit, created: current === null, move, catalog, early }
+      // From the moment `main` may move, whatever the phone does: the catalog and the reset of the page get written.
+      // Nothing of it starts before it is kept alive.
+      const work = Promise.resolve().then(async () => {
+        const noted = move && !move.early
+        if (!(noted ? await moveMainNoted(db, repo, commit, slug, move, now) : await moveMain(repo, commit)))
+          return null
+        return { commit, ...(await settle(db, repo, change, settled, now)) }
+      })
+      keepAlive(work.catch(() => undefined))
+      const done = await work
+      if (done) return done
+    }
+    // Refused although `main` never moved: a rule of the repo, not another push.
+    if (heads.size === 1) throw refused(422)
+    throw new ContentError('head_moved')
+  } catch (error) {
+    // The owner gave away a page that exists: the answer says that this is done, although nothing was saved.
+    if (early?.kind === 'given') markAccessReset(error)
+    throw error
   }
-  // Refused although `main` never moved: a rule of the repo, not another push.
-  if (heads.size === 1) throw refused(422)
-  throw new ContentError('head_moved')
+}
+
+/**
+ * The reset of a page whose change of hands `main` would not show to a later run, before `main` moves, tried as often
+ * as the write after a move. Throws when it could not be written: then the request stops before `main` moves.
+ */
+async function resetEarly(
+  db: Db,
+  slug: string,
+  move: CustomerMove,
+  catalog: CatalogCustomer | undefined,
+  attempt: string,
+  now: number,
+): Promise<{ kind: 'created' | 'given'; seen: number | null }> {
+  const write = { slug, names: move.names, seen: catalog?.seen ?? null, reset: true, attempt }
+  for (let round = 1; ; round++) {
+    try {
+      const written = await recordCustomer(db, write, now)
+      return { kind: move.early ?? 'given', seen: written ? now : write.seen }
+    } catch (error) {
+      console.error(`Catalog: the reset of ${slug} before ${attempt.slice(0, 7)} failed: ${(error as Error).name}`)
+      if (round >= CUSTOMER_WRITES) throw error
+    }
+  }
 }
 
 /** The customer before and after the change; null when it stays the same. */
@@ -158,10 +206,12 @@ function customerMove(
   catalog: CatalogCustomer | undefined,
 ): CustomerMove | null {
   const to = change.meta.customer ?? null
-  if (created) return catalog ? { names: { from: catalog.customer, to }, reset: true } : null
+  if (created) return catalog ? { names: { from: catalog.customer, to }, reset: true, early: 'created' } : null
   if (names) return { names, reset: changesHands(change, names, catalog) }
   const shown = asked ?? (change.customer && change.customer.from !== change.customer.to ? change.customer : null)
-  return change.customerChange === 'transfer' && shown ? { names: { from: shown.from, to }, reset: true } : null
+  // The names the owner saw must end where the page is now: anything else was not about this change.
+  if (change.customerChange !== 'transfer' || shown?.to !== to) return null
+  return { names: { from: shown.from, to }, reset: true, early: 'given' }
 }
 
 /**
@@ -185,9 +235,10 @@ async function moveMainNoted(
   now: number,
 ): Promise<boolean> {
   if (!reset) await saveRename(db, slug, names, commit, now)
-  // Earlier attempts may have left notes that would make this change, or one a push makes before the catalog has seen
-  // it, look like a correction.
-  else await run(db, dropRenames(JSON.stringify([slug])))
+  // Earlier attempts may have left notes that would make this change, or one a push makes to the same customer before
+  // the catalog has seen it, look like a correction. The others stay until the batch after the move: if `main` does
+  // not move, a correction that is on `main` already still needs its note.
+  else await run(db, dropRenamesTo(slug, names.to))
   try {
     const moved = await moveMain(repo, commit)
     if (!moved) await run(db, dropRename(slug, commit))
@@ -235,15 +286,22 @@ async function settle(
   db: Db,
   repo: PageRepo,
   { slug, message, meta }: PageChange,
-  done: { commit: string; created: boolean; move: CustomerMove | null; catalog: CatalogCustomer | undefined },
+  done: {
+    commit: string
+    created: boolean
+    move: CustomerMove | null
+    catalog: CatalogCustomer | undefined
+    /** The reset done before `main` moved (resetEarly). */
+    early: { seen: number | null } | undefined
+  },
   now: number,
 ): Promise<{ accessReset?: AccessReset }> {
-  const { commit, created, move, catalog } = done
+  const { commit, created, move, catalog, early } = done
   /** The row as this request found it, or as it wrote it: a row written by somebody else since is left alone. */
-  let seen = catalog?.seen ?? null
+  let seen = early ? early.seen : (catalog?.seen ?? null)
   /** The batch of recordCustomer ran: the reset is done, whether the row took the new name or not. */
-  let written = false
-  if (move) {
+  let written = early !== undefined
+  if (move && !written) {
     const write = { slug, names: move.names, seen, reset: move.reset, attempt: commit }
     for (let round = 0; round < CUSTOMER_WRITES && !written; round++) {
       try {
@@ -272,7 +330,7 @@ async function settle(
   } catch (error) {
     console.error(`Catalog: ${slug} at ${commit.slice(0, 7)} was not recorded: ${(error as Error).name}`)
   }
-  if (move?.reset) return { accessReset: written || reset ? 'done' : 'pending' }
+  if (move?.reset || early) return { accessReset: written || reset ? 'done' : 'pending' }
   // Also without a question: a push gave the page to somebody else before, and the catalog had not seen it yet.
   if (reset) return { accessReset: 'done' }
   // Not recorded: the webhook or the cron resets it.

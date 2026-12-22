@@ -2,7 +2,13 @@ import { z } from 'zod'
 import type { PageMeta } from './page-meta.ts'
 import { type CustomerChange, type CustomerNames, CustomerNamesSchema } from './publish.ts'
 import { SITE_MAX_FILE_BYTES, type SiteProblem } from './site-check.ts'
-import { type CommitResponse, CommitResponseSchema, GitTreeSchema } from './versions.ts'
+import {
+  ACCESS_RESETS,
+  type AccessReset,
+  type CommitResponse,
+  CommitResponseSchema,
+  GitTreeSchema,
+} from './versions.ts'
 
 // Publishes a page through the hub API: used by the publish screen, the CLI and the MCP server. Files the page already
 // has are recognised by their git blob SHA and not sent again; GitHub's limit on creating content (80 requests a
@@ -72,14 +78,23 @@ export class PublishError extends Error {
   readonly problems: readonly SiteProblem[]
   /** Both names, for `customer_change_required`. */
   readonly customer: CustomerNames | null
+  /** `done`: the hub gave the page away before it failed (accessResetOf). */
+  readonly accessReset: AccessReset | null
 
-  constructor(code: string, status = 0, problems: readonly SiteProblem[] = [], customer: CustomerNames | null = null) {
+  constructor(
+    code: string,
+    status = 0,
+    problems: readonly SiteProblem[] = [],
+    customer: CustomerNames | null = null,
+    accessReset: AccessReset | null = null,
+  ) {
     super(`Publish failed: ${code}${status ? ` (${status})` : ''}`)
     this.name = 'PublishError'
     this.code = code
     this.status = status
     this.problems = problems
     this.customer = customer
+    this.accessReset = accessReset
   }
 }
 
@@ -119,6 +134,17 @@ const CustomerSchema = z.object({ error: z.object({ customer: CustomerNamesSchem
 export function customerNamesOf(body: unknown): CustomerNames | null {
   const parsed = CustomerSchema.safeParse(body)
   return parsed.success ? parsed.data.error.customer : null
+}
+
+const AccessResetSchema = z.object({ error: z.object({ accessReset: z.enum(ACCESS_RESETS) }) })
+
+/**
+ * `error.accessReset` of a failed publish, change of page.json or restore: `done` when the owner gave away a page whose
+ * new customer `main` names already, and the hub did that before the request failed (D-67). Null otherwise.
+ */
+export function accessResetOf(body: unknown): AccessReset | null {
+  const parsed = AccessResetSchema.safeParse(body)
+  return parsed.success ? parsed.data.error.accessReset : null
 }
 
 const MAX_ATTEMPTS = 6
@@ -164,6 +190,7 @@ async function errorOf(response: HubResponse): Promise<PublishError> {
     response.status,
     siteProblemsOf(body),
     customerNamesOf(body),
+    accessResetOf(body),
   )
 }
 

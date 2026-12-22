@@ -10,6 +10,7 @@ import {
   executePublish,
   executeRestore,
   formatBytes,
+  GIVEN_AWAY,
   type HubClient,
   HubToolError,
   isShared,
@@ -668,6 +669,7 @@ async function askingAgain<T>(plan: VersionPlan, source: Source, write: () => Pr
       [
         'Chưa ghi gì: hub thấy khách hàng khác với lúc hỏi người dùng. Hỏi lại người dùng; họ chọn thì gọi lại với đúng giá trị ghi ở đầu dòng:',
         ...agreementLines(customerAgreement(error.customer, plan, source)),
+        ...(error.accessReset === 'done' ? [GIVEN_AWAY] : []),
       ].join('\n'),
     )
   }

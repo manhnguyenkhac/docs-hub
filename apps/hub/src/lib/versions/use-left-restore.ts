@@ -2,13 +2,12 @@ import { CommitResponseSchema, type CustomerChange } from '@docs-hub/shared'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { restoreKey } from '../api-versions'
-import { restoreErrorMessage, restoreUnclear } from './errors'
 
 /** `source`: the commit of the version that was restored. */
 export type LeftRestore = { source: unknown } & (
   | { status: 'running' }
-  /** `unclear`: the answer about the customer that the hub may have used although its own answer got lost. */
-  | { status: 'failed'; message: string; unclear: CustomerChange | null }
+  /** `sent`: the answer about the customer that went with it. */
+  | { status: 'failed'; error: unknown; sent: CustomerChange | null }
   | { status: 'done'; commit: string; accessReset: 'done' | 'pending' | undefined }
 )
 
@@ -47,10 +46,7 @@ export function useLeftRestore(slug: string): LeftRestore | null {
   const { status, error, data, variables } = left.state
   const source = left.mutation.options.mutationKey?.at(-1)
   if (status === 'pending') return { source, status: 'running' }
-  if (status === 'error') {
-    const unclear = restoreUnclear(error) ? ((variables ?? null) as CustomerChange | null) : null
-    return { source, status: 'failed', message: restoreErrorMessage(error), unclear }
-  }
+  if (status === 'error') return { source, status: 'failed', error, sent: (variables ?? null) as CustomerChange | null }
   const made = CommitResponseSchema.safeParse(data)
   return made.success ? { source, status: 'done', commit: made.data.commit, accessReset: made.data.accessReset } : null
 }

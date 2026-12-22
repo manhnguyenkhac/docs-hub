@@ -130,8 +130,9 @@ export async function run(argv: string[], streams: Io): Promise<number> {
       error instanceof HubToolError
         ? error
         : new HubToolError('unexpected', `Lỗi không mong đợi (${error instanceof Error ? error.name : 'unknown'}).`)
-    const { code, message, details } = known
-    if (json) io.stdout.write(`${safeJson({ error: { code, message, details } }, 2)}\n`)
+    const { code, message, details, accessReset } = known
+    const failure = { code, message, details, ...(accessReset && { accessReset }) }
+    if (json) io.stdout.write(`${safeJson({ error: failure }, 2)}\n`)
     else io.stderr.write(`${[plain(message), ...itemLines(details, '  - ', MAX_LINES)].join('\n')}\n`)
     return known instanceof UsageError ? 2 : 1
   }

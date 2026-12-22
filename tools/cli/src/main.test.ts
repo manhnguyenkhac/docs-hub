@@ -516,6 +516,38 @@ describe('docs-hub push', () => {
     expect(result.stderr).toContain('Trang vừa có thay đổi mới trên hub')
   })
 
+  it('says that the hub gave the page away before the request failed', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'b' })
+    write('trang', { 'index.html': 'c' })
+    const given = 'Dù vậy, hub đã giao trang cho khách khác như đã chọn: mật khẩu và link chia sẻ cũ không còn mở được'
+    const failed = (status: number, code: string) => ({ status, body: { error: { code, accessReset: 'done' } } })
+    hub.overrides.set('POST /api/publish/commit', failed(409, 'commit_refused'))
+    const push = ['push', 'trang', '--slug', 'demo', '--customer', 'Khách A', '--customer-change', 'transfer']
+    const refused = await cli(push)
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(given)
+    // Whether the version was made is not known then, but the access is.
+    hub.overrides.set('POST /api/publish/commit', failed(500, 'internal_error'))
+    const unclear = await cli([...push, '--json'])
+    expect(unclear.json().error).toMatchObject({ code: 'commit_unknown', accessReset: 'done' })
+    expect(unclear.json().error.message).toContain(given)
+    hub.overrides.set('POST /api/pages/demo/restore', failed(500, 'internal_error'))
+    const restored = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
+    expect(restored.json().error).toMatchObject({ code: 'commit_unknown', accessReset: 'done' })
+    hub.overrides.set('POST /api/pages/demo/restore', failed(409, 'commit_refused'))
+    expect((await cli(['restore', 'demo', old, '--customer-change', 'transfer'])).stderr).toContain(given)
+    // Somebody else restored that version meanwhile: nothing was given away.
+    const current = { status: 409, body: { error: { code: 'already_current' } } }
+    hub.overrides.set('POST /api/pages/demo/restore', current)
+    expect((await cli(['restore', 'demo', old, '--customer-change', 'transfer'])).stderr).toContain(
+      'Việc giao cho khách khác chưa được thực hiện: kiểm tra quyền xem của trang trên hub.',
+    )
+    expect((await cli(['restore', 'demo', old, '--customer-change', 'rename'])).stderr).not.toContain(
+      'chưa được thực hiện',
+    )
+  })
+
   it('says that a commit whose answer got lost may exist', async () => {
     hub.overrides.set('POST /api/publish/commit', { status: 502, body: { error: { code: 'github_error' } } })
     write('trang', { 'index.html': 'b' })

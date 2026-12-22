@@ -1,4 +1,4 @@
-import { type Db, eq, kvCache, pages, pageVersions, type VersionSource } from '@docs-hub/db'
+import { type Db, eq, kvCache, or, pages, pageVersions, type VersionSource } from '@docs-hub/db'
 import { type CustomerNames, type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
@@ -8,8 +8,10 @@ import {
   compareCustomers,
   dropRenames,
   dropRenamesWritten,
+  handledNotes,
   notesAfter,
   type Statement,
+  slugOfNote,
 } from './customer.ts'
 
 // Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
@@ -248,11 +250,12 @@ export interface CustomerWrite {
 }
 
 /**
- * The hub's first write after it moved `main` for another customer, before it reads anything from GitHub again: the
- * customer, the reset of a page that changes hands and the notes, in one transaction. The version and the rest of the
- * row follow in recordHubCommit; until then the row points at no version, so that a run compares this page with HEAD
- * whatever tree HEAD has. Returns whether the row was written (false when the page is not in the catalog or somebody
- * wrote it since `seen`); the reset happens either way.
+ * The hub's first write after it moved `main` for another customer, before it reads anything from GitHub again (or
+ * before it moves `main`, for a page given away that `main` would not tell a run about): the customer, the reset of a
+ * page that changes hands and the notes, in one transaction. The version and the rest of the row follow in
+ * recordHubCommit; until then the row points at no version and the next run reads every page again, so that it
+ * compares this one with HEAD whatever tree HEAD has. Returns whether the row was written (false when the page is not
+ * in the catalog or somebody wrote it since `seen`); the reset happens either way.
  */
 export async function recordCustomer(db: Db, write: CustomerWrite, now: number): Promise<boolean> {
   const { slug, names, seen, reset, attempt } = write
@@ -264,6 +267,7 @@ export async function recordCustomer(db: Db, write: CustomerWrite, now: number):
     },
     ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
     ...notesAfter(slug, names, attempt, reset, now),
+    deleteKeys([CONTENT_HEAD_KEY]),
   ])
   return (updated?.meta.changes ?? 0) > 0
 }
@@ -329,8 +333,12 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
 
   // The catalog is read before HEAD: a page the hub publishes in between is then in the listing but not in `known`.
   // The other way round it would look like a page that main does not have, and be removed.
-  const [pointer, invalidTrees, known] = await db.batch([
-    db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, CONTENT_HEAD_KEY)),
+  // The `done` notes are read before HEAD too: one written by then belongs to a commit that HEAD holds already.
+  const [keys, invalidTrees, known] = await db.batch([
+    db
+      .select({ key: kvCache.key, value: kvCache.value })
+      .from(kvCache)
+      .where(or(eq(kvCache.key, CONTENT_HEAD_KEY), handledNotes)),
     db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, INVALID_TREES_KEY)),
     // The tree SHA each catalog row was built from; null when the row has no version yet. updated_at tells whether the
     // hub has written a row by the time this run writes it.
@@ -339,8 +347,10 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
       .from(pages)
       .leftJoin(pageVersions, eq(pageVersions.id, pages.currentVersionId)),
   ])
+  const pointer = keys.find((row) => row.key === CONTENT_HEAD_KEY)
+  const handled = keys.filter((row) => row !== pointer).map((row) => row.key)
   const head = await repo.head()
-  if (pointer[0]?.value === head.sha) {
+  if (pointer?.value === head.sha) {
     const nothing = { updated: [], removed: [], reassigned: [], invalid: [], skipped: [], remaining: 0 }
     return { commit: head.sha, upToDate: true, ...nothing }
   }
@@ -416,6 +426,11 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   if (reset.length > 0) statements.push(dropRenames(JSON.stringify(reset)))
   const corrected = rows.filter((row) => renamed.includes(row.slug)).map(({ slug, customer }) => ({ slug, customer }))
   if (corrected.length > 0) statements.push(dropRenamesWritten(JSON.stringify(corrected)))
+  // A push took the page back to the customer the catalog holds: the reset that a `done` note stands for is history,
+  // and the note must not explain the next push.
+  const unchanged = new Set(rows.filter((row) => states.get(row.slug) === 'same').map((row) => row.slug))
+  const history = handled.filter((key) => unchanged.has(slugOfNote(key)))
+  if (history.length > 0) statements.push(deleteKeys(history))
   const invalidJson = JSON.stringify(nextInvalid)
   if (invalidJson !== JSON.stringify(knownInvalid)) statements.push(saveKey(INVALID_TREES_KEY, invalidJson))
   if (statements.length > 0) await runBatch(db, statements)

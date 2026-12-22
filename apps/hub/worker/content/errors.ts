@@ -3,7 +3,6 @@ import type { ErrorHandler } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { AppEnv } from '../auth/middleware.ts'
 import { GitHubApiError, GitHubAppConfigError, GitHubBusyError } from '../github/errors.ts'
-import { apiError } from '../lib/api-error.ts'
 
 const REFUSALS = {
   bad_request: [400, 'Invalid request'],
@@ -42,22 +41,39 @@ export class ContentError extends Error {
   }
 }
 
-/** Answers for everything the content routes throw; anything else goes to the app's own handler (500). */
+/** Failures of requests that reset the access of the page before they failed (D-67). */
+const afterReset = new WeakSet<object>()
+
+/** The answer to `error` says that the access of the page was reset all the same (`accessReset: 'done'`). */
+export function markAccessReset(error: unknown) {
+  if (typeof error === 'object' && error !== null) afterReset.add(error)
+}
+
+/**
+ * Answers for everything the content routes throw; anything else goes to the app's own handler (500), unless the
+ * access of the page was reset before: then the answer must say so.
+ */
 export const contentErrorHandler: ErrorHandler<AppEnv> = (error, c) => {
+  const reset = afterReset.has(error) ? { accessReset: 'done' } : {}
+  const answer = (status: ContentfulStatusCode, code: string, message: string) =>
+    c.json({ error: { code, message, ...reset } }, status)
   if (error instanceof ContentError) {
     const [status, message] = REFUSALS[error.code]
-    return c.json({ error: { code: error.code, message, ...error.details } }, status)
+    return c.json({ error: { code: error.code, message, ...error.details, ...reset } }, status)
   }
   if (error instanceof GitHubAppConfigError) {
     console.error(error.message)
-    return apiError(c, 503, 'github_not_configured', 'GitHub App is not configured')
+    return answer(503, 'github_not_configured', 'GitHub App is not configured')
   }
   if (error instanceof GitHubApiError) {
     // The message names the endpoint and the status only.
     console.error(`${c.req.method} ${c.req.path} failed: ${error.message}`)
-    if (!(error instanceof GitHubBusyError)) return apiError(c, 502, 'github_error', 'GitHub request failed')
+    if (!(error instanceof GitHubBusyError)) return answer(502, 'github_error', 'GitHub request failed')
     c.header('Retry-After', String(error.retryAfter))
-    return apiError(c, 429, 'github_busy', 'GitHub is limiting requests')
+    return answer(429, 'github_busy', 'GitHub is limiting requests')
   }
-  throw error
+  if (!afterReset.has(error)) throw error
+  // As the app's own handler: a failed D1 query error carries its parameters.
+  console.error(`${c.req.method} ${c.req.path} failed: ${error.name}`)
+  return answer(500, 'internal_error', 'Internal error')
 }

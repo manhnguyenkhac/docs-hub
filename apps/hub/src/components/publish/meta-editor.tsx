@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
 import { whenOnline } from '@/lib/api-access'
 import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
-import { accessResetText, catalogChange, unclearChangeText } from '@/lib/customer-outcome'
+import { accessResetText, catalogChange, unclearChangeText, withGivenAway } from '@/lib/customer-outcome'
 import { clearDraft, loadDraft, metaDraftKey, saveDraft } from '@/lib/draft-store'
 import {
   customerNames,
@@ -248,7 +248,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
           reload.isError
             ? errorMessage(errorCode(reload.error))
             : save.isError
-              ? saveFailure(save.error, maybeSaved)
+              ? withGivenAway(saveFailure(save.error, maybeSaved), save.error)
               : attempts > 0 && blockers.size > 0
                 ? `Cần sửa trước khi lưu: ${[...blockers].map((field) => META_FIELD_LABELS[field]).join(', ')}.`
                 : null

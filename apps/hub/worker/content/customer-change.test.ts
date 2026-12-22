@@ -15,6 +15,7 @@ import { type CustomerChange, type CustomerNames, gitBlobSha, PageMetaSchema, to
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RENAME_NOTE_MS } from '../catalog/customer.ts'
 import { CONTENT_HEAD_KEY, reconcileCatalog, recordCustomer, recordHubCommit } from '../catalog/reconcile.ts'
+import { GitHubApiError } from '../github/errors.ts'
 import { type ContentApp, clearContentTables, createContentApp } from '../test/content-app.ts'
 import { createFakeContentRepo, type FakeContentRepo, pageMeta } from '../test/fake-content-repo.ts'
 import { addSnapshot } from '../test/snapshots.ts'
@@ -726,6 +727,153 @@ describe('a push that gave the page to somebody else before the catalog saw it',
       expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
     },
   )
+})
+
+describe('a reset that main will not show to a later run', () => {
+  /** GitHub moves `main`, and its answer is lost on the way back. */
+  function loseMoveAnswer() {
+    silenceErrors()
+    const { moveMain } = content.pageRepo
+    vi.spyOn(content.pageRepo, 'moveMain').mockImplementation(async (commit) => {
+      await moveMain(commit)
+      throw new Error('lost')
+    })
+  }
+  const refuseMove = () => {
+    silenceErrors()
+    vi.spyOn(content.pageRepo, 'moveMain').mockRejectedValueOnce(new GitHubApiError(422, 'Refused'))
+  }
+  /** Another device corrects A to B, with another title, before the owner's answer arrives. */
+  const correctedElsewhere = async () => committed(await putMeta(metaOf(B, 'Sửa ở máy khác'), 'rename'))
+
+  it('resets a slug that is made again before main moves, also when nothing after the move is written', async () => {
+    await pageOf(A)
+    await content.push('Xoá', { [SLUG]: null })
+    const removal = content.headSha
+    loseMoveAnswer()
+    expect((await publish(metaOf(A), undefined, null)).ok).toBe(false)
+    expect(content.headSha).not.toBe(removal)
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept()]).toEqual([A, NOTHING])
+  })
+
+  it.each(REQUESTS)(
+    'gives away a page that main has at the new customer already before main moves, with %s',
+    async (_name, send) => {
+      const old = await pageOf(A)
+      await correctedElsewhere()
+      loseMoveAnswer()
+      const response = await send(old, 'transfer', { from: A, to: B })
+      expect([response.status, await response.json()]).toEqual([
+        500,
+        { error: { code: 'internal_error', message: 'Internal error', accessReset: 'done' } },
+      ])
+      expect(await reconcile()).toMatchObject({ reassigned: [] })
+      expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
+    },
+  )
+
+  it('gives away a page that main has at the new customer already when nothing else changes', async () => {
+    await pageOf(A)
+    await committed(await putMeta(metaOf(B), 'rename'))
+    const before = content.headSha
+    await committed(await putMeta(metaOf(B), 'transfer', { from: A, to: B }), 'done')
+    expect([content.headSha, await kept()]).toEqual([before, NOTHING])
+  })
+
+  it('does not give a page away for names that do not end at its customer', async () => {
+    await pageOf(B)
+    for (const shown of [
+      { from: B, to: A },
+      { from: A, to: null },
+    ]) {
+      await committed(await putMeta(metaOf(B), 'transfer', shown))
+    }
+    expect(await kept()).toEqual(EVERYTHING)
+  })
+
+  it('says that the page was given away although GitHub then refused the commit', async () => {
+    await pageOf(A)
+    await correctedElsewhere()
+    refuseMove()
+    const response = await putMeta(metaOf(B), 'transfer', { from: A, to: B })
+    expect([response.status, await response.json()]).toMatchObject([
+      409,
+      { error: { code: 'commit_refused', accessReset: 'done' } },
+    ])
+    expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
+  })
+
+  it('resets only what the page that main no longer has left when the commit of a new one is refused', async () => {
+    await pageOf(A)
+    await content.push('Xoá', { [SLUG]: null })
+    refuseMove()
+    const response = await publish(metaOf(A), undefined, null)
+    const body = (await response.json()) as { error: object }
+    expect([response.status, body.error]).toEqual([409, expect.not.objectContaining({ accessReset: 'done' })])
+    expect(await kept()).toEqual(NOTHING)
+  })
+
+  it('stops before main moves when the reset cannot be written', async () => {
+    await pageOf(A)
+    await content.push('Xoá', { [SLUG]: null })
+    const removal = content.headSha
+    silenceErrors()
+    const remade = { ...metaChange(A), check() {} }
+    await expect(commitPage(failingDb(2), content.pageRepo, remade, Date.now())).rejects.toThrow('D1 is not answering')
+    expect([content.headSha, await kept()]).toEqual([removal, EVERYTHING])
+  })
+})
+
+describe('notes of corrections on the way', () => {
+  /** A → B corrected and on `main`, but neither the customer nor the version reached the catalog. */
+  async function correctedUnrecorded() {
+    await pageOf(A)
+    loseRecord()
+    await changeCustomer(B, 'rename')
+    vi.restoreAllMocks()
+    expect(await customerInCatalog()).toBe(A)
+  }
+
+  it('keeps the note of a correction on top of the one that a run writes meanwhile', async () => {
+    await correctedUnrecorded()
+    // The run of A → B writes B while the owner corrects B to C, just before main moves.
+    content.beforeRefUpdate(async () => {
+      content.beforeRefUpdate(undefined)
+      expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    })
+    await committed(await putMeta(metaOf(C), 'rename', { from: B, to: C }))
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept()]).toEqual([C, EVERYTHING])
+  })
+
+  it('keeps the note of a correction on main when GitHub refuses a transfer on top of it', async () => {
+    await correctedUnrecorded()
+    silenceErrors()
+    vi.spyOn(content.pageRepo, 'moveMain').mockRejectedValueOnce(new GitHubApiError(422, 'Refused'))
+    expect((await putMeta(metaOf(C), 'transfer', { from: B, to: C })).status).toBe(409)
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept()]).toEqual([B, EVERYTHING])
+  })
+
+  it('does not let the note of a reset explain a push after the page went back', async () => {
+    await pageOf(A)
+    // A run that writes A just before main moves for a transfer to B: the hub notes that the reset is done.
+    await content.push('Sửa nội dung', { [SLUG]: { meta: metaOf(A), site: 'đẩy' } })
+    content.beforeRefUpdate(async () => {
+      content.beforeRefUpdate(undefined)
+      await reconcile()
+    })
+    await committed(await putMeta(metaOf(B), 'transfer'), 'done')
+    expect(await noted()).toHaveLength(1)
+    // A push takes the page back to A before a run saw B; later another push gives it to B.
+    await content.push('Trả lại', { [SLUG]: { meta: metaOf(A), site: 'trả lại' } })
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    await db.update(pageAccess).set({ visibility: 'public' }).where(eq(pageAccess.slug, SLUG))
+    await content.push('Giao', { [SLUG]: { meta: metaOf(B), site: 'giao' } })
+    expect(await reconcile()).toMatchObject({ reassigned: [SLUG] })
+    expect((await kept()).visibility).toBe('private')
+  })
 })
 
 describe('a phone that goes away while main moves', () => {

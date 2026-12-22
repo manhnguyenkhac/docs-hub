@@ -648,6 +648,17 @@ describe('the tools', { timeout: 30_000 }, () => {
     const restored = await client.call('restore_version', { ...args, changeCustomer })
     expect(restored.structuredContent).toMatchObject({ customerChange: { from: 'Khách C', to: 'Khách A' } })
     expect(hub.shownNames.at(-1)).toEqual({ from: 'Khách C', to: 'Khách A' })
+    // The hub may have given the page away before it asked again, or before it failed.
+    const customer = { from: 'Khách A', to: 'Khách B' }
+    for (const code of ['customer_change_required', 'commit_refused']) {
+      const body = { error: { code, customer, accessReset: 'done' } }
+      hub.overrides.set('POST /api/publish/commit', { status: 409, body })
+      const files = [{ path: 'index.html', text: 'ba' }]
+      const update = { slug: 'demo', mode: 'update', files, customer: 'Khách B' }
+      const failed = await client.call('publish_page', { ...update, changeCustomer: { ...customer, as: 'transfer' } })
+      expect(failed.isError).toBe(true)
+      expect(textOf(failed)).toContain('Dù vậy, hub đã giao trang cho khách khác như đã chọn: ')
+    }
   })
 
   it('does not call a page reset when the hub found the customer of the older version already', async () => {

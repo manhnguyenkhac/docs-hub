@@ -1,5 +1,6 @@
 import {
   ACCESS_RESETS,
+  accessResetOf,
   type CatalogPage,
   type CatalogQuery,
   type CatalogResponse,
@@ -17,7 +18,7 @@ import {
   type VersionsResponse,
 } from '@docs-hub/shared'
 import { z } from 'zod'
-import { HubToolError, hubError, UsageError } from './errors.ts'
+import { HubToolError, hubError, UsageError, withGivenAway } from './errors.ts'
 
 // Client of the hub API for the CLI and the MCP server, authenticated by an API token of scope `pages:write`.
 
@@ -222,5 +223,5 @@ async function responseError(response: HubResponse): Promise<HubToolError> {
   const json: unknown = await response.json().catch(() => null)
   const body = ErrorSchema.safeParse(json)
   const code = body.success ? body.data.error.code : `http_${response.status}`
-  return hubError(code, response.status, [], customerNamesOf(json))
+  return withGivenAway(hubError(code, response.status, [], customerNamesOf(json)), accessResetOf(json))
 }

@@ -483,6 +483,23 @@ test('keeps saying that an earlier save may have gone through when a retry finds
   expect(state.saves).toHaveLength(1)
 })
 
+test('says that the page was given away although the save then failed', async ({ page }) => {
+  // The hub found the page at the new customer already, reset its access, and then GitHub refused the commit.
+  await mockApi(page, async (route) => {
+    const error = { code: 'commit_refused', message: 'x', accessReset: 'done' }
+    await route.fulfill({ status: 409, json: { error } })
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await customerField(page).fill('Khách hàng D')
+  await question(page, B_TO_D).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+  await saveButton(page).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'GitHub' })).toHaveText(
+    'GitHub không cho hub ghi vào nhánh main của repo nội dung, nên chưa có gì thay đổi. Kiểm tra quy tắc bảo vệ nhánh của repo trên GitHub rồi thử lại. Dù vậy, hub đã làm theo lựa chọn “Giao cho khách khác”: mật khẩu và link chia sẻ cũ không còn mở được trang, dữ liệu ứng dụng đã lưu đã bị xoá. Hãy đặt lại quyền truy cập nếu cần.',
+  )
+})
+
 test('sends nothing without a network and says so', async ({ page, context }) => {
   const state = await mockApi(page)
   await page.goto('/pages/cai-dat')

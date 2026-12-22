@@ -69,7 +69,9 @@ export async function updatePageMeta(
     const body = { meta, baseTree, ...answer } satisfies UpdateMeta
     return await sendJson<CommitResponse>('PUT', `/api/pages/${slug}/meta`, body)
   } catch (error) {
-    throw mayHaveCommitted(error) ? new ApiError(0, 'commit_unknown') : error
+    if (!mayHaveCommitted(error)) throw error
+    // What the hub did to the access before it failed stays known.
+    throw new ApiError(0, 'commit_unknown', [], null, error instanceof ApiError ? error.accessReset : null)
   }
 }
 

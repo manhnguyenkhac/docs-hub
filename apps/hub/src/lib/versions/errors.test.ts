@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
-import { loadErrorMessage, restoreErrorMessage } from './errors'
+import { leftRestoreMessage, loadErrorMessage, restoreErrorMessage } from './errors'
 
 describe('restoreErrorMessage', () => {
   it('has its own text for every documented error', () => {
@@ -28,6 +28,30 @@ describe('restoreErrorMessage', () => {
       expect(restoreErrorMessage(error)).toContain('chưa rõ kết quả')
     }
   })
+
+  it('says that the page was given away when the hub did that before the restore failed', () => {
+    const refused = new ApiError(409, 'commit_refused', [], null, 'done')
+    expect(restoreErrorMessage(refused)).toBe(
+      `${restoreErrorMessage(new ApiError(409, 'commit_refused'))} Dù vậy, hub đã làm theo lựa chọn “Giao cho khách khác”: mật khẩu và link chia sẻ cũ không còn mở được trang, dữ liệu ứng dụng đã lưu đã bị xoá. Hãy đặt lại quyền truy cập nếu cần.`,
+    )
+  })
+})
+
+it('says what a restore that nobody watched means for the access', () => {
+  const current = new ApiError(409, 'already_current')
+  const plain = restoreErrorMessage(current)
+  expect(leftRestoreMessage(current, null, false)).toBe(plain)
+  expect(leftRestoreMessage(current, 'rename', false)).toBe(plain)
+  expect(leftRestoreMessage(current, 'transfer', false)).toBe(
+    `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện. Mở mục Quyền truy cập; nếu trang chưa ở mức Riêng tư, đặt về Riêng tư ngay.`,
+  )
+  expect(leftRestoreMessage(current, 'transfer', true)).toBe(
+    `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện.`,
+  )
+  const lost = new TypeError('Failed to fetch')
+  expect(leftRestoreMessage(lost, 'transfer', false)).toBe(
+    `${restoreErrorMessage(lost)} Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.`,
+  )
 })
 
 it('loadErrorMessage names what is missing', () => {

@@ -7,8 +7,8 @@ import { Button } from '@/components/ui/button'
 import { RestoreDialog } from '@/components/versions/restore-dialog'
 import { VersionItem } from '@/components/versions/version-item'
 import { restoreKey } from '@/lib/api-versions'
-import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
-import { loadErrorMessage } from '@/lib/versions/errors'
+import { accessResetText } from '@/lib/customer-outcome'
+import { leftRestoreMessage, loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
 import { aboutVersion, PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useFollowedVersions } from '@/lib/versions/use-followed-versions'
@@ -36,8 +36,7 @@ function restoredMessage(source: PageVersion | null, progress: DeployProgress | 
 /** The failure of a restore that has no dialog any more; `source` is null when its version is not on the screen. */
 function leftFailure(left: LeftRestore | null, source: PageVersion | null, gone: boolean): string | null {
   if (left?.status !== 'failed') return null
-  const check = left.unclear ? unclearChangeText(left.unclear, null, gone, false) : ''
-  const message = `${left.message}${check && ` ${check}`}`
+  const message = leftRestoreMessage(left.error, left.sent, gone)
   return source ? aboutVersion(source, message) : message
 }
 

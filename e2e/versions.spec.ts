@@ -714,6 +714,37 @@ test.describe('restore', () => {
     expect(bodies.map((body) => body.customerChange)).toEqual([undefined, 'transfer', 'rename'])
   })
 
+  test('says what became of the access when a transfer was not a new version', async ({ page }) => {
+    await mockApi(page)
+    const names = [
+      { from: 'Khách hàng C', to: 'Khách hàng B' },
+      { from: 'Khách hàng D', to: 'Khách hàng B' },
+    ]
+    const answers = [
+      { code: 'customer_change_required', message: 'x', customer: names[0] },
+      // Other names by now, after the hub had given the page away.
+      { code: 'customer_change_required', message: 'x', customer: names[1], accessReset: 'done' },
+      { code: 'already_current', message: 'x' },
+    ]
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) =>
+      route.fulfill({ status: 409, json: { error: answers.shift() } }),
+    )
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    const send = confirm(page).getByRole('button', { name: 'Khôi phục' })
+    const transfer = confirm(page).getByRole('radio', { name: 'Giao cho khách khác' })
+    const alert = confirm(page).getByRole('alert')
+    await send.click()
+    await transfer.check()
+    await expect(alert).toBeEmpty()
+    await send.click()
+    await expect(alert).toContainText('Dù vậy, hub đã làm theo lựa chọn “Giao cho khách khác”')
+    await expect(transfer).not.toBeChecked()
+    await transfer.check()
+    await send.click()
+    await expect(alert).toContainText('Lựa chọn “Giao cho khách khác” chưa được thực hiện. Mở mục Quyền truy cập')
+  })
+
   test('sends nothing without a network and says so', async ({ page, context }) => {
     await mockApi(page)
     let called = false

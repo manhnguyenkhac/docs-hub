@@ -9,6 +9,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { isOffline, whenOnline } from '@/lib/api-access'
 import { hubFetch } from '@/lib/api-publish'
+import { withGivenAway } from '@/lib/customer-outcome'
 import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
 
 export type PublishJob = Pick<
@@ -112,7 +113,7 @@ export function usePublish(onDone: (job: PublishJob, commit: string, accessReset
       setState({
         status: 'failed',
         code,
-        message: code === 'commit_unknown' ? errorMessage(code) : failureMessage(error),
+        message: withGivenAway(code === 'commit_unknown' ? errorMessage(code) : failureMessage(error), error),
         slug: job.slug,
         maybeDone,
         sentChange: maybeDone ? (unanswered.current.get(attempt) ?? null) : null,

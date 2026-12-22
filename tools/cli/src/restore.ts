@@ -10,7 +10,7 @@ import {
   scanFile,
   siteFilesOf,
 } from '@docs-hub/shared'
-import { HubToolError, hubError } from './errors.ts'
+import { HubToolError, hubError, withGivenAway } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { changedFields } from './page-meta.ts'
 import { checkSlug } from './publish.ts'
@@ -81,8 +81,13 @@ export async function executeRestore(
   try {
     return await hub.restore(plan.slug, plan.restoredFrom, asked)
   } catch (error) {
-    const lost = error instanceof HubToolError && (error.code === 'timeout' || error.code === 'aborted')
-    throw lost || mayHaveCommitted(error) ? commitUnknown(plan.slug) : error
+    if (!(error instanceof HubToolError)) throw error
+    const lost = error.code === 'timeout' || error.code === 'aborted' || mayHaveCommitted(error)
+    if (lost) throw withGivenAway(commitUnknown(plan.slug), error.accessReset)
+    if (error.code !== 'already_current' || customerChange !== 'transfer') throw error
+    // Somebody else restored it after the plan was made, maybe as a corrected name.
+    const kept = 'Việc giao cho khách khác chưa được thực hiện: kiểm tra quyền xem của trang trên hub.'
+    throw new HubToolError(error.code, `${error.message} ${kept}`)
   }
 }
 

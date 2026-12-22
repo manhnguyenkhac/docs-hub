@@ -6,7 +6,7 @@ export {
   describeRestore,
   itemLines,
 } from './describe.ts'
-export { HubToolError, UsageError } from './errors.ts'
+export { GIVEN_AWAY, HubToolError, UsageError } from './errors.ts'
 export { formatBytes, plain, safeJson } from './format.ts'
 export { HubClient, type HubConfig, hubConfigFrom, tokenHider } from './hub.ts'
 export { issueLines, type MetaOverrides, vietnamese } from './page-meta.ts'

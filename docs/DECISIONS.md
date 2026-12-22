@@ -744,7 +744,8 @@
 - **Lựa chọn (chủ sở hữu chốt):** khi khách hàng của phiên bản mới khác bản hiện tại, hub hỏi. "Chỉ sửa tên khách" giữ nguyên quyền xem, link và dữ liệu đã lưu. "Giao cho khách khác" đặt lại như D-41. Không chọn sẵn câu nào.
 - Thay đổi vào bằng `git push` không có chỗ để hỏi nên vẫn đặt lại, kể cả khi chủ sở hữu lưu tiếp từ hub trước khi danh mục thấy lần push đó; hub nói việc đặt lại trong câu trả lời.
 - **Bổ sung sau kiểm tra bảo mật (22/12/2026):**
-  - Ngay khi `main` dời, trước mọi lần đọc GitHub, một batch D1 ghi khách mới và đặt lại quyền nếu giao cho khách khác. Thử 2 lần. Không ghi được thì hub nói rõ là chưa đặt lại và bảo đặt trang về Riêng tư ngay; webhook hoặc lượt đối soát đặt lại sau.
+  - Ngay khi `main` dời (hai trường hợp ở mục sau: trước khi dời), trước mọi lần đọc GitHub, một batch D1 ghi khách mới và đặt lại quyền nếu giao cho khách khác. Thử 2 lần. Không ghi được thì hub nói rõ là chưa đặt lại và bảo đặt trang về Riêng tư ngay; webhook hoặc lượt đối soát đặt lại sau.
+  - Trang tạo lại trên slug còn hàng cũ, và trang đã ở đúng khách mới mà chủ sở hữu vẫn chọn giao khách khác, được đặt lại trước khi dời `main`, vì sau đó không lượt đối soát nào thấy việc đổi chủ. Đặt lại không được thì dừng, chưa ghi gì lên GitHub. Lỗi sau bước này thì câu trả lời lỗi vẫn nói quyền đã đóng; riêng trang tạo lại thì không, vì chỉ những gì trang đã xoá để lại bị đặt lại.
   - Câu trả lời chỉ đúng cho hai tên đã hiện trên màn hình. Hub thấy tên khác (có người vừa sửa trang) thì hỏi lại. Đã trả lời "Giao cho khách khác" mà trang vừa được máy khác đổi sang đúng khách đó thì hub vẫn đặt lại.
   - Trang tạo lại trên một slug mà danh mục còn hàng cũ được đặt lại như giao cho khách khác.
   - "Chỉ sửa tên khách" vẫn đặt lại khi danh mục đang ghi một khách khác mà không lần sửa tên nào giải thích: một lần `git push` trước đó đã giao trang cho người khác.

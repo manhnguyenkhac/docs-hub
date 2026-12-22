@@ -62,6 +62,23 @@ export function unclearChangeText(
 }
 
 /**
+ * Added to the text of a failed publish, change of page.json or restore when the hub gave the page away before it
+ * failed (`accessReset` of the error, D-67): the access is closed although the change may not be saved. Empty otherwise.
+ */
+export function givenAwayText(error: unknown): string {
+  const done = typeof error === 'object' && error !== null && 'accessReset' in error && error.accessReset === 'done'
+  if (!done) return ''
+  return `Dù vậy, hub đã làm theo lựa chọn “${CUSTOMER_CHANGE_LABELS.transfer}”: mật khẩu và link chia sẻ cũ không còn mở được trang, dữ liệu ứng dụng đã lưu đã bị xoá. Hãy đặt lại quyền truy cập nếu cần.`
+}
+
+/** After a transfer that found its content on the page already: somebody else's change may have kept the access. */
+export const notGivenAwayText = (gone: boolean) =>
+  `Lựa chọn “${CUSTOMER_CHANGE_LABELS.transfer}” chưa được thực hiện.${gone ? '' : ' Mở mục Quyền truy cập; nếu trang chưa ở mức Riêng tư, đặt về Riêng tư ngay.'}`
+
+/** A failure text with what the hub did to the access before it (givenAwayText). */
+export const withGivenAway = (text: string, error: unknown) => [text, givenAwayText(error)].filter(Boolean).join(' ')
+
+/**
  * The answer as the catalog on the screen should take it until it is read again: a reset that the hub did not do yet
  * keeps the access, a reset that it did makes the page private.
  */

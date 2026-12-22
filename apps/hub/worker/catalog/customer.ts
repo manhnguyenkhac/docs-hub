@@ -1,4 +1,4 @@
-import type { Db } from '@docs-hub/db'
+import { type Db, kvCache, type SQL, sql } from '@docs-hub/db'
 import type { CustomerNames } from '@docs-hub/shared'
 
 // A page that goes to another customer loses its access rules, share links and saved data (D-41, D-48); one whose
@@ -12,7 +12,9 @@ import type { CustomerNames } from '@docs-hub/shared'
 // only once the catalog holds the new name: until then an older run may still write the old one (D-67).
 //
 // A page that the hub gave to another customer gets the same kind of note when the catalog does not hold the new name
-// after the reset: the reset is done, and the webhook must not do it again over what the owner set up since.
+// after the reset: the reset is done, and the webhook must not do it again over what the owner set up since. Such a
+// note is marked `done`; a run that finds the customer of the page unchanged drops it, so that it cannot explain a
+// later push.
 
 const KEY_PREFIX = 'customer:rename:'
 export const RENAME_NOTE_MS = 2 * 60 * 60 * 1000
@@ -26,7 +28,16 @@ const notesOf = (slugSql: string) =>
 
 interface Note extends CustomerNames {
   attempt: string
+  /** Left by the hub after a reset (notesAfter), not by a correction. */
+  done?: boolean
 }
+
+/** The `done` notes of every page, for a run to read before it reads HEAD (reconcile.ts). */
+export const handledNotes: SQL = sql`(${kvCache.key} >= ${KEY_PREFIX} AND ${kvCache.key} < ${`${KEY_PREFIX.slice(0, -1)};`}
+  AND json_extract(${kvCache.value}, '$.done') IS 1)`
+
+/** The page of a note's kv_cache key. */
+export const slugOfNote = (key: string) => key.slice(KEY_PREFIX.length, key.indexOf(':', KEY_PREFIX.length))
 
 function parseNote(value: unknown): Note | null {
   if (typeof value !== 'string') return null
@@ -91,13 +102,23 @@ export const dropRenames = (slugs: string): Statement => ({
 
 /**
  * Removes the notes of the rows in the JSON array `rows` ({ slug, customer }) whose catalog row holds that customer
- * now: a row that an older run wrote back still needs its note.
+ * now: a row that an older run wrote back still needs its note. A note from that customer on stays: it is a correction
+ * of the hub on top of this one, on its way.
  */
 export const dropRenamesWritten = (rows: string): Statement => ({
   sql: `DELETE FROM kv_cache WHERE EXISTS (SELECT 1 FROM json_each(?1) r JOIN pages p
     ON p.slug = json_extract(r.value, '$.slug') AND p.customer IS json_extract(r.value, '$.customer')
-    WHERE ${notesOf('p.slug')})`,
+    WHERE ${notesOf('p.slug')} AND json_extract(kv_cache.value, '$.from') IS NOT p.customer)`,
   params: [rows],
+})
+
+/**
+ * Removes the notes of the page that end at `to`: they would make a change to `to` look like a correction. The others
+ * may still explain a change that is on `main` already.
+ */
+export const dropRenamesTo = (slug: string, to: string | null): Statement => ({
+  sql: `DELETE FROM kv_cache WHERE ${notesOf('?1')} AND json_extract(value, '$.to') IS ?2`,
+  params: [slug, to],
 })
 
 /**
@@ -116,7 +137,7 @@ export function notesAfter(
   if (reset) {
     const all = dropRenames(JSON.stringify([slug]))
     if (!names) return [all]
-    const note: Note = { from: names.from, to: names.to, attempt }
+    const note: Note = { from: names.from, to: names.to, attempt, done: true }
     const done: Statement = {
       sql: `INSERT INTO kv_cache (key, value, expires_at) SELECT ?2, ?3, ?4 WHERE NOT ${writtenAs('?5')}
         ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,

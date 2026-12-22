@@ -9,9 +9,9 @@ import { ApiError, pagesQuery } from '@/lib/api'
 import { accessQuery, whenOnline } from '@/lib/api-access'
 import { snapshotsQuery } from '@/lib/api-snapshots'
 import { restoreKey, restoreVersion, versionsQuery } from '@/lib/api-versions'
-import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
+import { accessResetText, givenAwayText, notGivenAwayText, unclearChangeText } from '@/lib/customer-outcome'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
-import { restoreErrorMessage, restoreUnclear } from '@/lib/versions/errors'
+import { isAlreadyCurrent, restoreErrorMessage, restoreUnclear } from '@/lib/versions/errors'
 import { aboutVersion, versionName } from '@/lib/versions/labels'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
 
@@ -103,11 +103,15 @@ export function RestoreDialog({
   const asked = restore.error instanceof ApiError && restore.error.code === 'customer_change_required'
   // An unclear attempt, or one that finds the content restored already, says which answer the hub may have used.
   const earlier =
-    unclear &&
-    (restoreUnclear(restore.error) || (restore.error instanceof ApiError && restore.error.code === 'already_current'))
+    unclear && (restoreUnclear(restore.error) || isAlreadyCurrent(restore.error))
       ? unclearChangeText(unclear, answer, gone, false)
       : ''
-  const failure = restore.isError ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}` : null
+  // Another device restored it first, maybe as a corrected name: this transfer was not made.
+  const notGiven =
+    restore.variables === 'transfer' && !unclear && isAlreadyCurrent(restore.error) ? notGivenAwayText(gone) : ''
+  const failure = restore.isError
+    ? [restoreErrorMessage(restore.error), earlier, notGiven].filter(Boolean).join(' ')
+    : null
   /** A failure that came after the dialog was closed, shown below the list and focused like a success. */
   const failedLater = open || !failure ? null : aboutVersion(version, failure)
   const failed = useRef<HTMLDivElement>(null)
@@ -162,7 +166,10 @@ export function RestoreDialog({
                 />
               </div>
             )}
-            <ErrorAlert message={asked && asking ? null : failure} className="mt-3 empty:mt-0" />
+            <ErrorAlert
+              message={asked && asking ? givenAwayText(restore.error) || null : failure}
+              className="mt-3 empty:mt-0"
+            />
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <AlertDialog.Close render={<Button variant="outline" className="min-h-11 px-5" />}>
                 {restore.isPending ? 'Đóng' : 'Huỷ'}

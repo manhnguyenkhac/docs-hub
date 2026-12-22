@@ -1,5 +1,14 @@
+import { PublishError } from '@docs-hub/shared'
 import { expect, it } from 'vitest'
-import { accessResetText, catalogChange, newPageAccessText, unclearChangeText } from './customer-outcome'
+import { ApiError } from './api'
+import {
+  accessResetText,
+  catalogChange,
+  givenAwayText,
+  newPageAccessText,
+  unclearChangeText,
+  withGivenAway,
+} from './customer-outcome'
 
 it('says what became of the access from the answer of the hub', () => {
   expect(accessResetText('done', false)).toBe(
@@ -50,6 +59,24 @@ it('never calls a new page private when the hub could not reset what an earlier 
   expect(newPageAccessText('pending')).toBe(
     'Địa chỉ này từng thuộc một trang đã xoá và hub chưa đặt lại được quyền truy cập của trang đó: mật khẩu và link chia sẻ cũ có thể vẫn mở được trang mới. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
   )
+})
+
+it('says that a page was given away although the request that did it failed', () => {
+  const GIVEN =
+    'Dù vậy, hub đã làm theo lựa chọn “Giao cho khách khác”: mật khẩu và link chia sẻ cũ không còn mở được trang, dữ liệu ứng dụng đã lưu đã bị xoá. Hãy đặt lại quyền truy cập nếu cần.'
+  for (const error of [
+    new ApiError(500, 'internal_error', [], null, 'done'),
+    new PublishError('x', 409, [], null, 'done'),
+  ]) {
+    expect(withGivenAway('Chưa lưu.', error)).toBe(`Chưa lưu. ${GIVEN}`)
+  }
+  for (const error of [
+    new ApiError(409, 'commit_refused'),
+    new ApiError(409, 'x', [], null, 'pending'),
+    new Error('x'),
+  ]) {
+    expect([givenAwayText(error), withGivenAway('Chưa lưu.', error)]).toEqual(['', 'Chưa lưu.'])
+  }
 })
 
 it('shows the access in the catalog as the hub left it', () => {
