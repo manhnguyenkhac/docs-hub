@@ -4,6 +4,8 @@ import { CircleCheck, Download, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorAlert } from '@/components/error-alert'
+import { ExclusionNames } from '@/components/publish/delete-copies'
+import { Notice } from '@/components/publish/notice'
 import { Section } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { CHECK_AGAIN, errorText, readSince } from '@/lib/api-access'
@@ -76,7 +78,11 @@ function timeText(snapshot: PageSnapshot): string {
 const detailsText = ({ receivedAt, device, size }: PageSnapshot) =>
   `Nhận lúc ${formatDateTime(receivedAt)} · Thiết\u00a0bị\u00a0${device} · ${formatBytes(size)}`
 
-function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved: PageSnapshots }) {
+function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
+  const { missingExclusions = [], snapshots } = saved
+  const isPaused = missingExclusions.length > 0
+  /** Devices send and receive data now. */
+  const sync = saved.sync && !isPaused
   const queryClient = useQueryClient()
   const refresh = () => void queryClient.invalidateQueries({ queryKey: snapshotsQuery(slug).queryKey })
   const [asking, setAsking] = useState<PageSnapshot | null>(null)
@@ -112,10 +118,30 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
 
   return (
     <>
+      {isPaused && (
+        <div className="mb-3">
+          <Notice tone="warning">
+            <p className="font-medium">Đồng bộ của trang đang tạm dừng.</p>
+            <p className="mt-2">
+              page.json của bản mới nhất thiếu những tên này trong danh sách dữ liệu chỉ nằm trên thiết bị
+              (syncExclude):
+            </p>
+            <ExclusionNames names={missingExclusions} />
+            <p>Hub chặn đồng bộ để phần đó không bị gửi lên. Dữ liệu trên các thiết bị vẫn còn nguyên, chưa mất gì.</p>
+            <p className="mt-2">
+              Để đồng bộ chạy lại: ở mục Thông tin mô tả, bấm “Sửa thông tin” rồi “Lưu thông tin”. Hub ghi lại các tên
+              này vào page.json. Muốn bỏ hẳn một tên thì đăng một bản tắt đồng bộ đã không còn tên đó, rồi mới đăng bản
+              bật lại.
+            </p>
+          </Notice>
+        </div>
+      )}
       <p className="text-muted-foreground text-sm">
         {sync
           ? 'Dữ liệu nhập trong trang, do các thiết bị của bạn gửi lên. Khi hai thiết bị cùng sửa, bản sửa sau được dùng, bản kia vẫn nằm ở đây. Hub giữ nhiều nhất khoảng 30 bản gần nhất.'
-          : 'Trang đang tắt đồng bộ: các thiết bị không gửi và không nhận dữ liệu. Đây là các bản đã gửi lên trước đó.'}
+          : `${isPaused ? 'Hiện giờ' : 'Trang đang tắt đồng bộ:'} các thiết bị không gửi và không nhận dữ liệu.${
+              snapshots.length > 0 ? ' Đây là các bản đã gửi lên trước đó.' : ''
+            }`}
       </p>
       <p
         ref={result}
@@ -127,7 +153,7 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
           `Đã chuyển sang bản “${timeText(reused)}”. ${
             sync
               ? 'Các thiết bị của bạn nhận bản này ở lần mở trang tiếp theo.'
-              : 'Các thiết bị nhận bản này sau khi trang bật lại đồng bộ.'
+              : 'Các thiết bị nhận bản này sau khi trang đồng bộ lại.'
           }`}
       </p>
       {/* The dialog was closed before the answer came. */}
@@ -141,9 +167,11 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
       {snapshots.length === 0 ? (
         <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
           <p className="font-medium">Chưa có bản nào.</p>
-          <p className="mt-1 text-muted-foreground text-sm">
-            Bản đầu tiên được gửi lên khi bạn đăng nhập và mở trang này.
-          </p>
+          {sync && (
+            <p className="mt-1 text-muted-foreground text-sm">
+              Bản đầu tiên được gửi lên khi bạn đăng nhập và mở trang này.
+            </p>
+          )}
         </div>
       ) : (
         <>
@@ -192,7 +220,7 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
         <p>
           {sync
             ? 'Mọi thiết bị của bạn nhận bản này ở lần mở trang tiếp theo, thay cho dữ liệu đang có trên thiết bị.'
-            : 'Trang đang tắt đồng bộ, nên các thiết bị chỉ nhận bản này sau khi trang bật lại đồng bộ.'}
+            : `Trang đang ${isPaused ? 'tạm dừng' : 'tắt'} đồng bộ, nên các thiết bị chỉ nhận bản này sau khi trang đồng bộ lại.`}
         </p>
         <p>Bản đang dùng hiện nay vẫn nằm trong danh sách này.</p>
         {sync && (

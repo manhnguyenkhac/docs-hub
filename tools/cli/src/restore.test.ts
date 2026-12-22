@@ -20,6 +20,7 @@ const plan: RestorePlan = {
   warnings: [],
   metaChanges: [],
   customerChange: null,
+  exclusions: { added: [], removed: [], kept: [], deletesCopies: false, isPaused: false },
 }
 const failing = (code: string) => {
   const hub = {

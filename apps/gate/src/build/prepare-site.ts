@@ -16,7 +16,7 @@ import {
   type PageMeta,
   SYNC_SCRIPT_FILE,
 } from '@docs-hub/shared'
-import { ENCODING_PREFIX_LENGTH, injectSyncScript, isUnsupportedEncoding } from './html.ts'
+import { ENCODING_PREFIX_LENGTH, injectSyncScript, isUnsupportedEncoding, syncScriptTag } from './html.ts'
 import { notFoundPage } from './not-found.ts'
 
 export interface PrepareSiteOptions {
@@ -27,7 +27,7 @@ export interface PrepareSiteOptions {
   slug: string
   /** Full commit SHA of the content repo, written to `/__hub/page.json`. */
   commit: string
-  meta: Pick<PageMeta, 'entry' | 'spa' | 'sync'>
+  meta: Pick<PageMeta, 'entry' | 'spa' | 'sync' | 'syncExclude'>
   /** Built sync.js (T5.1); required when `meta.sync` is true, ignored otherwise. */
   syncScriptPath?: string
 }
@@ -213,6 +213,7 @@ export async function prepareSite(options: PrepareSiteOptions): Promise<PrepareS
   // Only now write anything.
   await mkdir(outDir, { recursive: true })
   for (const dir of tree.dirs) await mkdir(path.join(outDir, dir))
+  const syncTag = syncScriptTag(meta.syncExclude)
   let htmlFiles = 0
   let injected = 0
   for (const file of tree.files) {
@@ -223,7 +224,7 @@ export async function prepareSite(options: PrepareSiteOptions): Promise<PrepareS
     if (isHtml && meta.sync) {
       const input = await readFile(source)
       // Encodings were checked above; the file is unchanged when it already has the tag.
-      const output = injectSyncScript(input)
+      const output = injectSyncScript(input, syncTag)
       if (output !== input) injected++
       await writeFile(target, output, { flag: 'wx' })
     } else {

@@ -118,6 +118,7 @@ export function parseDraft(
     entry: draft.entry.trim(),
     spa: draft.spa,
     sync: draft.sync,
+    syncExclude: saved?.syncExclude,
   }
   // Optional fields left blank are absent from page.json, not empty.
   const parsed = PageMetaSchema.safeParse(

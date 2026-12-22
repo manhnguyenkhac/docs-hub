@@ -141,7 +141,11 @@ async function readStored(stored: StoredPayload): Promise<SnapshotPayload> {
 }
 
 export interface RestoreStorage {
-  write(payload: SnapshotPayload): Promise<void>
+  /**
+   * `isErase`: the owner has deleted what is here from before the page was reset. What the page's own list keeps out of
+   * snapshots is the earlier page's too, so only the defaults are left alone.
+   */
+  write(payload: SnapshotPayload, isErase?: boolean): Promise<void>
   /** Checksum of the data as it is now. */
   checksum(): Promise<string>
 }
@@ -186,7 +190,7 @@ export async function finishPendingRestore(store: RestoreStore, storage: Restore
     await store.markRestore('writing')
   }
   try {
-    await storage.write(await readStored(next))
+    await storage.write(await readStored(next), reset !== undefined)
   } catch (error) {
     console.warn('[docs-hub sync] restore failed, putting the old data back', error)
     await storage.write(previous ? await readStored(previous) : NOTHING)

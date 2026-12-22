@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { SYNC_SCRIPT_TAG } from './html.ts'
+import { SYNC_SCRIPT_TAG, syncScriptTag } from './html.ts'
 import { PrepareSiteError, type PrepareSiteOptions, prepareSite } from './prepare-site.ts'
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567'
@@ -98,9 +98,30 @@ describe('prepareSite', () => {
     expect(await readFile(path.join(outDir, '__hub/sync.js'), 'utf8')).toBe(SYNC_JS)
   })
 
-  it('does not touch HTML or ship sync.js when sync is false, even if a script is given', async () => {
+  it('writes the exclusions of the page onto every tag; without any the tag is the plain one', async () => {
+    await writeTree(siteDir, { 'index.html': PAGE, 'docs/a.htm': PAGE })
+    const meta = { entry: 'index.html', spa: false, sync: true }
+    const syncExclude = { localStorage: ['nháp:*'], indexedDB: ['khoá & "mã"'] }
+    const tag = syncScriptTag(syncExclude)
+    expect(tag).not.toBe(SYNC_SCRIPT_TAG)
+    await prepareSite(options({ meta: { ...meta, syncExclude }, syncScriptPath }))
+    for (const file of ['index.html', 'docs/a.htm']) {
+      expect(await readFile(path.join(outDir, file), 'utf8')).toBe(PAGE.replace('<head>', `<head>${tag}`))
+    }
+
+    for (const nothing of [{}, { localStorage: [], indexedDB: [] }]) {
+      await rm(outDir, { recursive: true })
+      await prepareSite(options({ meta: { ...meta, syncExclude: nothing }, syncScriptPath }))
+      expect(await readFile(path.join(outDir, 'index.html'), 'utf8')).toBe(
+        PAGE.replace('<head>', '<head><script src="/__hub/sync.js"></script>'),
+      )
+    }
+  })
+
+  it('does not touch HTML or ship sync.js when sync is false, even if a script or exclusions are given', async () => {
     await writeTree(siteDir, { 'index.html': PAGE })
-    const result = await prepareSite(options({ syncScriptPath }))
+    const meta = { entry: 'index.html', spa: false, sync: false, syncExclude: { localStorage: ['pin'] } }
+    const result = await prepareSite(options({ meta, syncScriptPath }))
     expect(result.injected).toBe(0)
     expect(await readFile(path.join(outDir, 'index.html'), 'utf8')).toBe(PAGE)
     expect(await listFiles(outDir)).toEqual(['404.html', '__hub/page.json', 'index.html'])

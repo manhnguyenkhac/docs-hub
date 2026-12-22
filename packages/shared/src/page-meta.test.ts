@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PageMetaSchema, pageMetaJsonSchema } from './page-meta'
+import { SYNC_EXCLUDE_MAX_PATTERN_LENGTH, SYNC_EXCLUDE_MAX_PATTERNS } from './sync-exclude'
 
 const minimal = { title: 'Hướng dẫn cài đặt hệ thống X', type: 'runbook', project: 'Dự án A', status: 'active' }
 
@@ -33,8 +34,17 @@ describe('PageMetaSchema', () => {
       entry: 'docs/start.html',
       spa: true,
       sync: true,
+      syncExclude: { localStorage: ['nháp:*', ' có cách '], indexedDB: ['bí mật'] },
     }
     expect(PageMetaSchema.parse(full)).toEqual(full)
+    expect(Object.keys(full).sort()).toEqual(Object.keys(PageMetaSchema.shape).sort())
+  })
+
+  it('accepts a syncExclude with one list, none, or both as long as sync.js takes them', () => {
+    const longest = Array.from({ length: SYNC_EXCLUDE_MAX_PATTERNS }, () => 'x'.repeat(SYNC_EXCLUDE_MAX_PATTERN_LENGTH))
+    for (const syncExclude of [{}, { indexedDB: ['cache'] }, { localStorage: longest, indexedDB: longest }]) {
+      expect(PageMetaSchema.parse({ ...minimal, syncExclude }).syncExclude).toEqual(syncExclude)
+    }
   })
 
   it.each([
@@ -54,6 +64,20 @@ describe('PageMetaSchema', () => {
     ['empty tag', { ...minimal, tags: [''] }],
     ['too many tags', { ...minimal, tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }],
     ['access rules in Git', { ...minimal, visibility: 'public' }],
+    ['syncExclude as a list', { ...minimal, syncExclude: ['pin'] }],
+    ['syncExclude for another storage', { ...minimal, syncExclude: { sessionStorage: ['pin'] } }],
+    ['an empty syncExclude pattern', { ...minimal, syncExclude: { localStorage: [''] } }],
+    [
+      'a syncExclude pattern longer than sync.js takes',
+      { ...minimal, syncExclude: { localStorage: ['x'.repeat(SYNC_EXCLUDE_MAX_PATTERN_LENGTH + 1)] } },
+    ],
+    [
+      'more syncExclude patterns than sync.js takes',
+      {
+        ...minimal,
+        syncExclude: { indexedDB: Array.from({ length: SYNC_EXCLUDE_MAX_PATTERNS + 1 }, (_, i) => `d${i}`) },
+      },
+    ],
   ])('rejects %s', (_case, input) => {
     expect(PageMetaSchema.safeParse(input).success).toBe(false)
   })

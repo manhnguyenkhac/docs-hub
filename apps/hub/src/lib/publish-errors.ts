@@ -16,6 +16,12 @@ const MESSAGES: Record<string, string> = {
   invalid_site: 'Máy chủ từ chối danh sách file. Kiểm tra lại file và thông tin mô tả.',
   customer_change_required:
     'Khách hàng của trang đã khác nên hub cần biết đó là sửa tên hay giao cho khách khác. Chọn một trong hai rồi thử lại.',
+  // The forms cannot change the list: a push that the hub has not seen has, or the hub has lost its note of it. Editing
+  // the information asks the question itself.
+  copies_deletion_required:
+    'Chưa ghi gì: danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) của trang có tên mà hub chưa ghi nhận, nên hub phải xoá các bản dữ liệu đang giữ và cần bạn đồng ý. Ở trang đó, bấm “Sửa thông tin”, sửa một mục rồi lưu: hub sẽ hỏi ở đó. Sau đó làm lại việc vừa rồi.',
+  too_many_exclusions:
+    'Danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) dài quá giới hạn khi cộng cả những tên đang có hiệu lực. Muốn bỏ bớt tên, hãy đăng một bản tắt đồng bộ với danh sách ngắn hơn trước, rồi mới đăng bản bật lại.',
   invalid_meta: 'File page.json của trang bị thiếu hoặc sai nên hub không sửa được. Hãy sửa bằng git trên máy tính.',
   bad_request: 'Máy chủ từ chối dữ liệu gửi lên. Kiểm tra lại thông tin mô tả.',
   unknown_blob: 'GitHub chưa nhận đủ file. Hãy thử lại.',

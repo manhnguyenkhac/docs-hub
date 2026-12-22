@@ -50,6 +50,8 @@ async function mockApi(page: Page, onSave?: (route: Route, count: number) => Pro
   const state = {
     meta: META as Record<string, unknown>,
     base: BASE,
+    /** Names that page.json has lost from its `syncExclude`. */
+    missingExclusions: undefined as string[] | undefined,
     saves: [] as unknown[],
     entry,
     deploy: 'pending',
@@ -95,7 +97,7 @@ async function mockApi(page: Page, onSave?: (route: Route, count: number) => Pro
   )
   await page.route('**/api/pages/cai-dat/meta', async (route) => {
     if (route.request().method() === 'GET') {
-      return route.fulfill({ json: { meta: state.meta, ...state.base } })
+      return route.fulfill({ json: { meta: state.meta, ...state.base, missingExclusions: state.missingExclusions } })
     }
     const saved = route.request().postDataJSON() as { meta: typeof META; customerChange?: string }
     state.saves.push(saved)
@@ -199,6 +201,73 @@ test('loads a newer version on a conflict and keeps what was typed', async ({ pa
     },
     baseTree: NEWER.tree,
   })
+})
+
+test('asks before the copies of the data are deleted when the hub has no note of what stays on the device', async ({
+  page,
+}) => {
+  const exclusions = ['localStorage:pin', 'indexedDB:nhat-ky']
+  const state = await mockApi(page, async (route) => {
+    const { deleteCopiesFor } = route.request().postDataJSON() as { deleteCopiesFor?: string[] }
+    if (deleteCopiesFor) return false
+    const error = { code: 'copies_deletion_required', message: 'x', exclusions }
+    await route.fulfill({ status: 409, json: { error } })
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await page.getByLabel('Tiêu đề').fill('Tiêu đề mới')
+  await saveButton(page).click()
+
+  const consent = section(page).getByRole('checkbox', { name: 'Xoá mọi bản dữ liệu của trang mà hub đang giữ' })
+  await expect(consent).toBeFocused()
+  await expect(consent).not.toBeChecked()
+  await expect(consent).toHaveAccessibleDescription(
+    /^Chưa ghi gì\. .*pin \(khoá localStorage\).*nhat-ky \(cơ sở dữ liệu IndexedDB\).*mất máy là mất/,
+  )
+  // The live region of the form is always there; the question is not an error.
+  await expect(section(page).getByRole('alert')).toBeEmpty()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  // Nothing more is sent without the answer.
+  await saveButton(page).click()
+  await expect(section(page).getByText('Đánh dấu ô này thì mới tiếp tục được.')).toBeVisible()
+  await expect(consent).toBeFocused()
+  expect(state.saves).toHaveLength(1)
+
+  // Later: nothing is saved, and the text is still there. The question comes back only with the hub's answer.
+  await section(page).getByRole('button', { name: 'Chưa xoá, để sau' }).click()
+  await expect(outcome(page)).toContainText('Chưa lưu và chưa xoá gì.')
+  await expect(editButton(page)).toBeFocused()
+  await editButton(page).click()
+  await expect(page.getByLabel('Tiêu đề')).toHaveValue('Tiêu đề mới')
+  await expect(consent).toHaveCount(0)
+  expect(state.saves).toHaveLength(1)
+  await saveButton(page).click()
+
+  await consent.check()
+  await expect(section(page).getByText('Đánh dấu ô này thì mới tiếp tục được.')).toHaveCount(0)
+  await saveButton(page).click()
+  await expect(outcome(page)).toHaveText('Đã lưu. Đang đưa lên mạng, thường mất vài phút.')
+  const saved = { meta: { ...META, title: 'Tiêu đề mới' }, baseTree: BASE.tree }
+  expect(state.saves).toEqual([saved, saved, { ...saved, deleteCopiesFor: exclusions }])
+})
+
+test('does not call an agreed save unwritten when its answer got lost', async ({ page }) => {
+  const exclusions = ['localStorage:pin']
+  await mockApi(page, async (route, count) => {
+    const error = { code: 'copies_deletion_required', message: 'x', exclusions }
+    await (count === 1 ? route.fulfill({ status: 409, json: { error } }) : route.abort('connectionreset'))
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await page.getByLabel('Tiêu đề').fill('Tiêu đề mới')
+  await saveButton(page).click()
+  await section(page).getByRole('checkbox', { name: 'Xoá mọi bản dữ liệu của trang mà hub đang giữ' }).check()
+  await saveButton(page).click()
+  await expect(section(page).getByRole('alert')).toContainText('chưa rõ đã lưu hay chưa')
+  await expect(section(page).getByText('Chưa ghi gì.')).toHaveCount(0)
+  await expect(section(page).getByRole('button', { name: 'Chưa xoá, để sau' })).toHaveCount(0)
 })
 
 test('follows a saved change until visitors get it', async ({ page }) => {
@@ -668,6 +737,26 @@ test('names the fields a newer version changed when typed text comes back', asyn
       baseTree: NEWER.tree,
     },
   ])
+})
+
+test('saves without a change when page.json has lost names of its list, and looks at the sync again', async ({
+  page,
+}) => {
+  const state = await mockApi(page)
+  state.missingExclusions = ['localStorage:pin']
+  await page.route('**/api/pages/cai-dat/snapshots', (route) => {
+    const missingExclusions = state.saves.length === 0 ? state.missingExclusions : undefined
+    return route.fulfill({ json: { sync: true, missingExclusions, snapshots: [] } })
+  })
+  await page.goto('/pages/cai-dat')
+  const paused = page.getByText('Đồng bộ của trang đang tạm dừng.')
+  await expect(paused).toBeVisible()
+  await editButton(page).click()
+  await saveButton(page).click()
+  await expect(outcome(page)).toContainText('Đã lưu.')
+  // The hub writes the names back itself.
+  expect(state.saves).toEqual([{ meta: META, baseTree: BASE.tree }])
+  await expect(paused).toHaveCount(0)
 })
 
 test('says why page.json cannot be read and offers a retry', async ({ page }) => {

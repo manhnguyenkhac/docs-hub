@@ -7,13 +7,18 @@ import {
   type CatalogVisibility,
   type CustomerChange,
   type CustomerNames,
+  changeExclusions,
   checkSiteFiles,
+  excludedNames,
+  namesWithout,
   type PageMeta,
   PageMetaSchema,
   type PageVersion,
+  type PublishCommit,
   PublishCommitSchema,
   RestoreSchema,
   viFold,
+  withExclusions,
 } from '@docs-hub/shared'
 
 // A hub on localhost for the tests of the CLI and the MCP server. It follows the contracts of @docs-hub/shared and
@@ -72,6 +77,14 @@ export class FakeHub {
   readonly customerAnswers: (CustomerChange | undefined)[] = []
   /** `customer` of the same requests: the names the answer was given for. */
   readonly shownNames: (CustomerNames | undefined)[] = []
+  /** Names on the list `syncExclude` in force that page.json lacks, as after a push that forgot them. */
+  readonly missingExclusions = new Map<string, string[]>()
+  /** Pages whose note of the list in force is lost. */
+  readonly lostNotes = new Set<string>()
+  /** Pages with copies of their data on the hub. */
+  readonly copies = new Set<string>()
+  /** `deleteCopiesFor` of every commit and restore request that got that far, in order. */
+  readonly copiesAnswers: (string[] | undefined)[] = []
   /** What the hub says about the access of a page, instead of `done` for a page that changed hands. */
   accessReset: AccessReset | undefined
   #commits = 0
@@ -194,7 +207,17 @@ export class FakeHub {
   #pageRoute(slug: string, stored: StoredVersion[], route: string, body: () => unknown): Answer {
     const current = stored.at(-1) as StoredVersion
     if (route === 'GET meta') {
-      return { status: 200, body: { meta: current.meta, commit: current.commit, tree: this.#tree(current).sha } }
+      const missing = this.missingExclusions.get(slug)
+      const isListUnknown = this.lostNotes.has(slug) && excludedNames(current.meta.syncExclude).length > 0
+      const more = {
+        ...(missing && { missingExclusions: missing }),
+        ...(isListUnknown && { isListUnknown }),
+        ...(this.copies.has(slug) && { hasCopies: true }),
+      }
+      return {
+        status: 200,
+        body: { meta: current.meta, ...more, commit: current.commit, tree: this.#tree(current).sha },
+      }
     }
     if (route === 'GET versions') {
       const versions = stored.toReversed().map(
@@ -214,10 +237,35 @@ export class FakeHub {
     const version = stored.find(({ commit }) => commit === (listing?.[1] ?? restored))
     if (!version) return refuse(404, 'version_not_found')
     if (restored === undefined) return { status: 200, body: this.#tree(version) }
-    const { customerChange, customer } = RestoreSchema.parse(body())
-    const moved = this.#customerChange(slug, version.meta, customerChange, customer)
+    return this.#newVersion(slug, version, 'Khôi phục', RestoreSchema.parse(body()), true)
+  }
+
+  #newVersion(
+    slug: string,
+    { meta, files }: Pick<StoredVersion, 'meta' | 'files'>,
+    message: string,
+    asked: Pick<PublishCommit, 'customerChange' | 'customer' | 'deleteCopiesFor'>,
+    isRestore = false,
+  ): Answer {
+    const current = this.pages.get(slug)?.at(-1)
+    const moved = current ? this.#customerChange(slug, meta, asked.customerChange, asked.customer) : false
     if (typeof moved !== 'boolean') return moved
-    return { status: 200, body: this.#committed(this.#write(slug, version.meta, version.files, 'Khôi phục'), moved) }
+    this.copiesAnswers.push(asked.deleteCopiesFor)
+    // The hub's rule for the list of what is never uploaded.
+    const written = excludedNames(current?.meta.syncExclude)
+    const held = this.lostNotes.has(slug) ? null : [...written, ...(this.missingExclusions.get(slug) ?? [])]
+    const next = { sync: meta.sync, names: excludedNames(meta.syncExclude) }
+    const { kept, added } = changeExclusions({ held, written, next, isRestore })
+    if (this.copies.has(slug) && !moved && namesWithout(added, asked.deleteCopiesFor ?? []).length > 0) {
+      return refuse(409, 'copies_deletion_required', { exclusions: added })
+    }
+    if (moved || added.length > 0) this.copies.delete(slug)
+    this.missingExclusions.delete(slug)
+    this.lostNotes.delete(slug)
+    const syncExclude = withExclusions(meta.syncExclude, kept)
+    const commit = this.#write(slug, { ...meta, ...(syncExclude && { syncExclude }) }, files, message)
+    const answer = this.#committed(commit, moved)
+    return { status: 200, body: { ...answer, ...(kept.length > 0 && { keptExclusions: kept }) } }
   }
 
   #commit(body: unknown): Answer {
@@ -231,10 +279,7 @@ export class FakeHub {
     if (baseTree !== null && !current) return refuse(404, 'page_not_found')
     if (baseTree !== null && current && this.#tree(current).sha !== baseTree) return refuse(409, 'page_changed')
     if (files.some((file) => !this.blobs.has(file.sha))) return refuse(422, 'unknown_blob')
-    const { customerChange, customer } = request.data
-    const moved = current ? this.#customerChange(slug, meta, customerChange, customer) : false
-    if (typeof moved !== 'boolean') return moved
-    return { status: 200, body: this.#committed(this.#write(slug, meta, files, note ?? 'Cập nhật'), moved) }
+    return this.#newVersion(slug, { meta, files }, note ?? 'Cập nhật', request.data)
   }
 
   #committed(commit: string, changedHands: boolean) {

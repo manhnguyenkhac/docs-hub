@@ -1,6 +1,5 @@
 import {
   type CommitResponse,
-  type CustomerChange,
   type GitTree,
   mayHaveCommitted,
   type PageMeta,
@@ -15,11 +14,13 @@ import type { HubClient } from './hub.ts'
 import { changedFields } from './page-meta.ts'
 import { checkSlug } from './publish.ts'
 import {
+  type Answers,
+  answersTo,
   commitUnknown,
   compareFiles,
-  customerChangeAnswer,
   customerChangeOf,
   mostSeriousFirst,
+  planExclusions,
   stopWhenShared,
   type VersionPlan,
 } from './version-plan.ts'
@@ -37,15 +38,17 @@ export async function planRestore(hub: HubClient, slug: string, commit: string):
   checkSlug(slug)
   // The newest commit, whether or not the catalog lists the page yet: the hub replaces what is in the folder now.
   const [newest] = (await hub.versions(slug)).versions
-  const [listed, old, current] = await Promise.all([
+  const [listed, old, current, base] = await Promise.all([
     hub.listedPage(slug),
     hub.files(slug, commit),
     newest ? hub.files(slug, newest.commit).catch(nullWhenDeleted) : null,
+    newest ? hub.pageMeta(slug).catch(nullWhenUnreadable) : null,
   ])
   if (current?.sha === old.sha) throw hubError('already_current')
-  const meta = await pageJsonOf(hub, old)
-  if (!meta) throw hubError('invalid_version')
-  const currentMeta = current && (await pageJsonOf(hub, current))
+  const oldMeta = await pageJsonOf(hub, old)
+  if (!oldMeta) throw hubError('invalid_version')
+  const isBroken = current !== null && base === null
+  const { meta, exclusions } = planExclusions(base, oldMeta, { isRestore: true, isBroken })
   const files = siteFilesOf(old)
   return {
     slug,
@@ -55,25 +58,26 @@ export async function planRestore(hub: HubClient, slug: string, commit: string):
     meta,
     files,
     bytes: files.reduce((sum, file) => sum + file.size, 0),
-    currentEntry: currentMeta?.entry ?? null,
+    currentEntry: base?.meta.entry ?? null,
     visibility: visibilityOf(listed, current === null),
     changes: compareFiles(current ? shasOf(current) : new Map(), shasOf(old)),
     warnings: mostSeriousFirst(await scanReturning(hub, files, current)),
-    metaChanges: currentMeta ? changedFields(currentMeta, meta) : [],
-    customerChange: current ? customerChangeOf(listed, currentMeta, meta) : null,
+    metaChanges: base ? changedFields(base.meta, meta) : [],
+    customerChange: current ? customerChangeOf(listed, base?.meta ?? null, meta) : null,
+    exclusions,
   }
 }
 
 /**
  * Makes the older version the newest one again and returns the hub's answer: the new commit and what it did about the
- * access. `customerChange` is the owner's answer when the older version has another customer.
+ * access. The caller has shown the plan and asked what it needs.
  */
 export async function executeRestore(
   hub: HubClient,
   plan: RestorePlan,
-  customerChange?: CustomerChange,
+  answers: Answers = {},
 ): Promise<CommitResponse> {
-  const asked = customerChangeAnswer(plan, customerChange)
+  const asked = answersTo(plan, answers)
   await stopWhenShared(hub, plan)
   // The request has no base to check against: what was compared must still be the newest version.
   const [newest] = (await hub.versions(plan.slug)).versions
@@ -85,7 +89,7 @@ export async function executeRestore(
     const lost = error.code === 'timeout' || error.code === 'aborted' || mayHaveCommitted(error)
     if (lost) throw withGivenAway(commitUnknown(plan.slug), error.accessReset)
     const given = error.accessReset === 'done'
-    if (error.code !== 'already_current' || customerChange !== 'transfer' || given) throw error
+    if (error.code !== 'already_current' || answers.customerChange !== 'transfer' || given) throw error
     // Somebody else restored it after the plan was made, maybe as a corrected name.
     const kept = 'Việc giao cho khách khác chưa được thực hiện: kiểm tra quyền xem của trang trên hub.'
     throw new HubToolError(error.code, `${error.message} ${kept}`)
@@ -95,6 +99,12 @@ export async function executeRestore(
 /** The newest commit of a page that was deleted has no folder any more; restoring makes the page again. */
 function nullWhenDeleted(error: unknown): null {
   if (error instanceof HubToolError && error.code === 'version_not_found') return null
+  throw error
+}
+
+/** The page was deleted, or its page.json is missing or broken. */
+function nullWhenUnreadable(error: unknown): null {
+  if (error instanceof HubToolError && ['page_not_found', 'invalid_meta'].includes(error.code)) return null
   throw error
 }
 

@@ -17,6 +17,8 @@ describe('restoreErrorMessage', () => {
       new ApiError(409, 'head_moved'),
       new ApiError(409, 'commit_refused'),
       new ApiError(409, 'customer_change_required'),
+      new ApiError(409, 'copies_deletion_required'),
+      new ApiError(409, 'too_many_exclusions'),
       new ApiError(429, 'github_busy'),
       new ApiError(503, 'github_not_configured'),
       new ApiError(502, 'github_error'),

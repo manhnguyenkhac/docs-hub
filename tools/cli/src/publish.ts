@@ -1,8 +1,6 @@
 import {
-  type AccessReset,
   COMMIT_SHA_PATTERN,
   type CommitResponse,
-  type CustomerChange,
   checkSiteFiles,
   gitBlobSha,
   isHiddenSiteName,
@@ -25,11 +23,13 @@ import { fileChanged, HubToolError, hubError, UsageError, withGivenAway } from '
 import type { HubClient } from './hub.ts'
 import { changedFields, type MetaOverrides, resolveMeta } from './page-meta.ts'
 import {
+  type Answers,
+  answersTo,
   commitUnknown,
   compareFiles,
-  customerChangeAnswer,
   customerChangeOf,
   mostSeriousFirst,
+  planExclusions,
   stopWhenShared,
   type VersionPlan,
 } from './version-plan.ts'
@@ -83,7 +83,7 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
   })
   if (input.mode === 'update' && !base) throw hubError('page_not_found')
   if (input.mode === 'create' && base) throw new HubToolError('slug_taken', 'Slug này đã có trang trên hub.')
-  const meta = resolveMeta(base?.meta ?? null, input.pageJson, input.meta ?? {})
+  const { meta, exclusions } = planExclusions(base, resolveMeta(base?.meta ?? null, input.pageJson, input.meta ?? {}))
   const problems = checkSiteFiles(files, meta)
   const messages = [...problems.map(siteProblemMessage), ...hiddenNames(files, problems)]
   if (messages.length > 0) {
@@ -108,6 +108,7 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
     warnings,
     metaChanges,
     customerChange: base ? customerChangeOf(listed, base.meta, meta) : null,
+    exclusions,
     customerKept:
       meta.customer !== undefined &&
       input.meta?.customer === undefined &&
@@ -176,22 +177,17 @@ async function inspectFiles(
 
 /**
  * Sends the plan and returns the hub's answer: the new commit and what it did about the access. The caller has shown the
- * plan; when the owner shares the page during the upload it stops. `customerChange` is the owner's answer when the plan
- * has another customer.
+ * plan and asked what it needs (Answers); when the owner shares the page during the upload it stops.
  */
 export async function executePublish(
   hub: HubClient,
   plan: PublishPlan,
-  options: {
-    onProgress?: (progress: PublishProgress) => void
-    signal?: AbortSignal
-    customerChange?: CustomerChange | undefined
-  } = {},
+  options: Answers & { onProgress?: (progress: PublishProgress) => void; signal?: AbortSignal } = {},
 ): Promise<CommitResponse> {
-  const asked = customerChangeAnswer(plan, options.customerChange)
+  const asked = answersTo(plan, options)
   let committing = false
   let commit: string
-  let accessReset: AccessReset | undefined
+  let answered: CommitResponse | undefined
   try {
     commit = await publishPage({
       hub: hub.fetch,
@@ -204,7 +200,7 @@ export async function executePublish(
       ...asked,
       beforeCommit: () => stopWhenShared(hub, plan),
       onCommitted: (answer) => {
-        accessReset = answer.accessReset
+        answered = answer
       },
       onProgress(progress) {
         committing ||= progress.phase === 'commit'
@@ -216,9 +212,9 @@ export async function executePublish(
     const unknown = committing && mayHaveCommitted(error)
     const failure = unknown
       ? commitUnknown(plan.slug)
-      : hubError(error.code, error.status, error.problems, error.customer)
+      : hubError(error.code, error.status, error.problems, error.customer, error.exclusions)
     throw withGivenAway(failure, error.accessReset)
   }
   if (!COMMIT_SHA_PATTERN.test(commit)) throw commitUnknown(plan.slug)
-  return { commit, ...(accessReset ? { accessReset } : {}) }
+  return { ...answered, commit }
 }

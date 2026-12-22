@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import {
+  COPIES_DELETED_TEXT,
+  COPIES_DELETION_TEXT,
   checkSlug,
   customerChangeEffect,
   customerChangeResult,
@@ -16,6 +18,8 @@ import {
   isShared,
   issueLines,
   itemLines,
+  keptExclusionsResult,
+  keptNames,
   type PublishPlan,
   plain,
   planPublish,
@@ -30,6 +34,7 @@ import {
 import {
   ACCESS_RESETS,
   type CatalogPage,
+  type CommitResponse,
   CUSTOMER_CHANGE_LABELS,
   CUSTOMER_CHANGES,
   CustomerChangeSchema,
@@ -116,6 +121,13 @@ const CONSENT = {
     .describe(
       'Needed when the customer of the page changes, also when one is added or removed: both names exactly as check_publish returns them (null for none) and the user\'s answer. "rename": the same client under a corrected name; access, password, share links and saved app data stay. "transfer": another client; the page becomes private (a page taken down stays so), its password is removed, its share links are revoked and its saved app data is deleted, which cannot be undone. Never choose for the user.',
     ),
+  allowDeletingCopies: z
+    .array(z.string())
+    .min(1)
+    .optional()
+    .describe(
+      'New names on syncExclude, exactly as check_publish returns them, for which the hub deletes every copy of the saved app data of the page that it keeps, which cannot be undone. Only after the user agreed to lose those copies.',
+    ),
 }
 type Consent = z.output<z.ZodObject<typeof CONSENT>>
 
@@ -170,6 +182,33 @@ const VERSION_OUTPUT = {
   url: z.string(),
   visibility: Visibility,
   metaChanges: z.array(z.string()),
+  syncExclude: z
+    .object({
+      added: z.array(z.string()).describe('Stays on the devices from this version on.'),
+      removed: z
+        .array(z.string())
+        .describe(
+          'No longer on the list: uploaded once the page syncs again. From then on the devices share it: one that opens the page later gets the value of the device that sent first, and its own value is only left in the data history of the page.',
+        ),
+      kept: z
+        .array(z.string())
+        .describe(
+          'Names that this version leaves out and the hub keeps all the same, because a version with sync on takes no name off the list, also when sync was off before. To take a name off, publish a version whose page.json has "sync": false and the shorter list, then one with sync on again.',
+        ),
+      deletesCopies: z
+        .boolean()
+        .describe(
+          'The hub deletes every copy of the saved app data of the page that it keeps, because of `added`; needs allowDeletingCopies. Devices send the rest again. Copies in the docs-hub-backup repository are not deleted.',
+        ),
+      isPaused: z
+        .boolean()
+        .describe(
+          'Data sync of the page is paused now, because page.json on the hub lacks names of the list. A version with sync on writes them again and ends the pause.',
+        ),
+    })
+    .describe(
+      'Changes of the list of browser data that is never uploaded, as `localStorage:<pattern>` or `indexedDB:<pattern>`.',
+    ),
   customerChange: CustomerNamesSchema.nullable().describe(
     'The customer the page has now and the one of the new version, when they differ: needs changeCustomer.',
   ),
@@ -372,7 +411,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
     defineTool({
       name: 'publish_page',
       title: 'Đăng trang',
-      description: `Publish to the owner's real hub: add a page or a new version of one, which is deployed within minutes. Call check_publish with the same arguments first. Give the whole site either as \`directory\` (absolute path on this computer; a folder with page.json and site/ works too) or as \`files\` (text only). It replaces all files of the current version. A new page is private until the owner shares it and needs title, type and project. Four arguments say that the user agreed to a consequence: sharedPage when other people can open the page; allowRemovingFiles when \`files\` leaves out a current file, when a folder would drop an HTML file or more than half of the files, or when the page has too many files to compare; allowSecrets when a file looks like it holds a private key or token or could not be checked; changeCustomer when the customer changes, with the user's answer. Pass exactly what check_publish returns in needs, adding \`as\` to changeCustomer. Omitted metadata keeps its current value. Older versions stay available through restore_version.`,
+      description: `Publish to the owner's real hub: add a page or a new version of one, which is deployed within minutes. Call check_publish with the same arguments first. Give the whole site either as \`directory\` (absolute path on this computer; a folder with page.json and site/ works too) or as \`files\` (text only). It replaces all files of the current version. A new page is private until the owner shares it and needs title, type and project. Five arguments say that the user agreed to a consequence: sharedPage when other people can open the page; allowRemovingFiles when \`files\` leaves out a current file, when a folder would drop an HTML file or more than half of the files, or when the page has too many files to compare; allowSecrets when a file looks like it holds a private key or token or could not be checked; changeCustomer when the customer changes, with the user's answer; allowDeletingCopies when syncExclude in page.json gets new names, or the hub has lost its note of the list, and the hub keeps copies of the page's saved app data, which it then deletes. Pass exactly what check_publish returns in needs, adding \`as\` to changeCustomer. Omitted metadata keeps its current value. Older versions stay available through restore_version.`,
       annotations: CHANGES_HUB,
       input: z.strictObject({
         ...SITE_INPUT,
@@ -391,7 +430,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
       name: 'restore_version',
       title: 'Khôi phục phiên bản',
       description:
-        "Bring an older version of a page back on the owner's real hub: its files and metadata become a new version, which is deployed within minutes. Files that the older version does not have disappear from the page, and the metadata changes since then are undone; the current version stays in the history. When the user has to agree to a consequence, nothing is restored and the refusal names the arguments to pass. A version with another customer needs changeCustomer with the user's answer, as for publish_page: a transfer resets who can open the page and deletes its saved app data, which no restore brings back. Get `commit` from the versions of get_page.",
+        "Bring an older version of a page back on the owner's real hub: its files and metadata become a new version, which is deployed within minutes. Files that the older version does not have disappear from the page, and the metadata changes since then are undone, except that no name is taken off `syncExclude`, the list of browser data that is never uploaded. The current version stays in the history. When the user has to agree to a consequence, nothing is restored and the refusal names the arguments to pass. A version with another customer needs changeCustomer with the user's answer, as for publish_page: a transfer resets who can open the page and deletes its saved app data, which no restore brings back. An older version that adds names to syncExclude needs allowDeletingCopies when the hub keeps copies of the saved app data. Get `commit` from the versions of get_page.",
       annotations: CHANGES_HUB,
       input: z.strictObject({
         slug: Slug,
@@ -408,11 +447,14 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
         const hub = connect(signal)
         const plan = await planRestore(hub, slug, restoredFrom)
         requireConsent(agreementsFor(plan, 'version'), given)
-        const answer = given.changeCustomer?.as
-        const { commit, accessReset } = await askingAgain(plan, 'version', () => executeRestore(hub, plan, answer))
+        const answers = answersOf(given)
+        const answer = answers.customerChange
+        const done = await askingAgain(plan, 'version', () => executeRestore(hub, plan, answers))
+        const { commit, accessReset } = done
         const result = [
           `Đã khôi phục "${slug}" về nội dung của ${restoredFrom}, ghi thành phiên bản ${commit}.`,
           customerChangeResult(plan, answer, accessReset),
+          keptExclusionsResult(plan, done.keptExclusions),
         ]
         return {
           text: [
@@ -420,7 +462,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
             '',
             ...result.filter(Boolean),
           ].join('\n'),
-          structured: { ...versionOutput(hub, plan), commit, restoredFrom, accessReset: accessReset ?? null },
+          structured: { ...versionOutput(hub, plan, done), commit, restoredFrom, accessReset: accessReset ?? null },
         }
       },
     }),
@@ -471,14 +513,15 @@ function pageList(all: CatalogPage[], limit: number, offset: number) {
 /** Calls have to repeat these exactly: the slug, the project and the customer, and the entry file like other paths. */
 const EXACT_FIELDS = new Set(['slug', 'project', 'customer', 'entry'])
 
-/** The text of a page as it is shown: every other string or list of strings, also of a field that comes later. */
+/** The text of a page as it is shown: every other string, also in lists and in a field that comes later. */
 function cleanText<Page extends object>(page: Page): Page {
-  const clean = (value: unknown) => (typeof value === 'string' ? plain(value) : value)
+  const clean = (value: unknown): unknown => {
+    if (typeof value === 'string') return plain(value)
+    if (Array.isArray(value)) return value.map(clean)
+    return value !== null && typeof value === 'object' ? cleanText(value) : value
+  }
   return Object.fromEntries(
-    Object.entries(page).map(([key, value]) => [
-      key,
-      EXACT_FIELDS.has(key) ? value : Array.isArray(value) ? value.map(clean) : clean(value),
-    ]),
+    Object.entries(page).map(([key, value]) => [key, EXACT_FIELDS.has(key) ? value : clean(value)]),
   ) as Page
 }
 
@@ -640,8 +683,21 @@ function agreementsFor(plan: VersionPlan, source: Source): Agreement[] {
     })
   }
   if (plan.customerChange) agreements.push(customerAgreement(plan.customerChange, plan, source))
+  if (plan.exclusions.deletesCopies) agreements.push(copiesAgreement(plan.exclusions.added))
   return agreements
 }
+
+/** Asked also when the page goes to another customer, which deletes the copies too: that answer is not known yet. */
+const copiesAgreement = (added: readonly string[]): Agreement => ({
+  flag: 'allowDeletingCopies',
+  value: added.map(plain),
+  reason: `Danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) có tên mà hub chưa ghi nhận. ${COPIES_DELETED_TEXT}`,
+})
+
+const answersOf = ({ changeCustomer, allowDeletingCopies }: Consent) => ({
+  customerChange: changeCustomer?.as,
+  deleteCopies: allowDeletingCopies !== undefined,
+})
 
 function customerAgreement(names: CustomerNames, plan: VersionPlan, source: Source): Agreement {
   const answers = CUSTOMER_CHANGES.map((as) => safeJson({ ...names, as }))
@@ -657,21 +713,33 @@ function customerAgreement(names: CustomerNames, plan: VersionPlan, source: Sour
 }
 
 /**
- * Writes. When the hub finds other customers than the ones the user answered for, nothing is written and the user is
- * asked again with the hub's names; the call is never repeated by itself.
+ * Writes. When the hub finds other customers than the ones the user answered for, or copies to delete that the user was
+ * not asked about, nothing is written and the user is asked again with the hub's names; the call is never repeated by
+ * itself.
  */
 async function askingAgain<T>(plan: VersionPlan, source: Source, write: () => Promise<T>): Promise<T> {
   try {
     return await write()
   } catch (error) {
-    if (!(error instanceof HubToolError && error.customer)) throw error
-    throw new ToolFailure(
-      [
-        'Chưa ghi gì: hub thấy khách hàng khác với lúc hỏi người dùng. Hỏi lại người dùng; họ chọn thì gọi lại với đúng giá trị ghi ở đầu dòng:',
-        ...agreementLines(customerAgreement(error.customer, plan, source)),
-        ...(error.accessReset === 'done' ? [GIVEN_AWAY] : []),
-      ].join('\n'),
-    )
+    if (!(error instanceof HubToolError)) throw error
+    if (error.customer) {
+      throw new ToolFailure(
+        [
+          'Chưa ghi gì: hub thấy khách hàng khác với lúc hỏi người dùng. Hỏi lại người dùng; họ chọn thì gọi lại với đúng giá trị ghi ở đầu dòng:',
+          ...agreementLines(customerAgreement(error.customer, plan, source)),
+          ...(error.accessReset === 'done' ? [GIVEN_AWAY] : []),
+        ].join('\n'),
+      )
+    }
+    if (error.exclusions.length > 0) {
+      throw new ToolFailure(
+        [
+          `Chưa ghi gì: ${COPIES_DELETION_TEXT} Lúc kiểm tra chưa thấy điều này. Chạy lại check_publish hoặc hỏi người dùng; họ đồng ý thì gọi lại với đúng giá trị ghi ở đầu dòng:`,
+          ...agreementLines(copiesAgreement(error.exclusions)),
+        ].join('\n'),
+      )
+    }
+    throw error
   }
 }
 
@@ -756,13 +824,21 @@ function sameNames(flagged: readonly string[], agreed: readonly unknown[]): bool
   )
 }
 
-function versionOutput(hub: HubClient, plan: VersionPlan) {
+/** `done`: the hub's answer once the version is written; it can have kept names that the plan did not know of. */
+function versionOutput(hub: HubClient, plan: VersionPlan, done: CommitResponse | null = null) {
   const { added = [], changed = [], removed = [], unchanged = 0 } = plan.changes ?? {}
+  const { exclusions } = plan
   return {
     slug: plan.slug,
     url: hub.pageUrl(plan.slug),
     visibility: plan.visibility,
     metaChanges: plan.metaChanges,
+    syncExclude: {
+      ...exclusions,
+      added: exclusions.added.map(plain),
+      removed: exclusions.removed.map(plain),
+      kept: keptNames(plan, done).map(plain),
+    },
     customerChange: plan.customerChange,
     warnings: plan.warnings.slice(0, MAX_LISTED_FILES),
     compared: plan.changes !== null,
@@ -780,8 +856,13 @@ function versionOutput(hub: HubClient, plan: VersionPlan) {
   }
 }
 
-const planOutput = (hub: HubClient, plan: PublishPlan, folder: SiteFolder | null) => ({
-  ...versionOutput(hub, plan),
+const planOutput = (
+  hub: HubClient,
+  plan: PublishPlan,
+  folder: SiteFolder | null,
+  done: CommitResponse | null = null,
+) => ({
+  ...versionOutput(hub, plan, done),
   newPage: plan.newPage,
   directory: folder?.dir ?? null,
   ignored: (folder?.ignored ?? []).slice(0, MAX_LISTED_FILES),
@@ -793,33 +874,36 @@ async function publish(
   args: SiteArgs & Consent & { note?: string | undefined },
   { signal, progress }: ToolContext,
 ) {
-  const { sharedPage, allowRemovingFiles, allowSecrets, changeCustomer, ...site } = args
+  const { sharedPage, allowRemovingFiles, allowSecrets, changeCustomer, allowDeletingCopies, ...site } = args
   const { plan, folder } = await preparePublish(hub, site)
   if (!plan.upToDate) requireConsent(agreementsFor(plan, sourceOf(folder)), args)
-  const answer = changeCustomer?.as
-  const { commit, accessReset } = plan.upToDate
-    ? { commit: null, accessReset: undefined }
+  const answers = answersOf(args)
+  const answer = answers.customerChange
+  const done = plan.upToDate
+    ? null
     : await askingAgain(plan, sourceOf(folder), () =>
         executePublish(hub, plan, {
           signal,
-          customerChange: answer,
+          ...answers,
           onProgress: ({ filesDone, filesTotal }) =>
             progress(filesDone, filesTotal, `Đã gửi ${filesDone}/${filesTotal} file`),
         }),
       )
-  const result =
-    commit === null
-      ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
-      : `Đã ghi phiên bản ${commit}. Trang được deploy sau ít phút: ${hub.pageUrl(plan.slug)}`
-  const customer = commit === null ? null : customerChangeResult(plan, answer, accessReset)
+  const accessReset = done?.accessReset ?? null
+  const result = done
+    ? [
+        `Đã ghi phiên bản ${done.commit}. Trang được deploy sau ít phút: ${hub.pageUrl(plan.slug)}`,
+        customerChangeResult(plan, answer, done.accessReset),
+        keptExclusionsResult(plan, done.keptExclusions),
+      ]
+    : ['Không có gì thay đổi so với phiên bản hiện tại nên không đăng.']
   return {
     text: [
-      ...describePlan(plan, folder, MAX_LISTED_FILES, answer, commit === null ? undefined : (accessReset ?? null)),
+      ...describePlan(plan, folder, MAX_LISTED_FILES, answer, done ? accessReset : undefined),
       '',
-      result,
-      ...(customer ? [customer] : []),
+      ...result.filter(Boolean),
     ].join('\n'),
-    structured: { ...planOutput(hub, plan, folder), commit, accessReset: accessReset ?? null },
+    structured: { ...planOutput(hub, plan, folder, done), commit: done?.commit ?? null, accessReset },
   }
 }
 

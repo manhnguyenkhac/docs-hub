@@ -21,6 +21,7 @@ import {
   eventCount,
   expectNoNewPosts,
   hidePage,
+  inHub,
   openSampleApp,
   parsePayload,
   saveNote,
@@ -400,6 +401,116 @@ test.describe('sync.js', () => {
     expect(payload.indexedDB.map((d) => d.name)).toEqual(['sample-app'])
   })
 
+  test('leaves out exactly what page.json declares, whatever characters the names have', async ({
+    context,
+    page,
+    request,
+  }) => {
+    const hidden = {
+      keys: ['sample:settings', 'nháp:', 'nháp:Đơn hàng "7"', `"mã" <b>&amp;'pin'`],
+      databases: ['sample-cache', 'Khoá & "mã"'],
+    }
+    const sent = {
+      keys: ['sample:settings2', 'Nháp:1', 'nhap:1', 'x-nháp:1', `"mã" <b>&'pin'`],
+      databases: ['sample-cache-2', 'khoá & "mã"', 'Khoá &amp; "mã"'],
+    }
+    const testId = await openSampleApp(context, page, 'owner', undefined, '/?exclude=1')
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    await page.evaluate(
+      async ({ keys, databases }) => {
+        for (const key of keys) localStorage.setItem(key, 'x')
+        for (const name of databases) {
+          await new Promise<void>((resolve, reject) => {
+            const opened = indexedDB.open(name)
+            opened.onsuccess = () => resolve(opened.result.close())
+            opened.onerror = () => reject(opened.error)
+          })
+        }
+      },
+      { keys: [...hidden.keys, ...sent.keys], databases: [...hidden.databases, ...sent.databases] },
+    )
+    await settle(page)
+
+    const payload = parsePayload((await latest(request, testId)) as CapturedSnapshot)
+    expect(payload.localStorage.map(([key]) => key).sort()).toEqual(['sample:init', 'sample:note', ...sent.keys].sort())
+    expect(payload.indexedDB.map(({ name }) => name).sort()).toEqual(['sample-app', ...sent.databases].sort())
+
+    // What stays here is not a change either.
+    const posts = snapshotPosts(await captured(request, testId)).length
+    await page.evaluate(() => localStorage.setItem('nháp:Đơn hàng "7"', 'y'))
+    await hidePage(page)
+    await expectNoNewPosts(request, testId, posts)
+  })
+
+  test('a tab with the old list sends nothing once the hub has a new one, and the page goes on after its deploy', async ({
+    context,
+    page,
+    request,
+  }) => {
+    const testId = await openSampleApp(context, page, 'owner')
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    await page.evaluate(() => localStorage.setItem('nháp:PIN', '1234'))
+    await settle(page)
+    expect((await latest(request, testId))?.payload).toContain('nháp:PIN')
+
+    await inHub(request, testId, 'exclude')
+    const posts = snapshotPosts(await captured(request, testId)).length
+    await saveNote(page, 'Sửa trong tab cũ')
+    await hidePage(page)
+    await waitForSyncEvent(page, { type: 'disabled', status: 412 })
+    await showPage(page)
+    await saveNote(page, 'Sửa thêm trong tab cũ')
+    await hidePage(page)
+    await expectNoNewPosts(request, testId, posts + 1)
+    // Opened again before the deploy has finished: the same.
+    await page.reload()
+    await waitForSyncEvent(page, { type: 'disabled', status: 412 })
+    await expect(page.getByRole('textbox', { name: 'Ghi chú' })).toHaveValue('Sửa thêm trong tab cũ')
+    await expectNoNewPosts(request, testId, posts + 1)
+    expect((await captured(request, testId)).snapshots).toEqual([])
+
+    await page.goto(`${SYNC_E2E_ORIGIN}/?exclude=1`)
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    const { snapshots } = await captured(request, testId)
+    expect(snapshots.map(({ edited }) => edited)).toEqual([true])
+    const payload = parsePayload(snapshots[0] as CapturedSnapshot)
+    expect(localValue(payload, 'sample:note')).toBe('Sửa thêm trong tab cũ')
+    expect(snapshots[0]?.payload).not.toContain('nháp:PIN')
+    expect(await page.evaluate(() => localStorage.getItem('nháp:PIN'))).toBe('1234')
+  })
+
+  test('a second tag of sync.js does nothing, whatever became of the first', async ({ context, page, request }) => {
+    const statesOf = async (testId: string) =>
+      (await captured(request, testId)).requests.filter((r) => r.path === SYNC_STATE_PATH).length
+
+    const testId = await openSampleApp(context, page, 'owner', undefined, '/?exclude=1&again=1')
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    expect(await statesOf(testId)).toBe(1)
+    await settle(page)
+    expect(
+      (await captured(request, testId)).snapshots.map((s) => localValue(parsePayload(s), 'sample:settings')),
+    ).toEqual([undefined])
+
+    // "Mở trang, không đồng bộ lần này": not even with its list.
+    const posts = snapshotPosts(await captured(request, testId)).length
+    const states = await statesOf(testId)
+    await page.evaluate(() => {
+      localStorage.__docs_hub_sync = '2'
+    })
+    await page.reload()
+    await saveNote(page, 'Không đồng bộ lần này')
+    await hidePage(page)
+    await expectNoNewPosts(request, testId, posts)
+    expect(await statesOf(testId)).toBe(states)
+    expect(await nativeStorageMethods(page)).toBe(true)
+
+    const broken = await openSampleApp(context, page, 'owner', undefined, '/?exclude=broken&again=1')
+    await saveNote(page, 'Danh sách hỏng')
+    await hidePage(page)
+    await expectNoNewPosts(request, broken, 0)
+    expect(await statesOf(broken)).toBe(0)
+  })
+
   test('sync endpoints refuse requests a browser marks as not same-origin, and never allow CORS', async ({
     context,
     page,
@@ -430,10 +541,10 @@ test.describe('sync.js', () => {
   test('sync.js is one small IIFE without globals', async ({ context, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'pixel', 'checks the build output once')
     const script = readFileSync(SYNC_SCRIPT)
-    // Raised with restore and conflicts (T5.3) from 24,576 and 9,216. Private pages are sent with no-store, so every page
-    // load downloads it again: keep it small.
-    expect(script.byteLength).toBeLessThanOrEqual(40_960)
-    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(15_360)
+    // Raised with restore and conflicts (T5.3) from 24,576 and 9,216, and with the page's own exclusions (T5.6) from
+    // 40,960 and 15,360. Private pages are sent with no-store, so every page load downloads it again: keep it small.
+    expect(script.byteLength).toBeLessThanOrEqual(44_000)
+    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(16_384)
     expect(script.toString('utf8')).not.toMatch(/^\s*(import|export)\b/m)
     await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })

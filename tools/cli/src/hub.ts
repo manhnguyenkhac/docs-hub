@@ -6,6 +6,7 @@ import {
   type CatalogResponse,
   type CommitResponse,
   customerNamesOf,
+  exclusionsOf,
   type GitTree,
   GitTreeSchema,
   type HubFetch,
@@ -98,7 +99,14 @@ const CatalogSchema: z.ZodType<CatalogResponse> = z.object({
   ),
 })
 
-const MetaSchema: z.ZodType<PageMetaResponse> = z.object({ meta: PageMetaSchema, commit: Sha, tree: Sha })
+const MetaSchema: z.ZodType<PageMetaResponse> = z.object({
+  meta: PageMetaSchema,
+  missingExclusions: z.array(z.string()).optional(),
+  isListUnknown: z.literal(true).optional(),
+  hasCopies: z.literal(true).optional(),
+  commit: Sha,
+  tree: Sha,
+})
 
 const VersionsSchema: z.ZodType<VersionsResponse> = z.object({
   versions: z.array(
@@ -119,6 +127,7 @@ const VersionsSchema: z.ZodType<VersionsResponse> = z.object({
 const CommitSchema: z.ZodType<CommitResponse> = z.object({
   commit: Sha,
   accessReset: z.enum(ACCESS_RESETS).optional().catch('pending'),
+  keptExclusions: z.array(z.string()).optional().catch(undefined),
 })
 const ErrorSchema = z.object({ error: z.object({ code: z.string() }) })
 
@@ -202,7 +211,7 @@ export class HubClient {
     return new Uint8Array(await response.arrayBuffer())
   }
 
-  /** `asked`: the answer when the restored version has another customer (D-67), with the names it was given for. */
+  /** `asked`: what the owner has said about another customer (D-67) and about the copies of the page's data. */
   async restore(slug: string, commit: string, asked?: Omit<Restore, 'commit'>): Promise<CommitResponse> {
     const request: Restore = { commit, ...asked }
     const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }
@@ -223,5 +232,6 @@ async function responseError(response: HubResponse): Promise<HubToolError> {
   const json: unknown = await response.json().catch(() => null)
   const body = ErrorSchema.safeParse(json)
   const code = body.success ? body.data.error.code : `http_${response.status}`
-  return withGivenAway(hubError(code, response.status, [], customerNamesOf(json)), accessResetOf(json))
+  const failure = hubError(code, response.status, [], customerNamesOf(json), exclusionsOf(json))
+  return withGivenAway(failure, accessResetOf(json))
 }

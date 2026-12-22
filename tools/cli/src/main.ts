@@ -1,8 +1,7 @@
 import path from 'node:path'
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util'
 import {
-  type AccessReset,
-  type CustomerChange,
+  type CommitResponse,
   CustomerChangeSchema,
   formatDateTime,
   matchesSearch,
@@ -13,14 +12,14 @@ import {
   VISIBILITY_LABELS,
   versionDeployLabel,
 } from '@docs-hub/shared'
-import { customerChangeResult, describePlan, describeRestore, itemLines } from './describe.ts'
-import { customerChangeText, HubToolError, UsageError } from './errors.ts'
+import { customerChangeResult, describePlan, describeRestore, itemLines, keptExclusionsResult } from './describe.ts'
+import { COPIES_DELETION_TEXT, customerChangeText, HubToolError, UsageError } from './errors.ts'
 import { formatBytes, plain, SOURCE_LABELS, safeJson, table } from './format.ts'
 import { HubClient, hubConfigFrom, TOKEN_VARIABLE, tokenHider } from './hub.ts'
 import { checkSlug, executePublish, planPublish } from './publish.ts'
 import { executeRestore, planRestore } from './restore.ts'
 import { readSiteFolder } from './site-folder.ts'
-import type { VersionPlan } from './version-plan.ts'
+import { type Answers, keptNames, needsCopiesConsent, type VersionPlan } from './version-plan.ts'
 
 // The `docs-hub` command. Results go to stdout; what is about to be sent, progress and errors go to stderr. With --json
 // stdout is always exactly one JSON document. Exit codes: 0 done, 1 refused or failed, 2 wrong usage.
@@ -32,7 +31,7 @@ Cách dùng:
   docs-hub list [--search <từ khoá>]                 liệt kê trang, tìm có dấu hoặc không dấu
   docs-hub versions <slug> [--page <số>]             liệt kê phiên bản của trang
   docs-hub restore <slug> <commit>                   đưa một phiên bản cũ trở lại thành phiên bản mới nhất
-                  [--customer-change <cách>]
+                  [--customer-change <cách>] [--delete-copies]
 
 Trong repo docs-hub gõ "npx --no -- docs-hub …", ở nơi khác gõ "node <repo>/tools/cli/bin/docs-hub.js …". Đừng bỏ
 --no: khi chưa cài lệnh này, npx tải gói trùng tên trên npm về chạy, và gói đó đọc được token trong môi trường.
@@ -59,6 +58,10 @@ Tuỳ chọn của push:
                         bắt buộc khi khách hàng của trang đổi, cả với restore: rename (chỉ sửa tên
                         khách, giữ quyền xem, link và dữ liệu đã lưu) hoặc transfer (giao cho khách
                         khác: trang về Riêng tư, mất mật khẩu, link và dữ liệu đã lưu)
+  --delete-copies       bắt buộc khi hub đang giữ bản dữ liệu của trang mà syncExclude có tên hub chưa ghi
+                        nhận (tên mới, hoặc mọi tên khi hub đã mất ghi chép về danh sách), cả với restore:
+                        đồng ý để hub xoá mọi bản đó, không hoàn tác được; bản đã sao lưu trong repo
+                        docs-hub-backup vẫn còn
   --dry-run             chỉ kiểm tra, so sánh và liệt kê mọi file, không gửi gì
 
 <thư-mục> là thư mục chứa file của trang, hoặc thư mục có page.json và site/ như trong repo nội dung. Nội dung thư mục
@@ -95,13 +98,16 @@ const flag = (values: Values, name: string) => values[name] as boolean | undefin
 const COMMON = { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } as const
 const PUSH_TEXT_OPTIONS = ['slug', 'title', 'type', 'project', 'customer', 'status', 'summary', 'entry', 'note']
 
+/** What the owner has to say when a new version has such a consequence. */
+const ANSWER_OPTIONS = { 'customer-change': { type: 'string' }, 'delete-copies': { type: 'boolean' } } as const
+
 const COMMANDS: Record<string, Command> = {
   push: {
     options: {
       ...Object.fromEntries(PUSH_TEXT_OPTIONS.map((name) => [name, { type: 'string' as const }])),
       tag: { type: 'string', multiple: true },
       spa: { type: 'boolean' },
-      'customer-change': { type: 'string' },
+      ...ANSWER_OPTIONS,
       'dry-run': { type: 'boolean' },
     },
     args: ['thư-mục'],
@@ -109,7 +115,7 @@ const COMMANDS: Record<string, Command> = {
   },
   list: { options: { search: { type: 'string' } }, args: [], run: list },
   versions: { options: { page: { type: 'string' } }, args: ['slug'], run: versions },
-  restore: { options: { 'customer-change': { type: 'string' } }, args: ['slug', 'commit'], run: restore },
+  restore: { options: ANSWER_OPTIONS, args: ['slug', 'commit'], run: restore },
 }
 
 export async function run(argv: string[], streams: Io): Promise<number> {
@@ -197,7 +203,7 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
   const slug = text(values, 'slug')
   if (slug === undefined) throw new UsageError('Thiếu --slug: địa chỉ của trang, ví dụ --slug huong-dan-cai-dat.')
   checkSlug(slug)
-  const answer = customerAnswer(values)
+  const answers = answersFrom(values)
   const folder = await readSiteFolder(path.resolve(io.cwd(), args[0] as string))
   const tags = values.tag as string[] | undefined
   const plan = await planPublish(hub, {
@@ -218,25 +224,25 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
     note: text(values, 'note'),
   })
   const dryRun = flag(values, 'dry-run') === true
-  if (!dryRun) io.stderr.write(`${describePlan(plan, folder, MAX_LINES, answer).join('\n')}\n`)
+  if (!dryRun) io.stderr.write(`${describePlan(plan, folder, MAX_LINES, answers.customerChange).join('\n')}\n`)
   const skip = dryRun || plan.upToDate
-  if (!skip) requireAnswer(plan, answer)
+  if (!skip) requireAnswers(plan, answers)
   const progress = progressLine(io)
-  const { commit, accessReset } = skip
-    ? { commit: null, accessReset: undefined }
-    : await executePublish(hub, plan, { ...progress, customerChange: answer }).finally(progress.clear)
+  const done = skip ? null : await executePublish(hub, plan, { ...progress, ...answers }).finally(progress.clear)
   const { changes } = plan
   const url = hub.pageUrl(slug)
   const result = dryRun
     ? 'Chạy thử: chưa gửi gì lên hub.'
-    : commit === null
+    : done === null
       ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
-      : `Đã ghi phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer, accessReset)}`
+      : `Đã ghi phiên bản ${done.commit}.\nTrang được deploy sau ít phút: ${url}${resultLines(plan, answers, done)}`
   return {
-    text: dryRun ? [...describePlan(plan, folder, Number.POSITIVE_INFINITY, answer), '', result].join('\n') : result,
+    text: dryRun
+      ? [...describePlan(plan, folder, Number.POSITIVE_INFINITY, answers.customerChange), '', result].join('\n')
+      : result,
     json: {
       slug,
-      commit,
+      commit: done?.commit ?? null,
       created: plan.base === null,
       dryRun,
       url,
@@ -244,9 +250,10 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
       directory: folder.dir,
       meta: plan.meta,
       metaChanges: plan.metaChanges,
+      syncExclude: exclusionsJson(plan, done),
       customerKept: plan.customerKept,
-      customerChange: customerChangeJson(plan, answer),
-      accessReset: accessReset ?? null,
+      customerChange: customerChangeJson(plan, answers),
+      accessReset: done?.accessReset ?? null,
       files: { total: plan.files.length, bytes: plan.bytes, ...changes },
       ignored: folder.ignored,
       warnings: plan.warnings,
@@ -319,52 +326,68 @@ async function restore({ hub, io, args, values }: Parameters<Command['run']>[0])
   if (!/^[0-9a-f]{40}$/.test(from)) {
     throw new UsageError('<commit> phải là mã đủ 40 ký tự, lấy từ docs-hub versions <slug>.')
   }
-  const answer = customerAnswer(values)
+  const answers = answersFrom(values)
   const plan = await planRestore(hub, slug, from)
-  io.stderr.write(`${describeRestore(plan, MAX_LINES, answer).join('\n')}\n`)
-  requireAnswer(plan, answer)
-  const { commit, accessReset } = await executeRestore(hub, plan, answer)
+  io.stderr.write(`${describeRestore(plan, MAX_LINES, answers.customerChange).join('\n')}\n`)
+  requireAnswers(plan, answers)
+  const done = await executeRestore(hub, plan, answers)
   const url = hub.pageUrl(slug)
   return {
-    text: `Đã khôi phục "${slug}" về nội dung của ${from}, ghi thành phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer, accessReset)}`,
+    text: `Đã khôi phục "${slug}" về nội dung của ${from}, ghi thành phiên bản ${done.commit}.\nTrang được deploy sau ít phút: ${url}${resultLines(plan, answers, done)}`,
     json: {
       slug,
-      commit,
+      commit: done.commit,
       restoredFrom: from,
       url,
       visibility: plan.visibility,
       meta: plan.meta,
       metaChanges: plan.metaChanges,
-      customerChange: customerChangeJson(plan, answer),
-      accessReset: accessReset ?? null,
+      syncExclude: exclusionsJson(plan, done),
+      customerChange: customerChangeJson(plan, answers),
+      accessReset: done.accessReset ?? null,
       files: { total: plan.files.length, bytes: plan.bytes, ...plan.changes },
       warnings: plan.warnings,
     },
   }
 }
 
-function customerAnswer(values: Values): CustomerChange | undefined {
+function answersFrom(values: Values): Answers {
   const answer = text(values, 'customer-change')
-  if (answer === undefined) return undefined
+  const deleteCopies = flag(values, 'delete-copies') === true
+  if (answer === undefined) return { deleteCopies }
   const parsed = CustomerChangeSchema.safeParse(answer)
-  if (parsed.success) return parsed.data
+  if (parsed.success) return { customerChange: parsed.data, deleteCopies }
   throw new UsageError('--customer-change phải là rename (chỉ sửa tên khách) hoặc transfer (giao cho khách khác).')
 }
 
-/** Asked here, before anything is sent: the plan on stderr has just named both answers. */
-function requireAnswer(plan: VersionPlan, answer: CustomerChange | undefined): void {
-  if (!plan.customerChange || answer) return
-  throw new HubToolError(
-    'customer_change_required',
-    `Chưa ghi gì: ${customerChangeText(plan.customerChange)} Chạy lại với --customer-change rename hoặc --customer-change transfer.`,
-  )
+/** Asked here, before anything is sent: the plan on stderr has just said what each answer does. */
+function requireAnswers(plan: VersionPlan, answers: Answers): void {
+  if (plan.customerChange && !answers.customerChange) {
+    throw new HubToolError(
+      'customer_change_required',
+      `Chưa ghi gì: ${customerChangeText(plan.customerChange)} Chạy lại với --customer-change rename hoặc --customer-change transfer.`,
+    )
+  }
+  if (needsCopiesConsent(plan, answers)) {
+    throw new HubToolError(
+      'copies_deletion_required',
+      `Chưa ghi gì: ${COPIES_DELETION_TEXT} Đồng ý thì chạy lại với --delete-copies. Các tên đó:`,
+      plan.exclusions.added,
+    )
+  }
 }
 
-const customerChangeJson = ({ customerChange }: VersionPlan, answer: CustomerChange | undefined) =>
-  customerChange && { ...customerChange, as: answer ?? null }
+const customerChangeJson = ({ customerChange }: VersionPlan, answers: Answers) =>
+  customerChange && { ...customerChange, as: answers.customerChange ?? null }
 
-/** Repeated after the fact, with what the hub did about it. */
-const customerResult = (plan: VersionPlan, answer: CustomerChange | undefined, accessReset?: AccessReset) => {
-  const line = customerChangeResult(plan, answer, accessReset)
-  return line ? `\n${line}` : ''
-}
+const exclusionsJson = (plan: VersionPlan, done: CommitResponse | null) => ({
+  ...plan.exclusions,
+  kept: keptNames(plan, done),
+})
+
+/** What the hub did besides writing the version. */
+const resultLines = (plan: VersionPlan, answers: Answers, { accessReset, keptExclusions }: CommitResponse) =>
+  [customerChangeResult(plan, answers.customerChange, accessReset), keptExclusionsResult(plan, keptExclusions)]
+    .filter((line) => line !== null)
+    .map((line) => `\n${line}`)
+    .join('')

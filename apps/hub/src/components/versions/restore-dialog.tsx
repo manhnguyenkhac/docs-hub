@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { CustomerChoice } from '@/components/publish/customer-choice'
+import { DeleteCopies } from '@/components/publish/delete-copies'
 import { Button } from '@/components/ui/button'
 import { ApiError, pagesQuery } from '@/lib/api'
 import { accessQuery, whenOnline } from '@/lib/api-access'
@@ -41,7 +42,15 @@ export function RestoreDialog({
   const [customer, setCustomer] = useState<CustomerNames | null>(null)
   const { answer, setAnswer, forget } = useCustomerAnswer(customer)
   const [missing, setMissing] = useState(false)
+  // Nor does this screen know the list of what is never uploaded: the hub names what the old version adds to it (409).
+  const [exclusions, setExclusions] = useState<readonly string[]>([])
+  /** The names the owner agreed to; for others the question comes again. */
+  const [agreed, setAgreed] = useState<readonly string[] | null>(null)
+  const isAgreed = agreed === exclusions
+  // The copies of a page that goes to another customer are deleted in any case.
+  const needsConsent = exclusions.length > 0 && answer !== 'transfer'
   const choice = useRef<HTMLDivElement>(null)
+  const consent = useRef<HTMLInputElement>(null)
   const restore = useMutation({
     mutationKey: [...restoreKey(slug), version.commit],
     // The screen may be opened again much later, and then it says how the restore ended (useLeftRestore).
@@ -49,7 +58,7 @@ export function RestoreDialog({
     // The answer goes with the names it was given for: the hub asks again when it finds others.
     // Without a network nothing is sent, so the screen can say so instead of "not known".
     mutationFn: (sent: CustomerChange | null) =>
-      whenOnline(() => restoreVersion(slug, version.commit, sent, sent && customer)),
+      whenOnline(() => restoreVersion(slug, version.commit, sent, sent && customer, agreed && [...agreed])),
     // A new version means that no earlier attempt went through: it would have been "already current".
     onSuccess: ({ commit, accessReset }) => {
       onRestored(commit, accessReset ? accessResetText(accessReset, gone) : null)
@@ -59,6 +68,7 @@ export function RestoreDialog({
       if (error instanceof ApiError && error.code === 'customer_change_required' && error.customer) {
         setCustomer(error.customer)
       }
+      if (error instanceof ApiError && error.code === 'copies_deletion_required') setExclusions(error.exclusions)
     },
     // After an error too: most of them mean that the list on the screen is out of date.
     onSettled: () => {
@@ -75,9 +85,14 @@ export function RestoreDialog({
   useEffect(() => {
     if (asking) choice.current?.focus()
   }, [asking])
+  useEffect(() => {
+    if (exclusions.length > 0) consent.current?.focus()
+  }, [exclusions])
   const finish = () => {
     restore.reset()
     setCustomer(null)
+    setExclusions([])
+    setAgreed(null)
     // The next time the dialog opens it asks again: an answer is for one attempt, not for the version.
     forget()
     setMissing(false)
@@ -94,9 +109,18 @@ export function RestoreDialog({
       choice.current?.focus()
       return
     }
+    if (needsConsent && !isAgreed) {
+      setMissing(true)
+      consent.current?.focus()
+      return
+    }
+    setMissing(false)
     restore.mutate(answer)
   }
-  const asked = restore.error instanceof ApiError && restore.error.code === 'customer_change_required'
+  const askedCopies =
+    exclusions.length > 0 && restore.error instanceof ApiError && restore.error.code === 'copies_deletion_required'
+  const asked =
+    askedCopies || (asking && restore.error instanceof ApiError && restore.error.code === 'customer_change_required')
   const unclear = useUnclearAnswer(slug, version.commit)
   const failure = restore.isError
     ? failedRestoreMessage(restore.error, { sent: restore.variables, chosen: answer, unclear }, gone)
@@ -125,7 +149,7 @@ export function RestoreDialog({
             >
               <p>
                 Một phiên bản mới được tạo với nội dung của bản này, gồm mọi file và cả thông tin mô tả. Các phiên bản
-                hiện có vẫn còn nguyên trong lịch sử, không mất gì.
+                hiện có vẫn còn nguyên trong lịch sử.
               </p>
               {gone ? (
                 <p>
@@ -150,15 +174,25 @@ export function RestoreDialog({
                     setMissing(false)
                   }}
                   gone={gone}
-                  missing={missing}
+                  missing={missing && answer === null}
                   disabled={restore.isPending}
                 />
               </div>
             )}
-            <ErrorAlert
-              message={asked && asking ? givenAwayText(restore.error) || null : failure}
-              className="mt-3 empty:mt-0"
-            />
+            {needsConsent && (
+              <div className="mt-4">
+                <DeleteCopies
+                  ref={consent}
+                  title={`${askedCopies ? 'Chưa ghi gì. ' : ''}Hub chưa ghi nhận những dữ liệu này là chỉ nằm trên thiết bị, không gửi lên hub:`}
+                  names={exclusions}
+                  agreed={isAgreed}
+                  onChange={(yes) => setAgreed(yes ? exclusions : null)}
+                  missing={missing && !isAgreed}
+                  disabled={restore.isPending}
+                />
+              </div>
+            )}
+            <ErrorAlert message={asked ? givenAwayText(restore.error) || null : failure} className="mt-3 empty:mt-0" />
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <AlertDialog.Close render={<Button variant="outline" className="min-h-11 px-5" />}>
                 {restore.isPending ? 'Đóng' : 'Huỷ'}

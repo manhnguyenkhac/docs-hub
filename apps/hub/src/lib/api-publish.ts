@@ -63,10 +63,11 @@ export async function updatePageMeta(
   baseTree: string,
   customerChange: CustomerChange | null = null,
   customer: CustomerNames | null = null,
+  deleteCopiesFor: string[] | null = null,
 ): Promise<CommitResponse> {
   try {
     const answer = customerChange && { customerChange, ...(customer && { customer }) }
-    const body = { meta, baseTree, ...answer } satisfies UpdateMeta
+    const body = { meta, baseTree, ...answer, ...(deleteCopiesFor && { deleteCopiesFor }) } satisfies UpdateMeta
     return await sendJson<CommitResponse>('PUT', `/api/pages/${slug}/meta`, body)
   } catch (error) {
     if (!mayHaveCommitted(error)) throw error

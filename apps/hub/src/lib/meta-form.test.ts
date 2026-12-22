@@ -1,4 +1,4 @@
-import type { CatalogPage, PageMeta } from '@docs-hub/shared'
+import { type CatalogPage, type PageMeta, PageMetaSchema } from '@docs-hub/shared'
 import { describe, expect, it } from 'vitest'
 import {
   customerNames,
@@ -27,6 +27,7 @@ const META: PageMeta = {
   entry: 'index.html',
   spa: false,
   sync: true,
+  syncExclude: { localStorage: ['nháp:*'], indexedDB: ['khoá'] },
 }
 const PAGE: CatalogPage = {
   slug: 'cai-dat',
@@ -55,6 +56,15 @@ const draft = (patch: Partial<MetaDraft>): MetaDraft => ({
 describe('parseDraft', () => {
   it('gives back the same metadata for an untouched form, hidden fields included', () => {
     expect(parseDraft(draftOf(META), META)).toEqual({ meta: META, errors: null })
+    // META has every field, so that one added to page.json later cannot get lost here either.
+    expect(Object.keys(META).sort()).toEqual(Object.keys(PageMetaSchema.shape).sort())
+  })
+
+  it('keeps the exclusions of the saved version when other fields change, also after sync is turned off', () => {
+    const edited = { ...draftOf(META), title: 'Tên mới', sync: false }
+    expect(parseDraft(edited, META).meta).toEqual({ ...META, title: 'Tên mới', sync: false })
+    const { syncExclude: _none, ...without } = META
+    expect(parseDraft(edited, without).meta).not.toHaveProperty('syncExclude')
   })
 
   it('leaves blank optional fields out and cleans the tags', () => {

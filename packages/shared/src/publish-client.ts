@@ -57,6 +57,8 @@ export interface PublishOptions {
   customerChange?: CustomerChange | undefined
   /** The two names `customerChange` answers for; the hub asks again when it finds others. */
   customer?: CustomerNames | undefined
+  /** New names on `syncExclude` for which the owner agreed that the hub deletes the page's copies (publish.ts). */
+  deleteCopiesFor?: string[] | undefined
   /** Gets the hub's answer to the commit, with `accessReset` for a page that changed hands. */
   onCommitted?: (answer: CommitResponse) => void
   onProgress?: (progress: PublishProgress) => void
@@ -80,6 +82,8 @@ export class PublishError extends Error {
   readonly customer: CustomerNames | null
   /** `done`: the hub gave the page away before it failed (accessResetOf). */
   readonly accessReset: AccessReset | null
+  /** The names to agree to, for `copies_deletion_required`. */
+  readonly exclusions: readonly string[]
 
   constructor(
     code: string,
@@ -87,6 +91,7 @@ export class PublishError extends Error {
     problems: readonly SiteProblem[] = [],
     customer: CustomerNames | null = null,
     accessReset: AccessReset | null = null,
+    exclusions: readonly string[] = [],
   ) {
     super(`Publish failed: ${code}${status ? ` (${status})` : ''}`)
     this.name = 'PublishError'
@@ -95,6 +100,7 @@ export class PublishError extends Error {
     this.problems = problems
     this.customer = customer
     this.accessReset = accessReset
+    this.exclusions = exclusions
   }
 }
 
@@ -147,6 +153,14 @@ export function accessResetOf(body: unknown): AccessReset | null {
   return parsed.success ? parsed.data.error.accessReset : null
 }
 
+const ExclusionsSchema = z.object({ error: z.object({ exclusions: z.array(z.string()) }) })
+
+/** `error.exclusions` of a `copies_deletion_required` answer; empty for any other body. */
+export function exclusionsOf(body: unknown): string[] {
+  const parsed = ExclusionsSchema.safeParse(body)
+  return parsed.success ? parsed.data.error.exclusions : []
+}
+
 const MAX_ATTEMPTS = 6
 const MAX_WAIT_S = 120
 /** Pause before the one other try of the file listing. */
@@ -191,6 +205,7 @@ async function errorOf(response: HubResponse): Promise<PublishError> {
     siteProblemsOf(body),
     customerNamesOf(body),
     accessResetOf(body),
+    exclusionsOf(body),
   )
 }
 
@@ -296,6 +311,7 @@ export async function publishPage(options: PublishOptions): Promise<string> {
     ...(note ? { note } : {}),
     ...(customerChange ? { customerChange } : {}),
     ...(options.customer ? { customer: options.customer } : {}),
+    ...(options.deleteCopiesFor ? { deleteCopiesFor: options.deleteCopiesFor } : {}),
   })
   // A commit whose answer got lost may exist: it is never repeated blindly, only when GitHub said "busy" before it.
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }

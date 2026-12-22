@@ -26,13 +26,23 @@ export const MAX_TRIES = 12
 
 const file = { mode: '100644', type: 'blob' } as const
 
-/** Puts `entries` over the root tree in a commit on `main`, without force; null when the repo already has them. */
-async function commitEntries(repo: BackupRepo, message: string, entries: TreeEntry[]): Promise<string | null> {
+/**
+ * Puts `entries` over the root tree in a commit on `main`, without force; null when the repo already has them.
+ * `isWanted` is asked last of all, because the snapshot can go at any moment; false when it is not any more. Its blobs
+ * stay in the repo without a commit until GitHub cleans up.
+ */
+async function commitEntries(
+  repo: BackupRepo,
+  message: string,
+  entries: TreeEntry[],
+  isWanted = async () => true,
+): Promise<string | null | false> {
   for (let round = 0; round < MAX_COMMIT_ROUNDS; round++) {
     const tip = await repo.tip()
     const tree = await repo.createTree(entries, tip.tree)
     if (tree === tip.tree) return null
     const commit = await repo.createCommit(message, tree, tip.commit)
+    if (!(await isWanted())) return false
     if (await repo.moveMain(commit)) return commit
   }
   throw new GitHubApiError(422, 'GitHub refused to move main of the backup repo')
@@ -42,7 +52,7 @@ async function backUpAccess(db: Db, repo: BackupRepo): Promise<string | null> {
   await repo.requirePrivate()
   const content = backupJson(await readAccessBackup(db))
   const commit = await commitEntries(repo, 'backup: access.json', [{ ...file, path: 'access.json', content }])
-  return commit && `access.json at ${commit.slice(0, 7)}`
+  return commit ? `access.json at ${commit.slice(0, 7)}` : null
 }
 
 async function backUpNextChunk(db: Db, repo: BackupRepo, now: number): Promise<string | null> {
@@ -76,9 +86,12 @@ async function backUpNextChunk(db: Db, repo: BackupRepo, now: number): Promise<s
     if (isRefused(error)) await dropProgress(db, snapshot.id)
     throw error
   }
-  if (!(await isWaiting(db, snapshot.id))) return `${slug} snapshot ${snapshot.id} is done or gone, not committed`
+  const isWanted = () => isWaiting(db, snapshot.id)
+  const unwanted = `${slug} snapshot ${snapshot.id} is done or gone, not committed`
+  if (!(await isWanted())) return unwanted
   const folder: TreeEntry = { path: `snapshots/${slug}/latest`, mode: '040000', type: 'tree', sha: latest }
-  const commit = await commitEntries(repo, `backup: ${slug}`, [folder])
+  const commit = await commitEntries(repo, `backup: ${slug}`, [folder], isWanted)
+  if (commit === false) return unwanted
   await markBackedUp(db, snapshot.id, now)
   return `${slug} snapshot ${snapshot.id} ${commit ? `at ${commit.slice(0, 7)}` : 'was already there'}`
 }

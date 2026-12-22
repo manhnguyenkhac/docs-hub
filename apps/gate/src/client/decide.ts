@@ -72,6 +72,22 @@ export function findUnconfirmed(
   return at
 }
 
+/** What this device sent last could not beat the latest (cannotBeat), so its data is not what its base has become. */
+const isOutside = ({ lastPushed, baseVersion }: SyncMeta) => lastPushed !== null && lastPushed.id !== baseVersion
+
+/**
+ * The hub has deleted the page's copies since this device last synced, because the page now excludes more: whatever is
+ * there comes from a device with older data. The latest snapshot is never pruned, so nothing else looks like this: it
+ * was at least as new as this device's base, and real data when this device could not beat it.
+ */
+export function isWiped(latest: SyncSnapshotInfo | null, history: SyncSnapshotInfo[], meta: SyncMeta): boolean {
+  const { baseVersion, baseCreatedAt, lastPushed } = meta
+  const sent = lastPushed?.id ?? baseVersion
+  if (!latest) return lastPushed !== null
+  const before = isOutside(meta) ? FIRST_CHANGE : baseCreatedAt
+  return sent !== null && latest.createdAt < before && !history.some((s) => s.id === sent)
+}
+
 /** `meta` already counts the upload from findUnconfirmed as this device's base. */
 export function decide(
   latest: SyncSnapshotInfo | null,
@@ -80,13 +96,15 @@ export function decide(
   local: LocalData,
 ): Decision {
   const { deviceId, baseVersion, baseCreatedAt, changedAt, lastPushed } = meta
-  // What this device sent last could not beat the latest (cannotBeat), so its data is not what its base has become.
-  const isOutside = lastPushed !== null && lastPushed.id !== baseVersion
   // The hub has made the base the latest again since: as if the owner had changed it then (D-70).
   const isChosen = latest?.id === baseVersion && latest.createdAt > baseCreatedAt
   // Nobody else pushed since this device did (or the other device has the very same data).
-  if (!latest || (latest.id === baseVersion && !isOutside && !isChosen) || latest.checksum === local.checksum)
+  if (!latest || (latest.id === baseVersion && !isOutside(meta) && !isChosen) || latest.checksum === local.checksum)
     return { type: 'push' }
+  const nothingToLose = local.disposable || (local.empty && changedAt === null)
+  // Still what this device last sent or fetched: nobody changed it here.
+  const untouched = local.checksum === lastPushed?.checksum
+  if (isWiped(latest, history, meta) && (untouched || !nothingToLose)) return { type: 'push' }
   const isFirstData = local.disposable || local.empty || meta.fresh
   // Data of unknown age from before the first sync still beats what an app created by itself on another device.
   if (baseVersion === null && !isFirstData && latest.createdAt < FIRST_CHANGE) return { type: 'push' }
@@ -111,11 +129,8 @@ export function decide(
   const isOwners = unsent || local.changedWhileOpening
   if (isOwners && baseVersion !== null && isRewrite(baseCreatedAt, latest.createdAt)) return { type: 'push' }
 
-  const nothingToLose = local.disposable || (local.empty && changedAt === null)
   // Also when the same bytes are in the history: that row may be the next one pruned.
   const archive = (unsent || same.length === 0) && !nothingToLose
-  // Still what this device last sent or fetched: nobody changed it here, the history has only outgrown it.
-  const untouched = local.checksum === lastPushed?.checksum
   const unexplained = archive && !untouched && (baseVersion === null || !local.wroteWhileOpening)
   return {
     type: 'restore',

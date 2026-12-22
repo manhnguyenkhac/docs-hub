@@ -144,8 +144,45 @@ function changeLines(plan: VersionPlan, limit: number): string[] {
     ...itemLines(changed, '  ~ ', limit),
     ...itemLines(removed, '  - ', limit),
     ...(plan.metaChanges.length > 0 ? [`Thông tin đổi: ${plan.metaChanges.join(', ')}`] : []),
+    ...exclusionLines(plan, limit),
   ]
 }
+
+/** What the hub does when `syncExclude` gets longer. */
+export const COPIES_DELETED_TEXT =
+  'Hub xoá mọi bản dữ liệu của trang đang giữ vì các bản đó còn chứa phần trên; không hoàn tác được. Thiết bị gửi lại phần được phép khi mở trang. Bản đã sao lưu trong repo docs-hub-backup không bị xoá.'
+
+/** What becomes of data that was only on the devices once it is synced like the rest. */
+const NAMES_REMOVED_TEXT =
+  'Từ lúc đó các thiết bị dùng chung phần này: thiết bị mở trang sau nhận giá trị của thiết bị đã gửi trước, giá trị riêng của nó chỉ còn trong lịch sử dữ liệu của trang.'
+
+/** What the new version changes about the data that is never uploaded, and what that does on the hub. */
+function exclusionLines({ exclusions, meta }: VersionPlan, limit: number): string[] {
+  const { added, removed, kept, deletesCopies, isPaused } = exclusions
+  const names = (title: string, list: string[]) => (list.length > 0 ? [title, ...itemLines(list, '  · ', limit)] : [])
+  return [
+    ...names('Dữ liệu từ nay chỉ nằm trên thiết bị (thêm vào syncExclude):', added),
+    ...(deletesCopies ? [COPIES_DELETED_TEXT] : []),
+    ...names('Bản này không ghi các tên sau nhưng hub vẫn giữ trong syncExclude:', kept),
+    ...(kept.length > 0
+      ? ['Muốn bỏ hẳn một tên: đăng một bản tắt đồng bộ ("sync": false) đã không còn tên đó, rồi mới đăng bản bật lại.']
+      : []),
+    ...names('Không còn trong syncExclude, sẽ được gửi lên hub khi trang đồng bộ lại:', removed),
+    ...(removed.length > 0 ? [NAMES_REMOVED_TEXT] : []),
+    ...(isPaused && meta.sync
+      ? [
+          'Đồng bộ của trang đang tạm dừng vì page.json trên hub thiếu tên trong syncExclude. Bản này ghi lại đủ tên nên đồng bộ chạy lại sau khi deploy.',
+        ]
+      : []),
+  ]
+}
+
+/** The names the hub has kept that the plan did not know of; null when there is none. */
+export function keptExclusionsResult({ exclusions }: VersionPlan, kept: readonly string[] = []): string | null {
+  const unknown = kept.filter((name) => !exclusions.kept.includes(name))
+  return unknown.length > 0 ? `Hub vẫn giữ trong syncExclude: ${itemLines(unknown, '', MAX_KEPT).join(', ')}.` : null
+}
+const MAX_KEPT = 20
 
 const warningLines = ({ warnings }: VersionPlan, verb: string, limit: number): string[] =>
   warnings.length > 0

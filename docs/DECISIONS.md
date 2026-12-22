@@ -873,3 +873,57 @@
   - Trình duyệt bị tắt trong khoảng 2 giây sau khi sửa: dữ liệu còn trên máy nhưng mất thời điểm sửa, nên có thể thua một bản cũ hơn. Nó vẫn vào lịch sử.
   - Khôi phục để lại bản sao đầy đủ của dữ liệu trên mọi máy mà chủ mở trang. Đăng xuất không xoá bản sao đó.
 - **Theo dõi:** chưa thử trên iPhone và Android thật, và với snapshot gần 20 MB (T5.5, T6.3).
+
+### D-74 · Trang khai dữ liệu không đồng bộ trong `page.json` (T5.6, 22/12/2026)
+
+- **Trạng thái:** chủ sở hữu duyệt trường mới ngày 22/12/2026. Chưa trang nào khai `syncExclude` cho tới khi xong "Thứ tự triển khai" ở dưới.
+- **Phạm vi:** chỉ P1, P5 và P7 có thể cần trường này. P3 thành trang chỉ đọc và P8 không cần đồng bộ (chủ quyết định 22/12/2026), nên cả hai không bật `sync`. Trang có mã PIN hay khoá riêng phải khai tên trước hoặc cùng lúc bật `sync: true`.
+- **Bối cảnh:** `sync.js` chép toàn bộ localStorage và IndexedDB của trang. Danh sách loại trừ mặc định chỉ biết các SDK đăng nhập phổ biến (D-45); trang có mã PIN hay khoá riêng phải tự khai. Snapshot nằm trong D1 và repo sao lưu dưới dạng chữ thường (D-65, D-66). Một `page.json` thiếu tên có thể đến từ tab cũ, CLI cũ, phiên bản cũ hay một lần `git push` quên: hub không phân biệt được quên với cố ý bỏ.
+- **Nguyên tắc:** không chắc thì dừng đồng bộ, không gửi. Trang vẫn chạy, dữ liệu ở lại máy.
+- **Lựa chọn, danh sách:**
+  - **Trường `syncExclude`** (tuỳ chọn): `{ localStorage?: string[], indexedDB?: string[] }`. Mẫu glob, `*` khớp mọi chuỗi, phải khớp trọn tên, phân biệt hoa thường, tối đa 50 mẫu × 200 ký tự mỗi danh sách, so theo Unicode NFC. `{}` cũng như không có trường. Giới hạn, luật giữ tên và cách tính dấu vân tay nằm ở một file, `packages/shared/src/sync-exclude.ts`.
+  - **`prepare-site` ghi danh sách** vào thuộc tính `data-sync-exclude` của thẻ `sync.js` khi `sync: true`, chỉ gồm ký tự ASCII. Không có danh sách thì thẻ giống hệt trước. Thẻ `sync.js` thứ hai trong cùng trang không chạy.
+  - **Bản có `sync: true` không bỏ được tên nào.** Danh sách có hiệu lực là hợp của danh sách hub đang giữ, danh sách trong `page.json` hiện tại và danh sách mới gửi lên, dù thay đổi đến bằng đường nào và dù trước đó trang có đồng bộ hay không.
+  - **Bỏ một tên:** đăng một bản `sync: false` mà danh sách đã không còn tên đó, rồi mới đăng bản bật lại. Khôi phục phiên bản không bao giờ bỏ tên, kể cả khi bản cũ tắt `sync`: bản cũ không biết những tên thêm sau nó. Bỏ tên rồi thì phần đó thành dữ liệu chung của các thiết bị; CLI và MCP nói điều này.
+  - **Đăng, sửa thông tin và khôi phục qua hub** (form, CLI, MCP): hub tự ghi danh sách hợp vào `page.json` và nêu các tên được giữ (`keptExclusions`).
+  - **`git push` thiếu tên:** danh mục giữ danh sách hợp, trang đã deploy mang danh sách ngắn hơn, gate thấy hai dấu vân tay khác nhau và trả `412`. Màn hình của trang nói tên nào thiếu; lưu lại form thông tin là đủ, không cần đổi gì.
+- **Lựa chọn, bản dữ liệu hub đang giữ:**
+  - **Thêm tên thì hub xoá mọi snapshot của trang**, kể cả lượt tải lên dở dang, dù `sync` bật hay tắt. Trang có snapshot hoàn chỉnh thì hub hỏi trước: `409 copies_deletion_required` kèm các tên, chưa ghi gì; gửi lại với `deleteCopiesFor` đủ các tên đó thì hub làm. Form sửa thông tin, hộp thoại khôi phục, CLI (`--delete-copies`) và MCP (`allowDeletingCopies`, đúng từng tên) hỏi chủ; form đăng trang và nút lưu trữ chỉ sang form sửa thông tin. Không hỏi khi giao trang cho khách khác, vì dữ liệu của khách cũ bị xoá trong mọi trường hợp, và không hỏi về tên `page.json` đã có sẵn. Hub mất ghi chép về danh sách của trang thì hỏi về **mọi** tên.
+  - **`git push` thêm tên thì hub xoá mà không hỏi**: lúc hub biết thì commit đã nằm trên `main`. Danh sách ngắn đi thì hub không xoá gì.
+  - **Bản sao trong `docs-hub-backup` vẫn còn** sau khi hub xoá; mọi chỗ hỏi đều nói rõ. Sao lưu hỏi lại D1 trước khi dời `main` của repo đó: snapshot đã bị xoá thì không commit.
+  - **Sau khi xoá, các thiết bị gửi lại phần được phép**, với thời điểm sửa cũ, nên thiết bị có dữ liệu mới nhất vẫn thắng dù mở sau.
+- **Lựa chọn, gate:**
+  - **Gate từ chối trang dùng danh sách khác với hub.** `sync.js` gửi dấu vân tay của danh sách (16 ký tự hex) khi hỏi trạng thái và trong từng chunk. Khác với dấu hub đang giữ thì `412 exclude_changed`: đồng bộ tắt trong lượt mở đó, thời điểm sửa vẫn được ghi.
+  - **Mọi trang bật `sync` có một hàng `sync:exclude:<slug>` trong `kv_cache`, kể cả khi danh sách trống.** Không có hàng, hoặc hàng không đọc được, thì gate cũng trả `412`. Nhờ vậy `kv_cache` bị xoá trắng không mở đường cho một trang mở từ HTML cũ gửi phần đã khai.
+  - **Hàng bị mất tự trở lại.** Lượt đối soát so lại mọi trang (con trỏ HEAD cũng nằm trong `kv_cache`, nên mất cùng lúc) đọc `page.json` của trang bật `sync` mà thiếu hàng rồi ghi lại hàng, tối đa 10 trang mỗi lượt. Nó không đổi phiên bản, không đổi thời điểm cập nhật và **không xoá snapshot**: tên của phiên bản này đã được xử lý khi nó vào danh mục, và thiếu hàng thì gate không nhận thêm gì.
+  - **Hai khoá đổi tên:** `catalog:content-head:2` và `catalog:invalid-trees:2`. Hub cũ coi `page.json` có trường mới là sai và nhớ lại điều đó; với khoá mới, hub so lại mọi trang một lần, đọc lại những `page.json` từng bị coi là sai và ghi hàng cho các trang đã bật `sync` từ trước. Hai hàng cũ không ai đọc nữa.
+- **Lựa chọn, trang bị xoá rồi trở lại:**
+  - **Trang bị xoá khỏi repo để lại danh sách của nó.** Khôi phục một phiên bản ghi các tên đó lại vào `page.json`. Trang trở lại bằng `git push` mà thiếu tên thì dừng đồng bộ cho tới khi `page.json` ghi các tên đó, hoặc có một bản tắt `sync` trước. Thiết bị chọn "Giữ dữ liệu" vì vậy không gửi phần đã khai.
+  - **Trang tạo lại qua hub** bắt đầu với danh sách của chính nó, ghi đè danh sách để lại. Sau đó khôi phục một phiên bản của trang trước thì hub không còn nhớ tên cũ: phải tự xem lại danh sách.
+  - **Sau khi trang bị đặt lại**, thiết bị được hỏi cả khi thứ còn lại trên máy chỉ là dữ liệu bị danh sách của trang loại trừ. "Xoá khỏi máy này" xoá cả phần đó, chỉ giữ nơi SDK đăng nhập để token.
+- **Chi phí:**
+  - Phần bị loại trừ không có bản sao nào ngoài thiết bị: mất máy là mất.
+  - Thêm một tên là mất toàn bộ lịch sử dữ liệu của trang trên hub (tới 30 bản). Bỏ một tên cần hai lần đăng.
+  - Mỗi trang bật `sync` thêm 1 hàng `kv_cache`. Mỗi lần đăng qua hub thêm 2 câu đọc D1; mỗi lượt cập nhật danh mục thêm 1 câu đọc và 1 câu ghi (3 câu khi có trang khai danh sách) trong batch cũ. Gate đọc hàng này trong câu lệnh đang có.
+  - `sync.js` dài 41.068 byte (khoảng 15,4 KB gzip); trần trong test là 44.000 và 16.384 byte.
+- **Đã loại:** `{}` nghĩa là "bỏ hết" (form và CLI lược bỏ object trống); để CLI và MCP tự giữ danh sách (CLI cũ thì không giữ); cột mới trong `pages` (cần migration); lọc phần bị loại trừ khỏi snapshot cũ (tới 20 MB, không đọc nổi trong 10 ms CPU); coi trang không có hàng là trang chưa từng có danh sách (mất `kv_cache` là lộ).
+- **Chấp nhận:**
+  - **Tên dữ liệu không phải là bí mật.** Tên nằm trong `page.json` và trong thẻ `sync.js` của mọi file HTML. Giao trang cho khách khác thì tên dữ liệu của khách cũ (không có giá trị nào) vẫn còn ở cả hai chỗ, và người xem của khách mới đọc được chúng trong mã nguồn trang. Vì vậy không đặt tên khách hay thông tin riêng vào tên khoá. Muốn tên biến mất thì phải bỏ tên như ở trên, và khi đó phần ấy trên các thiết bị không còn được loại trừ.
+  - **`kv_cache` bị xoá trắng:** không có code nào làm việc này, chỉ xảy ra khi có người sửa D1 bằng tay, nên **đừng xoá tay bảng `kv_cache`**. Mọi trang bật `sync` dừng đồng bộ tới lượt đối soát kế tiếp (cron 15 phút hoặc một lần push), và snapshot của trang không đổi trong lượt đó còn nguyên. Những thứ không tự trở lại:
+    - tên mà một `git push` trước đó đã quên, danh sách của trang đã bị xoá khỏi repo, và danh sách của trang đang tắt `sync` (bản bật `sync` sau đó mà thiếu tên thì không bị chặn);
+    - nếu một `git push` đổi trang trước khi hàng trở lại: bản quên tên thì tên đó mất và phần đã khai có thể bị gửi lên; bản còn đủ tên thì mọi tên bị coi là mới, nên hub xoá các bản dữ liệu mà không hỏi. Đăng qua hub trong lúc đó thì hub hỏi về mọi tên trước;
+    - dấu đặt lại của trang (`sync:reset:<slug>`): thiết bị chưa mở trang từ lần đặt lại đó sẽ không được hỏi, và gửi lên dữ liệu của trang trước, trừ phần đã khai.
+  - Chỉ mất các hàng `sync:exclude:*` mà con trỏ HEAD còn (sửa D1 bằng tay) thì các trang dừng đồng bộ tới lần đổi kế tiếp trên `main`.
+  - Trang có `page.json` sai ở bản mới nhất thì hàng chưa ghi lại được: trang dừng đồng bộ cho tới khi `page.json` được sửa.
+  - Trang tạo lại qua hub mà hub ghi danh mục lỗi sau khi dời `main`: lượt đối soát coi đó là trang cũ trở lại, nên trang dừng đồng bộ và hiện tên cũ là thiếu, cho tới khi chủ lưu form thông tin hoặc đăng một bản tắt `sync` trước.
+  - Một bản `sync: false` thiếu tên thì bỏ tên đó, dù là cố ý hay do CLI cũ không biết trường này. Trước khi bật lại `sync` nên xem lại danh sách.
+  - Hai lần `git push` (tắt rồi bật) giữa hai lượt đối soát thì hub chỉ thấy bản cuối và giữ tên cũ: trang dừng đồng bộ, không lộ gì.
+  - **`deleteCopiesFor` không chứng minh rằng chủ đã đồng ý.** Ai có token API ghi được trang thì cũng gửi được nó. Câu hỏi chặn việc xoá do vô ý, không chặn người cố ý; người đó vốn cũng thêm được tên bằng `git push`.
+  - **Sau khi hub xoá snapshot, dữ liệu không rõ tuổi mang giờ hiện tại** (vài chữ gõ trên máy mới, máy chưa đồng bộ lần nào). Nó có thể thắng một bản sửa thật trước đó; bản thua vào lịch sử, không mất.
+  - Máy chỉ còn đúng khoá vừa được thêm vào danh sách, vì chủ đã xoá phần khác và đã gửi: sau khi hub xoá snapshot, dữ liệu cũ của máy khác trở lại máy này.
+  - Khôi phục đang ghi dở trên một máy đúng lúc một bản `git push` quên tên được deploy: lần mở sau làm nốt theo danh sách ngắn hơn, nên phần từng bị loại trừ trên máy đó bị xoá.
+  - Snapshot bị xoá đúng giữa lần sao lưu hỏi D1 cuối cùng và lúc GitHub dời `main` vẫn vào repo sao lưu. Bản đã commit còn trong lịch sử Git, và ở `snapshots/<slug>/latest` cho tới lần chép kế tiếp.
+  - Bản dữ liệu đầu tiên của trang tới đúng lúc hub đang ghi commit có thêm tên thì bị xoá mà không hỏi; thiết bị gửi lại ở lần mở sau.
+  - Từ lúc đổi danh sách tới khi deploy xong, trang không đồng bộ. Deploy hỏng, hoặc trang có service worker riêng còn trả HTML cũ, thì đồng bộ tắt cho tới khi trang mới được tải. Tab đang mở không có thông báo.
+- **Thứ tự triển khai:** deploy hub → đợi một lượt cron (15 phút) để hub ghi hàng cho các trang đã bật `sync` → đưa gate mới tới mọi trang → kiểm từng trang có `sync: true` đã chạy gate mới (`docs/SETUP.md`, "Cập nhật về sau", bước 8) → mới khai `syncExclude` đầu tiên. Gate cũ không so danh sách: khai tên cho một trang còn chạy gate cũ thì hub xoá các bản dữ liệu, nhưng trang lại gửi phần vừa khai lên, và lần deploy đúng về sau không xoá nó nữa. Lỡ gặp thì sau khi deploy đúng, thêm một tên bất kỳ chưa dùng: hub xoá các bản dữ liệu thêm lần nữa. Hub không tự kiểm được bước này vì báo cáo deploy không có phiên bản gate.
+- **Theo dõi:** chưa thử với gate thật trên Cloudflare, một lượt deploy thật và repo sao lưu thật; chưa đo CPU trên production của webhook, của commit và của gate sau khi thêm phần này (T3.7). Repo nội dung còn cần schema mới và hướng dẫn trong `pages/README.md`.

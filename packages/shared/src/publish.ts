@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { PageMetaSchema } from './page-meta.ts'
 import { PUBLISH_MAX_FILES, SITE_MAX_FILE_BYTES } from './site-check.ts'
 import { isValidSlug } from './slug.ts'
+import { SYNC_EXCLUDE_MAX_PATTERN_LENGTH, SYNC_EXCLUDE_MAX_PATTERNS } from './sync-exclude.ts'
 
 // Contract of the publish API (T4.1, T4.2), for the owner's session or an API token of scope `pages:write`:
 //   POST /api/publish/blobs    body { content: <base64>, encoding: 'base64' } streamed to GitHub → BlobResponse
@@ -11,8 +12,11 @@ import { isValidSlug } from './slug.ts'
 // not let the hub move main: a rule of the repo; nothing was written), 422 unknown_blob, and 503 github_not_configured,
 // 502 github_error, 429 github_busy (with Retry-After) as everywhere. `invalid_site` also carries `error.problems`
 // (SiteProblem[]). 409 customer_change_required (the customer changes and `customerChange` is missing; nothing was
-// written) carries `error.customer` (CustomerNames). Errors of a blob: 411 length_required, 413 payload_too_large, 415 unsupported_media_type, and
-// 502 github_error for anything GitHub or the connection refused: send it again.
+// written) carries `error.customer` (CustomerNames). 409 copies_deletion_required (the page excludes more from now on
+// and `deleteCopiesFor` lacks a name; nothing was written) carries `error.exclusions`, those names. 409
+// too_many_exclusions: with the names that stay (keptExclusions) the list does not fit into page.json. Errors of a blob:
+// 411 length_required, 413 payload_too_large, 415 unsupported_media_type, and 502 github_error for anything GitHub or the
+// connection refused: send it again.
 
 /** Largest body of one blob request: a 25 MiB file in base64 plus the JSON around it. */
 export const PUBLISH_MAX_BLOB_BODY_BYTES = Math.ceil(SITE_MAX_FILE_BYTES / 3) * 4 + 1024
@@ -49,6 +53,16 @@ export type CustomerNames = z.infer<typeof CustomerNamesSchema>
 const CUSTOMER_NAME = z.string().max(100).nullable()
 export const ShownCustomerSchema = z.strictObject({ from: CUSTOMER_NAME, to: CUSTOMER_NAME })
 
+/**
+ * `deleteCopiesFor` of a request that makes a version: new names on the page's `syncExclude`, as excludedNames() writes
+ * them, for which the owner agreed that the hub deletes every copy of the page's data that it keeps. Those copies still
+ * hold what the names stand for. Needed when there are such copies; the ones in the backup repo stay in any case. A
+ * `git push` cannot be asked: there the copies go.
+ */
+export const DeleteCopiesForSchema = z
+  .array(z.string().max(SYNC_EXCLUDE_MAX_PATTERN_LENGTH + 20))
+  .max(2 * SYNC_EXCLUDE_MAX_PATTERNS)
+
 export const PublishCommitSchema = z.strictObject({
   slug: z.string().refine(isValidSlug),
   meta: PageMetaSchema,
@@ -69,5 +83,6 @@ export const PublishCommitSchema = z.strictObject({
   note: z.string().trim().max(200).optional(),
   customerChange: CustomerChangeSchema.optional(),
   customer: ShownCustomerSchema.optional(),
+  deleteCopiesFor: DeleteCopiesForSchema.optional(),
 })
 export type PublishCommit = z.input<typeof PublishCommitSchema>

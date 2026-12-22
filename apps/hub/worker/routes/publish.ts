@@ -47,7 +47,7 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/commit', async (c) => {
     const body = await jsonBody(c.req.raw, PublishCommitSchema, MAX_COMMIT_BODY_BYTES)
-    const { slug, meta, files, baseTree, note, customerChange, customer } = body
+    const { slug, meta, files, baseTree, note, customerChange, customer, deleteCopiesFor } = body
     const problems = checkSiteFiles(files, meta)
     if (problems.length > 0) throw new ContentError('invalid_site', { problems })
 
@@ -61,17 +61,18 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
         message: hubCommitMessage('publish', slug, note || meta.title),
         customerChange,
         customer,
+        deleteCopiesFor,
         check(current) {
           if (baseTree === null && current) throw new ContentError('slug_taken')
           if (baseTree !== null && !current) throw new ContentError('page_not_found')
           if (baseTree !== null && current?.tree !== baseTree) throw new ContentError('page_changed')
         },
-        async entries() {
+        async entries(_current, _tip, _before, written) {
           const site = files.map(({ path, sha }) => ({ path, mode: '100644', type: 'blob', sha }) as const)
           try {
             // Made from nothing, so files of the old version that are not listed are gone.
             const sha = await repo.createTree(site)
-            return [pageJsonEntry(slug, meta), { path: `pages/${slug}/site`, mode: '040000', type: 'tree', sha }]
+            return [pageJsonEntry(slug, written), { path: `pages/${slug}/site`, mode: '040000', type: 'tree', sha }]
           } catch (error) {
             // The paths were checked above: what is left to refuse is a blob the repo does not have.
             throw isRefused(error) ? new ContentError('unknown_blob') : error

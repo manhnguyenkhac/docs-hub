@@ -1,4 +1,4 @@
-import { PAGE_TYPES, type PageMeta, PageMetaSchema } from '@docs-hub/shared'
+import { excludedNames, PAGE_TYPES, type PageMeta, PageMetaSchema } from '@docs-hub/shared'
 import { z } from 'zod'
 import { HubToolError, UsageError } from './errors.ts'
 
@@ -57,9 +57,13 @@ export function resolveMeta(current: PageMeta | null, pageJson: unknown, overrid
   return result.data
 }
 
-/** Names of the fields that differ between two versions of the metadata. */
+/** Names of the fields that differ between two versions of the metadata. The order of an exclusion list means nothing. */
 export function changedFields(before: PageMeta, after: PageMeta): string[] {
-  const values = (meta: PageMeta): Record<string, unknown> => ({ ...meta, $schema: undefined })
+  const values = (meta: PageMeta): Record<string, unknown> => ({
+    ...meta,
+    $schema: undefined,
+    syncExclude: excludedNames(meta.syncExclude),
+  })
   const [a, b] = [values(before), values(after)]
   return [...new Set([...Object.keys(a), ...Object.keys(b)])]
     .filter((field) => JSON.stringify(a[field]) !== JSON.stringify(b[field]))

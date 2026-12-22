@@ -46,6 +46,8 @@ const COPIES: Copy[] = [
 
 interface Hub {
   sync: boolean
+  /** Names on the list of what is never uploaded that page.json has lost. */
+  missingExclusions?: string[]
   copies: Copy[]
   /** Ids sent to `use`. */
   used: number[]
@@ -64,6 +66,7 @@ async function openPage(page: Page, options: Partial<Hub> = {}): Promise<Hub> {
   const hub: Hub = { sync: true, copies: [...COPIES], used: [], ...options }
   const saved = () => ({
     sync: hub.sync,
+    missingExclusions: hub.missingExclusions,
     snapshots: hub.copies.map((copy, index) => ({
       backedUp: false,
       ...copy,
@@ -256,8 +259,27 @@ test('keeps the copies of a page whose sync is off, and says that devices get no
   await openPage(page, { sync: false })
   await expect(section(page)).toContainText('Trang đang tắt đồng bộ')
   await reuseButton(copies(page).nth(1)).click()
-  await expect(dialog(page)).toContainText('chỉ nhận bản này sau khi trang bật lại đồng bộ')
+  await expect(dialog(page)).toContainText('chỉ nhận bản này sau khi trang đồng bộ lại')
   await expect(dialog(page)).not.toContainText('lần mở trang tiếp theo')
+})
+
+test('says why the sync is paused when page.json has lost names, and what to do', async ({ page }) => {
+  const missingExclusions = ['localStorage:pin']
+  await openPage(page, { missingExclusions })
+  await expect(section(page)).toContainText('Đồng bộ của trang đang tạm dừng')
+  await expect(section(page).getByRole('listitem').filter({ hasText: 'pin (khoá localStorage)' })).toBeVisible()
+  await expect(section(page)).toContainText('bấm “Sửa thông tin” rồi “Lưu thông tin”')
+  await expect(section(page)).not.toContainText('bản sửa sau được dùng')
+  await expect(copies(page)).toHaveCount(3)
+  await reuseButton(copies(page).nth(1)).click()
+  await expect(dialog(page)).toContainText('chỉ nhận bản này sau khi trang đồng bộ lại')
+  const width = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth] as const)
+  expect(width[0]).toBeLessThanOrEqual(width[1])
+
+  await openPage(page, { missingExclusions, copies: [] })
+  await expect(section(page)).toContainText('Đồng bộ của trang đang tạm dừng')
+  await expect(section(page)).toContainText('Chưa có bản nào.')
+  await expect(section(page)).not.toContainText('Bản đầu tiên được gửi lên')
 })
 
 test('shows that it is loading, that there is no copy yet, and what went wrong', async ({ page }) => {

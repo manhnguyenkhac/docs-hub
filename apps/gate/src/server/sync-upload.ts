@@ -5,6 +5,7 @@ import * as z from '@docs-hub/shared/zod-mini'
 import {
   SYNC_CHUNK_MAX_BYTES,
   SYNC_DEVICE_ID_PATTERN,
+  SYNC_EXCLUDE_CHANGED_STATUS,
   SYNC_MAX_CHUNKS,
   SYNC_MAX_PAYLOAD_BYTES,
   SYNC_META_HEADER,
@@ -45,6 +46,7 @@ const metaSchema = z
     createdAt: count(0),
     edited: z.boolean(),
     reset: count(0),
+    exclude: z.optional(z.string().check(z.regex(/^[0-9a-f]{16}$/))),
     reason: z.enum(SYNC_PUSH_REASONS),
   })
   .check(z.refine((meta) => meta.idx < meta.count && meta.chunkSize <= meta.size))
@@ -81,7 +83,7 @@ async function readText(request: Request, meta: SyncUploadMeta): Promise<string 
   }
 }
 
-const refused = (status: 400 | 409 | 413 | 503 | 507, error: string) => json(status, { v: 1, error })
+const refused = (status: 400 | 409 | 412 | 413 | 503 | 507, error: string) => json(status, { v: 1, error })
 const answer = (status: 200 | 201 | 202, body: SyncUploadResponse) => json(status, body)
 
 /** Every chunk of one upload describes the same snapshot. */
@@ -101,6 +103,8 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
 
   const page = await readSnapshots(db, slug, now)
   if (!page) return notFound(request, config.hubOrigin)
+  // Its list is not the page's: the snapshot can hold what must never be uploaded, or lack what may be.
+  if ((meta.exclude ?? '') !== page.exclude) return refused(SYNC_EXCLUDE_CHANGED_STATUS, 'exclude_changed')
   // The device has not heard yet that the page was reset: its data is the earlier page's, perhaps another customer's.
   if (meta.reset < page.reset) return refused(409, 'page_reset')
   const isLast = meta.idx === meta.count - 1

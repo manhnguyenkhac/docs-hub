@@ -1,5 +1,12 @@
-import { type Db, eq, kvCache, or, pages, pageVersions, type VersionSource } from '@docs-hub/db'
-import { type CustomerNames, type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-hub/shared'
+import { type Db, eq, kvCache, or, pages, pageVersions, sql, type VersionSource } from '@docs-hub/db'
+import {
+  type CustomerNames,
+  excludedNames,
+  type PageMeta,
+  PageMetaSchema,
+  SYNC_RESET_PREFIX,
+  viFold,
+} from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
@@ -13,6 +20,13 @@ import {
   type Statement,
   slugOfNote,
 } from './customer.ts'
+import {
+  type CatalogExclusions,
+  dropEmptyLists,
+  heldExclusions,
+  LACKS_LIST,
+  takeOverExclusions,
+} from './sync-exclude.ts'
 
 // Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
 // runs it now; the 15-minute cron (T2.5) runs the same function. It always reads HEAD instead of trusting a webhook
@@ -22,13 +36,17 @@ import {
 // number of pages (rows travel as one JSON parameter read by json_each). The writes are plain SQL on the D1 binding:
 // the query builder's per-statement cost dominated the first measurement (D-48).
 
-/** kv_cache key of the last commit whose pages were all processed (never expires, D-41). */
-export const CONTENT_HEAD_KEY = 'catalog:content-head'
+/**
+ * kv_cache key of the last commit whose pages were all processed (never expires, D-41). The version at the end, here and
+ * below, goes up whenever page.json gets a field: a hub that did not know it has called such a page.json invalid, and
+ * this one must read it again.
+ */
+export const CONTENT_HEAD_KEY = 'catalog:content-head:2'
 /**
  * kv_cache key of the folders whose page.json was invalid, as { slug: treeSha }. They are skipped until their folder
  * changes, so invalid pages that sort first can never hold back the others or the head pointer (D-48).
  */
-export const INVALID_TREES_KEY = 'catalog:invalid-trees'
+export const INVALID_TREES_KEY = 'catalog:invalid-trees:2'
 /**
  * page.json reads per run. CPU, not the 50 subrequests, sets it: 20 pages measured about 9 ms, 10 pages leave room
  * (D-48). Pages beyond it wait for the next push or the cron.
@@ -104,6 +122,7 @@ function catalogRow(dir: PageDir, meta: PageMeta, source: VersionSource) {
     entry: meta.entry,
     spa: meta.spa,
     sync: meta.sync,
+    excluded: excludedNames(meta.syncExclude),
   }
 }
 
@@ -281,6 +300,8 @@ export interface HubCommit {
   meta: PageMeta
   /** The commit made the page: whatever the catalog still holds under its slug belongs to an earlier page. */
   created: boolean
+  /** The page folder is new, also when its slug is one that the catalog knows: the list of an earlier page is not its. */
+  isNewFolder?: boolean
   /** The owner gave the page to another customer: what the one before left goes, whatever the catalog says by now. */
   transferred?: boolean
   /** The change of customer the commit made, if any: its notes go once the catalog holds the new name. */
@@ -298,16 +319,19 @@ export interface HubCommit {
  */
 export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<{ reset: boolean }> {
   const { slug, commit, treeSha, message, meta, created, transferred = false, seen, names = null } = change
+  const isNewFolder = change.isNewFolder ?? created
   const row = { ...catalogRow({ slug, treeSha }, meta, 'hub'), ...(seen !== undefined && { seen }) }
   const json = JSON.stringify([row])
   // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it. A row
   // written by a newer commit meanwhile is left as it is, but the owner's word about this one still counts.
   const state = (await compareCustomers(db, [row], now)).get(slug)
+  const held = isNewFolder ? new Map() : await heldExclusions(db, [slug])
   const reset = transferred || (state !== undefined && (state === 'reassigned' || (state !== 'written' && created)))
   await runBatch(db, [
     upsertVersions(commit, message, json),
     upsertPages(commit, now, json),
     ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
+    ...(await takeOverExclusions([row], held)),
     // Without the pointer the next webhook or cron compares every page with HEAD again: a write lost or skipped here
     // gets repaired.
     deleteKeys([CONTENT_HEAD_KEY]),
@@ -343,7 +367,13 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
     // The tree SHA each catalog row was built from; null when the row has no version yet. updated_at tells whether the
     // hub has written a row by the time this run writes it.
     db
-      .select({ slug: pages.slug, customer: pages.customer, treeSha: pageVersions.treeSha, updatedAt: pages.updatedAt })
+      .select({
+        slug: pages.slug,
+        customer: pages.customer,
+        treeSha: pageVersions.treeSha,
+        updatedAt: pages.updatedAt,
+        lacksList: sql<number>`${sql.raw(LACKS_LIST)}`,
+      })
       .from(pages)
       .leftJoin(pageVersions, eq(pageVersions.id, pages.currentVersionId)),
   ])
@@ -366,7 +396,9 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   }
   const knownInvalid = parseInvalidTrees(invalidTrees[0]?.value)
   const present = new Set(dirs.map((dir) => dir.slug))
-  const changed = dirs.filter((dir) => catalog.get(dir.slug) !== dir.treeSha).sort(bySlug)
+  // Also a page that does not sync because the row of its list is gone (sync-exclude.ts): only page.json has the names.
+  const lacksList = new Set(known.filter((row) => row.lacksList).map((row) => row.slug))
+  const changed = dirs.filter((dir) => catalog.get(dir.slug) !== dir.treeSha || lacksList.has(dir.slug)).sort(bySlug)
   const skipped = changed.filter((dir) => knownInvalid[dir.slug] === dir.treeSha)
   const pending = changed.filter((dir) => knownInvalid[dir.slug] !== dir.treeSha)
   const batch = pending.slice(0, maxPages)
@@ -374,6 +406,7 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
 
   const texts = await Promise.all(batch.map((dir) => repo.readPageJson(head.sha, dir.slug)))
   const rows: (ReturnType<typeof catalogRow> & { seen: number | null })[] = []
+  const repairs: (CatalogExclusions & { seen: number | null })[] = []
   const invalid: string[] = []
   // Still-invalid folders stay remembered; a folder that changed, was fixed or is gone drops out.
   const nextInvalid: Record<string, string> = {}
@@ -382,7 +415,10 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   const hubSlug = hubCommitSlug(head.message)
   for (const [index, dir] of batch.entries()) {
     const meta = parsePageMeta(texts[index] ?? null)
-    if (meta) {
+    if (meta && catalog.get(dir.slug) === dir.treeSha) {
+      const excluded = excludedNames(meta.syncExclude)
+      repairs.push({ ...dir, sync: meta.sync, excluded, isRepair: true, seen: seen.get(dir.slug) ?? null })
+    } else if (meta) {
       rows.push({ ...catalogRow(dir, meta, dir.slug === hubSlug ? 'hub' : 'push'), seen: seen.get(dir.slug) ?? null })
     } else {
       invalid.push(dir.slug)
@@ -412,15 +448,28 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   // The hub may have written only the customer of a page so far (recordCustomer), or write a row in the time between
   // the comparison and this batch: the next run looks at it again.
   if (remaining === 0 && !written) {
-    statements.push(saveHeadIfAllWritten(head.sha, JSON.stringify([...rows, ...goneRows])))
+    statements.push(saveHeadIfAllWritten(head.sha, JSON.stringify([...rows, ...repairs, ...goneRows])))
   }
   if (rows.length > 0) {
     const json = JSON.stringify(rows)
     statements.push(upsertVersions(head.sha, head.message, json), upsertPages(head.sha, at, json))
   }
-  if (removed.length > 0) statements.push(deletePages(JSON.stringify(goneRows)))
+  if (removed.length > 0) {
+    statements.push(deletePages(JSON.stringify(goneRows)), dropEmptyLists(JSON.stringify(removed)))
+  }
   const reset = [...removed, ...reassigned]
   if (reset.length > 0) statements.push(...resetAccess(at, JSON.stringify(reset)))
+  const lists = [...rows, ...repairs]
+  if (lists.length > 0) {
+    // Also what a removed page has left: a push that brings it back may have forgotten the names. A page made anew in the
+    // hub gets its own list from recordHubCommit, also when this run comes first.
+    const held = await heldExclusions(
+      db,
+      lists.map((row) => row.slug),
+      true,
+    )
+    statements.push(...(await takeOverExclusions(lists, held)))
+  }
   // A note is good for one change, and none outlives a page that changed hands or went. A corrected name keeps its
   // note while the row does not hold it (another run wrote an older one in between).
   if (reset.length > 0) statements.push(dropRenames(JSON.stringify(reset)))

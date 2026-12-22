@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { CatalogDeployStatus } from './catalog.ts'
 import { type PageMeta, PageMetaSchema } from './page-meta.ts'
-import { CustomerChangeSchema, ShownCustomerSchema } from './publish.ts'
+import { CustomerChangeSchema, DeleteCopiesForSchema, ShownCustomerSchema } from './publish.ts'
 
 // Contract of the page content API (T4.3–T4.6). All of it needs the owner's session or an API token of scope
 // `pages:write`:
@@ -13,8 +13,8 @@ import { CustomerChangeSchema, ShownCustomerSchema } from './publish.ts'
 //   POST /api/pages/:slug/restore                  Restore → CommitResponse
 // Writes answer 503 github_not_configured, 502 github_error and 429 github_busy (with Retry-After) when GitHub does.
 // Other errors: 404 page_not_found, version_not_found (also a commit outside `main`), blob_not_found; 409 page_changed,
-// head_moved, commit_refused and customer_change_required (as in publish.ts), already_current, invalid_meta and invalid_version (page.json there is
-// missing or broken); 400 bad_request and invalid_site (with `error.problems`, when an edit of `entry`, `spa` or `sync`
+// head_moved, commit_refused, customer_change_required, copies_deletion_required and too_many_exclusions (as in
+// publish.ts), already_current, invalid_meta and invalid_version (page.json there is missing or broken); 400 bad_request and invalid_site (with `error.problems`, when an edit of `entry`, `spa` or `sync`
 // does not fit the files).
 
 const Sha = z.string().regex(/^[0-9a-f]{40}$/)
@@ -27,18 +27,32 @@ export type CatalogVersionSource = 'hub' | 'push' | 'import' | 'app-build'
 
 export interface PageMetaResponse {
   meta: PageMeta
+  /**
+   * Names in force that `syncExclude` of page.json lacks, as after a `git push` that forgot them (keptExclusions). The
+   * page does not sync until page.json has them again: every version that the hub makes puts them back.
+   */
+  missingExclusions?: string[] | undefined
+  /**
+   * page.json has a `syncExclude` that the hub has no note of: `kv_cache` was emptied and the next run of the catalog has
+   * not repaired it yet, or a push has just added the list to a page that never synced. The hub cannot tell which names
+   * its copies were made without, so `deleteCopiesFor` needs every name.
+   */
+  isListUnknown?: true | undefined
+  /** The hub keeps copies of the page's data: a longer `syncExclude` deletes them, so it needs `deleteCopiesFor`. */
+  hasCopies?: true | undefined
   /** Tip of the content repo the page.json was read at. */
   commit: string
   /** Tree SHA of `pages/<slug>` there: send it back as `baseTree` so an edit never overwrites an unseen change. */
   tree: string
 }
 
-/** `customerChange` as in publish.ts. */
+/** `customerChange` and `deleteCopiesFor` as in publish.ts. */
 export const UpdateMetaSchema = z.strictObject({
   meta: PageMetaSchema,
   baseTree: Sha,
   customerChange: CustomerChangeSchema.optional(),
   customer: ShownCustomerSchema.optional(),
+  deleteCopiesFor: DeleteCopiesForSchema.optional(),
 })
 export type UpdateMeta = z.input<typeof UpdateMetaSchema>
 
@@ -51,7 +65,12 @@ export type UpdateMeta = z.input<typeof UpdateMetaSchema>
 export const ACCESS_RESETS = ['done', 'pending'] as const
 export type AccessReset = (typeof ACCESS_RESETS)[number]
 
-export const CommitResponseSchema = z.object({ commit: z.string(), accessReset: z.enum(ACCESS_RESETS).optional() })
+export const CommitResponseSchema = z.object({
+  commit: z.string(),
+  accessReset: z.enum(ACCESS_RESETS).optional(),
+  /** Names that the request left out of `syncExclude` and the hub wrote into page.json all the same (keptExclusions). */
+  keptExclusions: z.array(z.string()).optional(),
+})
 export type CommitResponse = z.infer<typeof CommitResponseSchema>
 
 /** One commit that changed `pages/<slug>`. */
@@ -75,12 +94,16 @@ export interface VersionsResponse {
   nextPage: number | null
 }
 
-/** `customerChange` as in publish.ts, about the customer of the version that is restored. */
+/**
+ * `customerChange` as in publish.ts, about the customer of the version that is restored. `syncExclude` never loses a name
+ * by a restore, whether the page syncs or not: the version may be from before the owner kept something on the device.
+ */
 export const RestoreSchema = z.strictObject({
   commit: Sha,
   customerChange: CustomerChangeSchema.optional(),
   /** The names shown with the question: a restore has no `baseTree`, so this is how the hub sees a change meanwhile. */
   customer: ShownCustomerSchema.optional(),
+  deleteCopiesFor: DeleteCopiesForSchema.optional(),
 })
 export type Restore = z.infer<typeof RestoreSchema>
 

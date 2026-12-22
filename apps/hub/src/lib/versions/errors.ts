@@ -89,6 +89,12 @@ function restoreFailure(error: unknown): string {
     if (error.code === 'customer_change_required') {
       return 'Chưa khôi phục: bản này ghi một khách hàng khác. Bấm Khôi phục ở bản đó để chọn sửa tên hay giao cho khách khác.'
     }
+    if (error.code === 'copies_deletion_required') {
+      return 'Chưa khôi phục: danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) có tên mà hub chưa ghi nhận, nên hub phải xoá các bản dữ liệu đang giữ. Bấm Khôi phục ở bản đó lần nữa để xem câu hỏi và đồng ý.'
+    }
+    if (error.code === 'too_many_exclusions') {
+      return 'Chưa khôi phục: danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) của bản này cộng với danh sách hiện tại dài quá giới hạn. Hãy rút ngắn danh sách hiện tại trước: từ máy tính, đăng một bản tắt đồng bộ với danh sách ngắn hơn, rồi mới đăng bản bật lại.'
+    }
     if (error.code === 'head_moved') {
       return 'Repo nội dung vừa có thay đổi khác nên chưa khôi phục. Xem lại danh sách phiên bản rồi thử lại.'
     }

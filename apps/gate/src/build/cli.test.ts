@@ -94,6 +94,23 @@ describe('runCli', () => {
     expect(io.errors.join('\n')).toContain('--sync-script')
   })
 
+  it('takes the exclusions from page.json, and refuses a list that sync.js would not take', async () => {
+    const script = path.join(root, 'sync.js')
+    await writeFile(script, '')
+    const run = (io: CliIO) =>
+      runCli(['--page', pageDir, '--commit', COMMIT, '--out', outDir, '--sync-script', script], io)
+    await makePage(pageDir, { ...META, sync: true, syncExclude: { sessionStorage: ['pin'] } })
+    const refused = fakeIO()
+    expect(await run(refused)).toBe(1)
+    expect(refused.errors.join('\n')).toContain('syncExclude')
+
+    await makePage(pageDir, { ...META, sync: true, syncExclude: { indexedDB: ['khoá'] } })
+    expect(await run(fakeIO())).toBe(0)
+    expect(await readFile(path.join(outDir, 'index.html'), 'utf8')).toContain(
+      '&quot;indexedDB&quot;:[&quot;kho\\u00e1&quot;]}"></script><title>',
+    )
+  })
+
   it('exits 1 for a folder name that is not a valid slug', async () => {
     const badDir = path.join(root, 'pages', 'Trang_Thu')
     await makePage(badDir, META)

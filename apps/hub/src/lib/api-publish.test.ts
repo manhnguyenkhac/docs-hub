@@ -133,6 +133,26 @@ it('sends what another customer means and reads both names from the refusal', as
   ])
 })
 
+it('sends the names the copies are deleted for and reads them from the refusal', async () => {
+  const exclusions = ['localStorage:pin']
+  const bodies: unknown[] = []
+  vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'copies_deletion_required', message: 'x', exclusions } }, { status: 409 })
+  })
+  const commit = 'c'.repeat(40)
+  await expect(restoreVersion('thu', commit)).rejects.toMatchObject({ exclusions, customer: null })
+  await expect(restoreVersion('thu', commit, null, null, exclusions)).rejects.toBeInstanceOf(ApiError)
+  await expect(updatePageMeta('thu', META, 'tree')).rejects.toMatchObject({ exclusions, customer: null })
+  await expect(updatePageMeta('thu', META, 'tree', null, null, exclusions)).rejects.toBeInstanceOf(ApiError)
+  expect(bodies).toEqual([
+    { commit },
+    { commit, deleteCopiesFor: exclusions },
+    { meta: META, baseTree: 'tree' },
+    { meta: META, baseTree: 'tree', deleteCopiesFor: exclusions },
+  ])
+})
+
 it('passes on what the hub says about the access of a page that changed hands', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ commit: 'c'.repeat(40), accessReset: 'pending' }))
   await expect(updatePageMeta('thu', META, 'tree', 'transfer')).resolves.toEqual({

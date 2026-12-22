@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SyncEventDetail, SyncPushReason, SyncSnapshotInfo } from '../sync-protocol'
+import {
+  SYNC_EXCLUDE_CHANGED_STATUS,
+  type SyncEventDetail,
+  type SyncPushReason,
+  type SyncSnapshotInfo,
+} from '../sync-protocol'
 import { PayloadTooLargeError, SyncCodecError } from './codec'
 import {
   APP_PUSH_INTERVAL_MS,
@@ -32,6 +37,8 @@ interface SetupOptions {
   chunks?: number
   now?: number
   startedEmpty?: boolean
+  /** Something is on the device that only the page's list keeps there. */
+  hasExcluded?: boolean
   restoreTries?: number
   /** Metadata shared with another tab of the same device. */
   sharedMeta?: SyncMeta
@@ -106,6 +113,7 @@ function setup(opts: SetupOptions = {}) {
       steps.push('reload')
     }),
     startedEmpty: async () => opts.startedEmpty ?? false,
+    hasExcluded: async () => opts.hasExcluded ?? false,
     sinceInput: () => (lastInput === null ? Number.POSITIVE_INFINITY : now - lastInput),
     sinceOpen: () => sinceOpen,
     notify: (kind) => notices.push(kind),
@@ -1513,6 +1521,137 @@ describe('a restore that came to nothing', () => {
   })
 })
 
+describe('the hub has deleted every copy, because the page now excludes more', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const T = 1_800_000_000_000
+  /** This device has v0, which was the newest when it was last sent. */
+  const sent = {
+    lastPushed: { checksum: 'sum-v0', id: 9 },
+    baseVersion: 9,
+    baseCreatedAt: T - 1_000,
+  } satisfies Partial<SyncMeta>
+
+  it('data that has not changed is sent again, as old as it is and marked as the only copy; then all is as before', async () => {
+    const t = setup({ now: T, meta: sent })
+    await t.loop.start(enabled)
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true, reason: 'start' }])
+    expect(t.sentAt).toEqual([T - 999])
+    expect(t.meta).toMatchObject({
+      lastPushed: { checksum: 'sum-v0', id: 10 },
+      baseVersion: 10,
+      baseCreatedAt: T - 999,
+    })
+    // What the app writes from now on counts as such again.
+    t.appWrite('v0-app')
+    await t.advance(APP_PUSH_INTERVAL_MS)
+    t.setAnswer(stateOf({ id: 10, createdAt: T - 999, checksum: 'sum-v0', baseVersion: 9 }))
+    await t.loop.flush('hidden')
+    expect(t.uploads[1]).toMatchObject({ checksum: 'sum-v0-app', edited: false })
+    expect(t.notices).toEqual([])
+  })
+
+  it('goes above what a device with older data has sent meanwhile, without a notice', async () => {
+    const older = { id: 12, createdAt: T - 50_000, checksum: 'sum-old', deviceId: 'dev-b', baseVersion: 4 }
+    const t = setup({ now: T, meta: sent })
+    t.setUploadResult(async (id) => ({ ok: true, id, duplicate: false, previous: info(older) }))
+    await t.loop.start(stateOf(older))
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true }])
+    expect(t.sentAt).toEqual([T - 999])
+    expect(t.notices).toEqual([])
+    expect(t.staged).toEqual([])
+  })
+
+  it('the same data sent by a device that knew an older time gets the later one', async () => {
+    const t = setup({ now: T, meta: sent })
+    await t.loop.start(stateOf({ id: 12, createdAt: T - 50_000, checksum: 'sum-v0', deviceId: 'dev-b' }))
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true }])
+    expect(t.sentAt).toEqual([T - 999])
+  })
+
+  it('an upload that fails is tried again on the next visit', async () => {
+    const t = setup({ now: T, meta: sent })
+    t.failUploads({ ok: false, status: 500, disable: false })
+    await t.loop.start(enabled)
+    const next = setup({ now: T, sharedMeta: t.meta })
+    await next.loop.start(enabled)
+    expect(next.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true }])
+  })
+
+  it('an upload that fails is tried again on the same visit too, as what it was', async () => {
+    const older = { id: 12, createdAt: T - 50_000, checksum: 'sum-old', deviceId: 'dev-b', baseVersion: 4 }
+    const words = { startedEmpty: true, lastPushed: { checksum: 'sum-v0', id: 9 } }
+    const appData = { id: 12, createdAt: 1, checksum: 'sum-app', deviceId: 'dev-b' }
+    for (const [meta, state, at] of [
+      [sent, enabled, T - 999],
+      [sent, stateOf(older), T - 999],
+      [words, enabled, 1],
+      [words, stateOf(appData), 2],
+    ] as const) {
+      const t = setup({ now: T, meta })
+      t.failUploads({ ok: false, status: 500, disable: false })
+      t.setAnswer(state)
+      await t.loop.start(state)
+      for (let i = 0; i < 2; i++) {
+        await t.loop.flush('hidden')
+        await t.loop.show()
+      }
+      t.setUploadResult(async (id) => ({ ok: true, id, duplicate: false, previous: state.latest }))
+      await t.loop.flush('hidden')
+      expect(t.uploads.length).toBeGreaterThan(2)
+      expect(t.uploads.every((snap) => snap.checksum === 'sum-v0' && snap.edited)).toBe(true)
+      expect(new Set(t.sentAt)).toEqual(new Set([at]))
+      expect(t.notices).toEqual([])
+      expect(t.meta).toMatchObject({ lastPushed: { checksum: 'sum-v0' }, baseCreatedAt: at })
+    }
+  })
+
+  it('a newer change that arrives before that upload succeeds is not beaten by it', async () => {
+    const t = setup({ now: T, meta: sent })
+    t.failUploads({ ok: false, status: 500, disable: false })
+    await t.loop.start(enabled)
+    const newer = { id: 13, createdAt: T + 1_000, checksum: 'sum-new', deviceId: 'dev-b', baseVersion: null }
+    t.setAnswer(stateOf(newer))
+    await t.loop.show()
+    const before = t.uploads.length
+    await t.loop.flush('hidden')
+    expect(t.uploads).toHaveLength(before)
+    expect(t.notices).toEqual(['newer'])
+  })
+
+  it('words that never could beat the others do not beat them now either: they are sent without a date', async () => {
+    const t = setup({ now: T, meta: { startedEmpty: true, lastPushed: { checksum: 'sum-v0', id: 9 } } })
+    await t.loop.start(enabled)
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true }])
+    expect(t.sentAt).toEqual([1])
+  })
+
+  it('a change back to what was sent before is sent, when the gate does not have that any more', async () => {
+    const other = { id: 12, createdAt: T - 500, checksum: 'sum-b', deviceId: 'dev-b', baseVersion: 11 }
+    const t = setup({ now: T, meta: { ...sent, changedAt: T - 100 } })
+    await t.loop.start(stateOf(other))
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-v0', edited: true }])
+    expect(t.sentAt).toEqual([T - 100])
+  })
+
+  it('a page load that is refused for its old list goes on recording: what the app creates stays the app’s', async () => {
+    const t = setup({ now: T, startedEmpty: true })
+    t.neverUsed()
+    expect(await t.loop.disable(SYNC_EXCLUDE_CHANGED_STATUS)).toBe(true)
+    t.appWrite('sample')
+    await t.advance(PREPARE_DEBOUNCE_MS)
+    expect(t.meta).toMatchObject({ fresh: true, startedEmpty: true, changedAt: null })
+    t.write('typed')
+    await t.advance(PREPARE_DEBOUNCE_MS)
+    expect(t.meta).toMatchObject({ fresh: false, startedEmpty: true, changedAt: T + PREPARE_DEBOUNCE_MS })
+    expect(t.uploads).toEqual([])
+  })
+})
+
 describe('a page that the hub has reset', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -1653,6 +1792,49 @@ describe('a page that the hub has reset', () => {
     expect(t.sentAt).toEqual([T + 60_000])
     expect(t.notices).toEqual(['reset', 'kept'])
     expect(t.meta).toMatchObject({ reset: 5, baseVersion: 10, changedAt: null })
+  })
+
+  it('asks also when all that is left from before is what the page’s list keeps on the device', async () => {
+    const others = info({ id: 9, createdAt: T, checksum: 'sum-customer-b', deviceId: 'dev-b' })
+    const settled = { reset: 5, changedAt: null }
+    const setupLeft = () => {
+      const t = setup({ now: T, meta: before, hasExcluded: true })
+      t.setContent('')
+      return t
+    }
+    const kept = setupLeft()
+    await kept.loop.start(reset(others))
+    expect(kept.notices).toEqual(['reset'])
+    expect(kept.steps).toEqual([])
+    kept.setAnswer(reset(others))
+    await kept.loop.answerReset(true)
+    // Nothing else is here, and that is no change by the owner: the page gets the data it has now.
+    expect(kept.uploads).toEqual([])
+    expect(kept.staged).toMatchObject([{ id: 9, conflict: false }])
+    expect(kept.meta).toMatchObject(settled)
+
+    const deleted = setupLeft()
+    await deleted.loop.start(reset(others))
+    await deleted.loop.answerReset(false)
+    expect(deleted.staged).toMatchObject([{ reset: 5, next: { checksum: 'sum-nothing' } }])
+
+    // The page has the same data now, and the rest can still be the earlier customer's.
+    const same = setup({ now: T, meta: before, hasExcluded: true })
+    const latest = reset({ id: 9, createdAt: T, checksum: 'sum-v0', deviceId: 'dev-b' })
+    await same.loop.start(latest)
+    expect(same.notices).toEqual(['reset'])
+    same.setAnswer(latest)
+    await same.loop.answerReset(true)
+    expect(same.uploads).toEqual([])
+    expect(same.meta).toMatchObject({ ...settled, baseVersion: 9 })
+
+    // What cannot be looked at may be there.
+    const unreadable = setupLeft()
+    unreadable.deps.hasExcluded = async () => {
+      throw new Error('blocked')
+    }
+    await unreadable.loop.start(reset(others))
+    expect(unreadable.notices).toEqual(['reset'])
   })
 
   it('keeping it after the page was reset once more meanwhile does not ask again', async () => {

@@ -10,6 +10,8 @@ export class HubToolError extends Error {
   readonly customer: CustomerNames | null
   /** `done`: the hub gave the page away before it failed (withGivenAway). */
   readonly accessReset: AccessReset | null
+  /** The names the hub asks about, for `copies_deletion_required`. */
+  readonly exclusions: readonly string[]
 
   constructor(
     code: string,
@@ -17,6 +19,7 @@ export class HubToolError extends Error {
     details: readonly string[] = [],
     customer: CustomerNames | null = null,
     accessReset: AccessReset | null = null,
+    exclusions: readonly string[] = [],
   ) {
     super(message)
     this.name = 'HubToolError'
@@ -24,6 +27,7 @@ export class HubToolError extends Error {
     this.details = details
     this.customer = customer
     this.accessReset = accessReset
+    this.exclusions = exclusions
   }
 }
 
@@ -42,8 +46,8 @@ export const GIVEN_AWAY =
 /** The failure with what the hub did to the access before it, when `accessReset` of the answer says so. */
 export function withGivenAway(failure: HubToolError, accessReset: AccessReset | null): HubToolError {
   if (accessReset !== 'done') return failure
-  const { code, message, details, customer } = failure
-  return new HubToolError(code, `${message} ${GIVEN_AWAY}`, details, customer, accessReset)
+  const { code, message, details, customer, exclusions } = failure
+  return new HubToolError(code, `${message} ${GIVEN_AWAY}`, details, customer, accessReset, exclusions)
 }
 
 /** What is sent must be what was checked and shown. */
@@ -56,6 +60,7 @@ export function hubError(
   status = 0,
   problems: readonly SiteProblem[] = [],
   customer: CustomerNames | null = null,
+  exclusions: readonly string[] = [],
 ): HubToolError {
   if (code === 'customer_change_required' && customer) {
     return new HubToolError(
@@ -64,6 +69,10 @@ export function hubError(
       [],
       customer,
     )
+  }
+  if (code === 'copies_deletion_required') {
+    const message = `Chưa ghi gì: ${COPIES_DELETION_TEXT} Chạy lại kiểm tra và đồng ý thì mới ghi. Các tên đó:`
+    return new HubToolError(code, message, exclusions, null, null, exclusions)
   }
   // Without a text for a problem that a newer hub knows and this copy does not.
   return new HubToolError(code, hubErrorMessage(code, status), problems.map(siteProblemMessage).filter(Boolean))
@@ -75,6 +84,10 @@ export const customerName = (customer: string | null) => (customer === null ? '(
 /** The question that another customer asks (D-67), in one sentence. */
 export const customerChangeText = ({ from, to }: CustomerNames) =>
   `khách hàng của trang đổi từ ${customerName(from)} thành ${customerName(to)}, nên cần biết đây là sửa tên cùng một khách hay giao trang cho khách khác.`
+
+/** Why the copies of the page's data have to go before a version with new names on `syncExclude`. */
+export const COPIES_DELETION_TEXT =
+  'danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) có tên mà hub chưa ghi nhận, nên hub phải xoá mọi bản dữ liệu của trang đang giữ.'
 
 function hubErrorMessage(code: string, status: number): string {
   if (status === 401) {
@@ -113,6 +126,8 @@ function hubErrorMessage(code: string, status: number): string {
       return 'GitHub không cho hub ghi vào nhánh main của repo nội dung nên chưa ghi gì. Kiểm tra quy tắc bảo vệ nhánh của repo trên GitHub rồi chạy lại.'
     case 'customer_change_required':
       return 'Chưa ghi gì: khách hàng của trang đổi. Chạy lại kiểm tra và chọn sửa tên cùng một khách hay giao trang cho khách khác.'
+    case 'too_many_exclusions':
+      return 'Chưa ghi gì: danh sách dữ liệu chỉ nằm trên thiết bị (syncExclude) dài quá giới hạn khi cộng cả những tên đang có hiệu lực. Muốn bỏ bớt tên, đăng một bản tắt đồng bộ với danh sách ngắn hơn trước, rồi mới đăng bản bật lại.'
     case 'head_moved':
       return 'Repo nội dung đang có thay đổi liên tục nên chưa ghi được. Chạy lại sau ít phút.'
     case 'github_busy':

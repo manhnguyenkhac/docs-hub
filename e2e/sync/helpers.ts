@@ -154,11 +154,14 @@ export async function captured(request: APIRequestContext, testId: string): Prom
   return (await response.json()) as CapturedState
 }
 
-/** The owner resets the page in the hub, or makes snapshot `id` the latest again. */
+/**
+ * The owner resets the page in the hub, makes snapshot `id` the latest again, or publishes it with a list of what is
+ * never uploaded.
+ */
 export async function inHub(
   request: APIRequestContext,
   testId: string,
-  action: 'reset' | 'promote',
+  action: 'reset' | 'promote' | 'exclude',
   id = 0,
 ): Promise<void> {
   const response = await request.post(`${SYNC_E2E_ORIGIN}/__test/hub/${testId}/${action}?id=${id}`)

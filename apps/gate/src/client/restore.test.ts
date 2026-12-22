@@ -151,6 +151,23 @@ describe('finishPendingRestore', () => {
     expect(await finishPendingRestore(t.store, t.storage)).toBe(0)
     expect(t.finished).toEqual([{ ...UNKNOWN_DATA, reset: 9 }])
   })
+
+  it('only that deletion covers what the page’s own list keeps out of snapshots', async () => {
+    const erased = await setup({ reset: 9 })
+    await finishPendingRestore(erased.store, erased.storage)
+    expect(erased.write.mock.calls).toEqual([[payloadOf('mới'), true]])
+
+    const failed = await setup({ reset: 9 })
+    failed.write.mockRejectedValueOnce(new Error('đầy bộ nhớ'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await finishPendingRestore(failed.store, failed.storage)
+    const restored = await setup()
+    await finishPendingRestore(restored.store, restored.storage)
+    expect([failed.write.mock.calls[1], restored.write.mock.calls[0]]).toEqual([
+      [payloadOf('cũ')],
+      [payloadOf('mới'), false],
+    ])
+  })
 })
 
 describe('clearRestoreFlag', () => {

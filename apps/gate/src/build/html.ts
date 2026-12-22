@@ -1,11 +1,13 @@
 // Deploy-time injection of the data sync script into page HTML (docs/ARCHITECTURE.md §4.3, D-14, D-21, D-42).
 // Works on raw bytes only: page bytes are kept exactly (D-40), whatever their encoding, and a scan of the
 // document prologue is enough to find where <head> starts, so no HTML parser is needed.
-import { SYNC_SCRIPT_FILE } from '@docs-hub/shared'
+import { type PageMeta, SYNC_SCRIPT_FILE, syncExcludeAttribute } from '@docs-hub/shared'
 
-export const SYNC_SCRIPT_TAG = `<script src="/${SYNC_SCRIPT_FILE}"></script>`
+/** The script tag for a page, with `syncExclude` of its page.json; ASCII whatever that contains. */
+export const syncScriptTag = (exclude?: PageMeta['syncExclude']) =>
+  `<script src="/${SYNC_SCRIPT_FILE}"${syncExcludeAttribute(exclude)}></script>`
 
-const TAG_BYTES = Buffer.from(SYNC_SCRIPT_TAG, 'latin1')
+export const SYNC_SCRIPT_TAG = syncScriptTag()
 
 /** The file is UTF-16 or UTF-32: the ASCII tag cannot be inserted without breaking it. */
 export class UnsupportedEncodingError extends Error {
@@ -107,14 +109,15 @@ export function isUnsupportedEncoding(prefix: Uint8Array): boolean {
 }
 
 /**
- * Returns `html` with `<script src="/__hub/sync.js"></script>` inserted first in the document head.
+ * Returns `html` with `tag` (from syncScriptTag) inserted first in the document head.
  * Every other byte is kept. Idempotent: a file that already has the tag there is returned unchanged.
  * Throws UnsupportedEncodingError for UTF-16/UTF-32 files.
  */
-export function injectSyncScript(html: Uint8Array): Uint8Array {
+export function injectSyncScript(html: Uint8Array, tag = SYNC_SCRIPT_TAG): Uint8Array {
   const bytes = Buffer.from(html.buffer, html.byteOffset, html.byteLength)
   if (isUnsupportedEncoding(bytes)) throw new UnsupportedEncodingError()
+  const tagBytes = Buffer.from(tag, 'latin1')
   const at = insertionPoint(bytes)
-  if (bytes.subarray(at, at + TAG_BYTES.length).equals(TAG_BYTES)) return html
-  return Buffer.concat([bytes.subarray(0, at), TAG_BYTES, bytes.subarray(at)])
+  if (bytes.subarray(at, at + tagBytes.length).equals(tagBytes)) return html
+  return Buffer.concat([bytes.subarray(0, at), tagBytes, bytes.subarray(at)])
 }

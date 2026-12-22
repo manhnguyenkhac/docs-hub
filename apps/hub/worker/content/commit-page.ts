@@ -1,6 +1,16 @@
 import { waitUntil } from 'cloudflare:workers'
 import type { Db } from '@docs-hub/db'
-import type { AccessReset, CustomerChange, CustomerNames, PageMeta } from '@docs-hub/shared'
+import {
+  type AccessReset,
+  type CustomerChange,
+  type CustomerNames,
+  changeExclusions,
+  excludedNames,
+  fitsExclusionLimits,
+  namesWithout,
+  type PageMeta,
+  withExclusions,
+} from '@docs-hub/shared'
 import {
   type CatalogCustomer,
   catalogCustomer,
@@ -11,6 +21,7 @@ import {
   saveRename,
 } from '../catalog/customer.ts'
 import { parsePageMeta, recordCustomer, recordHubCommit } from '../catalog/reconcile.ts'
+import { type HeldExclusions, heldExclusions } from '../catalog/sync-exclude.ts'
 import { GitHubApiError, GitHubBusyError } from '../github/errors.ts'
 import { ContentError, markAccessReset } from './errors.ts'
 import type { PageFolder, PageRepo, TreeEntry } from './page-repo.ts'
@@ -27,26 +38,33 @@ const DEFAULT_ENTRY = 'index.html'
 export interface PageChange {
   slug: string
   message: string
-  /** Metadata of the page after the commit, for the catalog. */
+  /** Metadata of the page after the commit, for the catalog; names that stay on `syncExclude` are added to it. */
   meta: PageMeta
   /** What another customer in `meta` means; undefined when the request does not say. */
   customerChange: CustomerChange | undefined
   /** The two names the owner answered for, when the request says; another pair is asked about again. */
   customer?: CustomerNames | undefined
+  /** New names on `syncExclude` for which the owner agreed that the copies of the page's data are deleted. */
+  deleteCopiesFor?: string[] | undefined
+  /** `meta` is of an older version, which does not know the later names of `syncExclude` (ExclusionChange). */
+  isRestore?: boolean
   /** Throws when the page must not be changed as it is now; runs again on every new HEAD. */
   check(current: PageFolder | null): void
   /**
-   * The tree entries to put over the root tree, all under `pages/<slug>`; built once, after the first check. `before` is
-   * the page.json of now, null when there is none that can be read.
+   * The tree entries to put over the root tree, all under `pages/<slug>`; built after the first check, and again when a
+   * later round finds other names that stay on `syncExclude`. `meta` is the metadata with those names, `before` the
+   * page.json of now, null when there is none that can be read.
    */
-  entries(current: PageFolder | null, tip: string, before: PageMeta | null): Promise<TreeEntry[]>
+  entries(current: PageFolder | null, tip: string, before: PageMeta | null, meta: PageMeta): Promise<TreeEntry[]>
 }
 
 /** page.json as the content repo writes it: 2 spaces, a final newline and only the fields that are set. */
 export function pageJson(meta: PageMeta): string {
   const { title, type, project, customer, status, summary, tags, appliesTo, verifiedAt, spa, sync } = meta
   const entry = meta.entry === DEFAULT_ENTRY ? undefined : meta.entry
-  const fields = { title, type, project, customer, status, summary, tags, appliesTo, verifiedAt, entry, spa, sync }
+  const syncExclude = excludedNames(meta.syncExclude).length > 0 ? meta.syncExclude : undefined
+  const about = { title, type, project, customer, status, summary, tags, appliesTo, verifiedAt }
+  const fields = { ...about, entry, spa, sync, syncExclude }
   const set = Object.entries(fields).filter(([, value]) => value !== undefined && value !== '')
   return `${JSON.stringify({ $schema: SCHEMA_PATH, ...Object.fromEntries(set) }, null, 2)}\n`
 }
@@ -63,6 +81,8 @@ export interface Committed {
   commit: string
   /** Set when the page changed hands: whether its access and saved data are reset already (CommitResponse). */
   accessReset?: AccessReset
+  /** Names that stay on `syncExclude` although the request left them out. */
+  keptExclusions?: string[]
 }
 
 /** Another customer and what the hub does about it once `main` has moved. */
@@ -91,6 +111,8 @@ export async function commitPage(
 ): Promise<Committed> {
   const { slug, message } = change
   let entries: TreeEntry[] | undefined
+  /** The names added to `syncExclude` of `change` in `entries`. */
+  let entriesKeep = ''
   /** The names of the first round: an answer is for them only. */
   let asked: CustomerNames | null | undefined
   const heads = new Set<string>()
@@ -108,14 +130,26 @@ export async function commitPage(
       asked = asked === undefined ? names : asked
       if (names) checkAnswer(change, names, asked)
       const move = customerMove(change, current === null, names, asked, catalog)
-      entries ??= await change.entries(current, tip.commit, before)
+      // A page made anew has only its own list, unless it comes back.
+      const { isRestore } = change
+      const held = current || isRestore ? (await heldExclusions(db, [slug], isRestore)).get(slug) : undefined
+      const { meta, kept, added } = exclusionsAfter(change, before, held)
+      // The copies of a page that changes hands go in any case.
+      if (held?.copies && !move?.reset && namesWithout(added, change.deleteCopiesFor ?? []).length > 0) {
+        throw new ContentError('copies_deletion_required', { exclusions: added })
+      }
+      if (!entries || entriesKeep !== kept.join('\n')) {
+        entries = await change.entries(current, tip.commit, before, meta)
+        entriesKeep = kept.join('\n')
+      }
+      const alsoKept = kept.length > 0 && { keptExclusions: kept }
       const tree = await repo.createTree(entries, tip.tree)
       // Nothing to change: an empty commit would never be deployed, so the answer is the version that is already
       // there. A page given away that `main` already has is given away all the same.
       if (tree === tip.tree) {
         if (move?.early && !early) early = await resetEarly(db, slug, move, catalog, tip.commit, now)
         const last = (await repo.lastPageCommit(slug, tip.commit)) ?? tip.commit
-        return { commit: last, ...(early && { accessReset: 'done' as const }) }
+        return { commit: last, ...(early && { accessReset: 'done' as const }), ...alsoKept }
       }
       const commit = await repo.createCommit(message, tree, tip.commit)
       // Right whether `main` moves or not; when this write fails, nothing is written to `main`.
@@ -127,7 +161,7 @@ export async function commitPage(
         const noted = move && !move.early
         if (!(noted ? await moveMainNoted(db, repo, commit, slug, move, now) : await moveMain(repo, commit)))
           return null
-        return { commit, ...(await settle(db, repo, change, settled, now)) }
+        return { commit, ...(await settle(db, repo, { ...change, meta }, settled, now)), ...alsoKept }
       })
       keepAlive(work.catch(() => undefined))
       const done = await work
@@ -165,6 +199,23 @@ async function resetEarly(
       if (round >= CUSTOMER_WRITES) throw error
     }
   }
+}
+
+/** What the commit does to the list of data that is never uploaded (changeExclusions), and the metadata with it. */
+function exclusionsAfter(
+  { meta, isRestore = false }: PageChange,
+  before: PageMeta | null,
+  held: HeldExclusions | undefined,
+) {
+  const { kept, added } = changeExclusions({
+    held: held?.names ?? null,
+    written: excludedNames(before?.syncExclude),
+    next: { sync: meta.sync, names: excludedNames(meta.syncExclude) },
+    isRestore,
+  })
+  const syncExclude = withExclusions(meta.syncExclude, kept)
+  if (!fitsExclusionLimits(syncExclude)) throw new ContentError('too_many_exclusions', { exclusions: kept })
+  return { meta: kept.length > 0 ? { ...meta, syncExclude } : meta, kept, added }
 }
 
 /** The customer before and after the change; null when it stays the same. */
@@ -324,6 +375,7 @@ async function settle(
     // A page made again over a row of the catalog was handled as a move.
     const record = {
       ...{ slug, commit, treeSha: folder.tree, message, meta, created: created && !move, transferred, seen },
+      isNewFolder: created,
       ...(move && { names: move.names }),
     }
     reset = (await recordHubCommit(db, record, now)).reset

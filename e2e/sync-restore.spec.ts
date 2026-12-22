@@ -705,6 +705,63 @@ test.describe('decisions made in the hub', () => {
     const { snapshots } = await captured(request, testId)
     expect(snapshots.map((s) => [noteOf(s), s.edited])).toEqual([['Xin chào, đồng bộ!', false]])
   })
+
+  test('asks also when only what the page’s own list keeps on the device is left from before', async ({
+    browser,
+    request,
+  }) => {
+    const testId = randomUUID()
+    const [a, b] = [await newDevice(browser), await newDevice(browser)]
+    await openSampleApp(a.context, a.page, 'owner', testId, '/?exclude=1')
+    await waitForSyncEvent(a.page, { type: 'pushed', reason: 'start' })
+    await edit(a.page, NEW)
+    await openSampleApp(b.context, b.page, 'owner', testId, '/?exclude=1')
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await waitForSyncEvent(b.page, { type: 'restored', ok: true })
+    await b.page.evaluate(() => localStorage.setItem('nháp:PIN', 'của khách trước'))
+    await inHub(request, testId, 'reset')
+    // The owner keeps the data for the page as it is now: from then on B holds the very same, and the PIN.
+    await reopen(a.page, '/?exclude=1')
+    await resetNotice(a.page).getByRole('button', { name: 'Giữ dữ liệu' }).click()
+    await waitForSyncEvent(a.page, { type: 'pushed', reason: 'start' })
+    await reopen(b.page, '/?exclude=1')
+    await resetNotice(b.page).getByRole('button', { name: 'Xoá khỏi máy này' }).click()
+    await resetNotice(b.page).getByRole('button', { name: 'Chạm lần nữa để xoá hẳn' }).click()
+    await waitForSyncEvent(b.page, { type: 'restored', ok: true })
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    expect((await storedOn(b.page)).localStorage).not.toHaveProperty('nháp:PIN')
+    expect((await captured(request, testId)).snapshots.map(noteOf)).toEqual([NEW])
+  })
+
+  test('deleting the old data takes along what the page’s own list keeps on the device', async ({
+    browser,
+    request,
+  }) => {
+    const testId = randomUUID()
+    const { context, page } = await newDevice(browser)
+    await openSampleApp(context, page, 'owner', testId, '/?exclude=1')
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    await edit(page, OLD)
+    await page.evaluate(() => {
+      localStorage.setItem('nháp:PIN', 'của khách trước')
+      localStorage.setItem('sb-project-auth-token', 'phiên của máy')
+    })
+    for (const name of ['sample-cache', 'firebaseLocalStorageDb']) await putRecord(page, name, 1, 'của máy')
+    await inHub(request, testId, 'reset')
+    await reopen(page, '/?exclude=1')
+    await resetNotice(page).getByRole('button', { name: 'Xoá khỏi máy này' }).click()
+    await resetNotice(page).getByRole('button', { name: 'Chạm lần nữa để xoá hẳn' }).click()
+    await expectSoon(note(page)).toHaveValue('Xin chào, đồng bộ!')
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    const stored = await storedOn(page)
+    expect(Object.keys(stored.localStorage).sort()).toEqual([
+      'sample:init',
+      'sample:note',
+      'sample:settings',
+      'sb-project-auth-token',
+    ])
+    expect(Object.keys(stored.databases).sort()).toEqual(['firebaseLocalStorageDb', 'sample-app'])
+  })
 })
 
 test.describe('wrong clocks', () => {

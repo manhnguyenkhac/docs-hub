@@ -90,7 +90,12 @@ export function restoreVersion(
   commit: string,
   customerChange: CustomerChange | null = null,
   customer: CustomerNames | null = null,
+  deleteCopiesFor: string[] | null = null,
 ): Promise<CommitResponse> {
-  const body = { commit, ...(customerChange && { customerChange, ...(customer && { customer }) }) } satisfies Restore
+  const body = {
+    commit,
+    ...(customerChange && { customerChange, ...(customer && { customer }) }),
+    ...(deleteCopiesFor && { deleteCopiesFor }),
+  } satisfies Restore
   return sendJson<CommitResponse>('POST', `${pageUrl(slug)}/restore`, body)
 }

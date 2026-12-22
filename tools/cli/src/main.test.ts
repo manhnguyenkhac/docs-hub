@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { MAX_SLUG_LENGTH, PUBLISH_MAX_FILES } from '@docs-hub/shared'
+import { MAX_SLUG_LENGTH, type PageMeta, PUBLISH_MAX_FILES } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { run } from './main.ts'
 import { FakeHub, TEST_TOKEN } from './test/fake-hub.ts'
@@ -668,6 +668,170 @@ describe('docs-hub push', () => {
     const result = await cli(['push', 'trang', '--slug', 'demo', ...NEW_PAGE], { tty: true })
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('\r\u001b[KHub báo lỗi too_large (413).')
+  })
+})
+
+describe('data that is never uploaded (syncExclude)', () => {
+  const PIN = 'localStorage:pin'
+  const CACHE = 'indexedDB:cache'
+  const latest = () => hub.pages.get('demo')?.at(-1)?.meta
+  /** A folder as in the content repo, with this list in page.json. */
+  const folder = (syncExclude?: PageMeta['syncExclude'], sync = true) => {
+    const meta = { title: 'Sổ', type: 'app', project: 'Dự án A', status: 'active', sync, syncExclude }
+    write('pages/demo', { 'page.json': JSON.stringify(meta), 'site/index.html': 'mới' })
+  }
+  const push = (...more: string[]) => cli(['push', 'pages/demo', '--slug', 'demo', '--json', ...more])
+
+  it('keeps a name that page.json leaves out while the page syncs, and says so', async () => {
+    hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+    folder({ localStorage: [] })
+    const pushed = await push()
+    expect(pushed.json().syncExclude).toEqual({
+      added: [],
+      removed: [],
+      kept: [PIN],
+      deletesCopies: false,
+      isPaused: false,
+    })
+    expect(pushed.json().metaChanges).not.toContain('syncExclude')
+    expect(pushed.stderr).toContain(
+      'Bản này không ghi các tên sau nhưng hub vẫn giữ trong syncExclude:\n  · localStorage:pin\nMuốn bỏ hẳn một tên: đăng một bản tắt đồng bộ ("sync": false)',
+    )
+    expect(latest()?.syncExclude).toEqual({ localStorage: ['pin'] })
+    // The very same version again: the list in another order is no change.
+    expect((await push()).json().commit).toBeNull()
+  })
+
+  it('takes a name off with a version that does not sync', async () => {
+    hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+    hub.copies.add('demo')
+    folder(undefined, false)
+    const off = await push()
+    expect(off.json()).toMatchObject({ syncExclude: { removed: [PIN], kept: [], deletesCopies: false } })
+    expect(off.stderr).toContain(
+      'sẽ được gửi lên hub khi trang đồng bộ lại:\n  · localStorage:pin\nTừ lúc đó các thiết bị dùng chung phần này: thiết bị mở trang sau nhận giá trị của thiết bị đã gửi trước',
+    )
+    expect(latest()).not.toHaveProperty('syncExclude')
+    folder()
+    expect((await push()).json().syncExclude).toMatchObject({ removed: [], kept: [] })
+    expect(latest()).toMatchObject({ sync: true })
+    expect(hub.copies.has('demo')).toBe(true)
+  })
+
+  it('keeps a name that was declared before the page syncs, when the version that turns sync on leaves it out', async () => {
+    hub.seed('demo', { sync: false, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+    folder()
+    const pushed = await push()
+    expect(pushed.json().syncExclude).toMatchObject({ kept: [PIN], removed: [] })
+    expect(pushed.stderr).toContain('đăng một bản tắt đồng bộ ("sync": false) đã không còn tên đó')
+    expect(latest()).toMatchObject({ sync: true, syncExclude: { localStorage: ['pin'] } })
+  })
+
+  it('asks for every name when the hub has lost its note of the list', async () => {
+    hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+    hub.copies.add('demo')
+    hub.lostNotes.add('demo')
+    folder({ indexedDB: ['cache'] })
+    const refused = await push()
+    expect(refused.json().error).toMatchObject({ code: 'copies_deletion_required', details: [CACHE, PIN] })
+    expect(hub.writes).toEqual([])
+    const pushed = await push('--delete-copies')
+    expect(pushed.json().syncExclude).toMatchObject({ added: [CACHE, PIN], kept: [PIN], deletesCopies: true })
+    expect(hub.copiesAnswers).toEqual([[CACHE, PIN]])
+  })
+
+  it('asks before a new name deletes the copies on the hub, and sends the names with the consent', async () => {
+    hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+    hub.copies.add('demo')
+    folder({ localStorage: ['pin'], indexedDB: ['cache'] })
+    const refused = await push()
+    expect(refused.code).toBe(1)
+    expect(refused.json().error).toMatchObject({ code: 'copies_deletion_required', details: [CACHE] })
+    expect(refused.json().error.message).toContain('--delete-copies')
+    expect(refused.stderr).toContain('Hub xoá mọi bản dữ liệu của trang đang giữ')
+    expect(refused.stderr).toContain('repo docs-hub-backup không bị xoá')
+    expect(hub.writes).toEqual([])
+    const pushed = await push('--delete-copies')
+    expect(pushed.json().syncExclude).toMatchObject({ added: [CACHE], deletesCopies: true })
+    expect(hub.copiesAnswers).toEqual([[CACHE]])
+    // Without copies there is nothing to agree to, and a stray consent is for no name.
+    write('pages/demo', { 'site/index.html': 'ba' })
+    expect((await push('--delete-copies')).code).toBe(0)
+    expect(hub.copiesAnswers).toEqual([[CACHE], undefined])
+  })
+
+  it('does not ask about the copies of a page that goes to another customer', async () => {
+    hub.seed('demo', { sync: true, customer: 'Khách A' }, { 'index.html': 'cũ' })
+    hub.copies.add('demo')
+    folder({ localStorage: ['pin'] })
+    expect((await push('--customer', 'Khách B', '--customer-change', 'rename')).json().error.code).toBe(
+      'copies_deletion_required',
+    )
+    // An answer to a question that nobody asked is no consent: the page stays with its customer.
+    expect((await push('--customer', 'Khách A', '--customer-change', 'transfer')).json().error.code).toBe(
+      'copies_deletion_required',
+    )
+    expect(hub.writes).toEqual([])
+    expect((await push('--customer', 'Khách B', '--customer-change', 'transfer')).code).toBe(0)
+  })
+
+  it('says what to do when the first copy arrives after the comparison', async () => {
+    hub.seed('demo', { sync: true }, { 'index.html': 'cũ' })
+    hub.meanwhile.set('GET /api/pages/demo/meta', () => hub.copies.add('demo'))
+    folder({ localStorage: ['pin'] })
+    const refused = await push()
+    expect(refused.json().error).toMatchObject({ code: 'copies_deletion_required', details: [PIN] })
+    expect(refused.json().error.message).toContain('Chưa ghi gì')
+    expect(hub.pages.get('demo')).toHaveLength(1)
+  })
+
+  it('ends the pause of a page whose page.json has lost a name, also when nothing else changes', async () => {
+    hub.seed('demo', { title: 'Sổ', type: 'app', sync: true }, { 'index.html': 'mới' })
+    hub.missingExclusions.set('demo', [PIN])
+    folder()
+    const pushed = await push()
+    expect(pushed.json()).toMatchObject({ metaChanges: ['syncExclude'], syncExclude: { kept: [PIN], isPaused: true } })
+    expect(pushed.stderr).toContain('Đồng bộ của trang đang tạm dừng')
+    expect(latest()?.syncExclude).toEqual({ localStorage: ['pin'] })
+  })
+
+  it('reports a name that only the hub knew of', async () => {
+    hub.seed('demo', { sync: true }, { 'index.html': 'cũ' })
+    hub.meanwhile.set('GET /api/pages/demo/meta', () => hub.missingExclusions.set('demo', [PIN]))
+    folder()
+    const pushed = await cli(['push', 'pages/demo', '--slug', 'demo'])
+    expect(pushed.stdout).toContain('Hub vẫn giữ trong syncExclude: localStorage:pin.')
+  })
+
+  it('refuses a list that is too long together with the names that stay', async () => {
+    const many = (prefix: string) => Array.from({ length: 30 }, (_, i) => `${prefix}${i}`)
+    hub.seed('demo', { sync: true, syncExclude: { localStorage: many('a') } }, { 'index.html': 'cũ' })
+    folder({ localStorage: many('b') })
+    expect((await push()).json().error).toMatchObject({ code: 'too_many_exclusions' })
+    expect(hub.writes).toEqual([])
+  })
+
+  it('a restore takes no name off, whether the page syncs or not, and asks about the ones it adds', async () => {
+    const old = hub.seed('demo', { sync: true, syncExclude: { indexedDB: ['cache'] } }, { 'index.html': 'một' })
+    hub.seed('demo', { sync: false, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'hai' })
+    hub.copies.add('demo')
+    const refused = await cli(['restore', 'demo', old, '--json'])
+    expect(refused.json().error).toMatchObject({ code: 'copies_deletion_required', details: [CACHE] })
+    expect(hub.writes).toEqual([])
+    const restored = await cli(['restore', 'demo', old, '--json', '--delete-copies'])
+    expect(restored.json().syncExclude).toMatchObject({ added: [CACHE], kept: [PIN], deletesCopies: true })
+    expect(latest()?.syncExclude).toEqual({ localStorage: ['pin'], indexedDB: ['cache'] })
+    expect(hub.copiesAnswers).toEqual([[CACHE]])
+  })
+
+  it('asks about every name of the old version when page.json of the current one is broken', async () => {
+    const old = hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'một' })
+    hub.seed('demo', { sync: true }, { 'index.html': 'hai' })
+    hub.overrides.set('GET /api/pages/demo/meta', { status: 409, body: { error: { code: 'invalid_meta' } } })
+    const refused = await cli(['restore', 'demo', old, '--json'])
+    expect(refused.json().error).toMatchObject({ code: 'copies_deletion_required', details: [PIN] })
+    expect((await cli(['restore', 'demo', old, '--delete-copies'])).code).toBe(0)
+    expect(hub.copiesAnswers).toEqual([[PIN]])
   })
 })
 
