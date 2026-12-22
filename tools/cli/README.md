@@ -60,9 +60,11 @@ node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
 - Thư mục là chính các file của trang, hoặc thư mục có `page.json` cạnh `site/` như `pages/<slug>/` trong repo nội dung (khi đó chỉ `site/` được đăng).
 - Nội dung thư mục thay toàn bộ phiên bản cũ; file đã có trên hub không phải gửi lại, file không còn trong thư mục sẽ bị bỏ. Không có gì đổi thì không tạo phiên bản.
 - Trang đã có giữ nguyên thông tin mô tả. `page.json` (nếu có) thay toàn bộ thông tin, tham số như `--title` thay từng mục. Riêng khách hàng: `page.json` không ghi `customer` thì giữ khách hàng hiện tại và báo lại; muốn xoá, dùng `--customer ""`.
-- Khách hàng đổi (kể cả thêm hoặc xoá) thì phải nói đó là trường hợp nào, nếu không lệnh dừng trước khi gửi và nêu cả hai tên. CLI so với cả danh mục của hub lẫn `page.json` hiện tại, vì sau một `git push` hai nơi có thể khác nhau vài phút:
+- Khách hàng đổi (kể cả thêm hoặc xoá) thì phải nói đó là trường hợp nào, nếu không lệnh dừng trước khi gửi và nêu cả hai tên. Như hub, CLI so với `page.json` của phiên bản mới nhất (với danh mục của hub chỉ khi `page.json` đó hỏng):
   - `--customer-change rename`: chỉ sửa tên của cùng một khách. Quyền xem, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu giữ nguyên.
   - `--customer-change transfer`: giao trang cho khách khác. Hub đưa trang về Riêng tư (trang đã gỡ thì vẫn ở mức Đã gỡ), xoá mật khẩu, thu hồi mọi link chia sẻ và xoá dữ liệu ứng dụng đã lưu của trang. Không hoàn tác được, kể cả bằng `restore`.
+- Câu trả lời được gửi kèm hai tên đã hỏi. Lúc ghi mà hub thấy tên khác (ví dụ vừa có một `git push`) thì lệnh dừng, không ghi gì và nêu hai tên của hub; chạy lại để chọn cho hai tên đó.
+- Kết quả nói điều hub đã làm, không phải điều đã chọn: một lần sửa tên trên bản đã giao trang cho người khác, hay một trang mới trên slug của trang cũ, cũng được đặt lại. Hub chưa đặt lại kịp (`accessReset: "pending"` với `--json`) thì khách cũ có thể vẫn mở được trang cho tới khi hub xử lý xong: mở trang trên hub và đặt về Riêng tư ngay.
 - Bị từ chối trước khi gửi: thư mục có `.git` ở gốc (đó là cả dự án, không phải trang), symlink và junction, file bí mật (`.env`, khoá SSH, `*.pem`, `*.key`, `*.ppk`, `*.pfx`, `*.p12`…), tên bắt đầu bằng dấu chấm (trừ `.well-known` và `.nojekyll`), tên dành riêng, file quá 25 MiB, quá 500 file.
 - `.git` ở thư mục con, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX` được bỏ qua và có thông báo.
 - File đổi nội dung giữa lúc kiểm tra và lúc gửi thì lệnh dừng: thứ được gửi đúng là thứ đã kiểm tra.

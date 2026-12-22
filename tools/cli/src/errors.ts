@@ -6,12 +6,15 @@ export class HubToolError extends Error {
   /** The hub's error code, or one of this tool's own (`usage`, `network`, `invalid_site`…), for scripts. */
   readonly code: string
   readonly details: readonly string[]
+  /** The names the hub asks about, for `customer_change_required`: the question is asked again with them. */
+  readonly customer: CustomerNames | null
 
-  constructor(code: string, message: string, details: readonly string[] = []) {
+  constructor(code: string, message: string, details: readonly string[] = [], customer: CustomerNames | null = null) {
     super(message)
     this.name = 'HubToolError'
     this.code = code
     this.details = details
+    this.customer = customer
   }
 }
 
@@ -38,6 +41,8 @@ export function hubError(
     return new HubToolError(
       code,
       `Chưa ghi gì: ${customerChangeText(customer)} Chạy lại kiểm tra và chọn một trong hai.`,
+      [],
+      customer,
     )
   }
   // Without a text for a problem that a newer hub knows and this copy does not.

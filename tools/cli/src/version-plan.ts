@@ -66,9 +66,9 @@ export function mostSeriousFirst(warnings: readonly ScanFinding[]): ScanFinding[
 }
 
 /**
- * The hub compares the customer of a new version with its catalog. page.json can be ahead of that for a few minutes after
- * a `git push`, so a difference from either counts, the catalog's first. `current` is null when there is no page or its
- * page.json is broken. A new page has nothing to change.
+ * Another customer, by the hub's rule: the one in page.json of the newest version, the catalog's only when that page.json
+ * is broken (`current` null). The hub asks again for other names than these, so they have to be the hub's. A new page
+ * has nothing to change.
  */
 export function customerChangeOf(
   listed: CatalogPage | undefined,
@@ -76,21 +76,21 @@ export function customerChangeOf(
   next: PageMeta,
 ): CustomerNames | null {
   const to = next.customer ?? null
-  const known = [...(listed ? [listed.customer] : []), ...(current ? [current.customer ?? null] : [])]
-  const from = known.find((customer) => customer !== to)
-  return from === undefined ? null : { from, to }
+  const from = current ? (current.customer ?? null) : listed?.customer
+  return from === undefined || from === to ? null : { from, to }
 }
 
 /**
- * The answer to send: none when the customer stays, so that a stray one never counts. Refuses before anything is sent
- * when the customer changes and there is no answer; the hub would refuse too, after the uploads.
+ * The answer to send, with the names it answers for: the hub asks again when it finds others. None when the customer
+ * stays, so that a stray one never counts. Refuses before anything is sent when the customer changes and there is no
+ * answer; the hub would refuse too, after the uploads.
  */
 export function customerChangeAnswer(
   plan: Pick<VersionPlan, 'customerChange'>,
   answer: CustomerChange | undefined,
-): CustomerChange | undefined {
+): { customerChange: CustomerChange; customer: CustomerNames } | undefined {
   if (!plan.customerChange) return undefined
-  if (answer) return answer
+  if (answer) return { customerChange: answer, customer: plan.customerChange }
   throw new HubToolError('customer_change_required', `Chưa ghi gì: ${customerChangeText(plan.customerChange)}`)
 }
 

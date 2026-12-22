@@ -1,9 +1,9 @@
 import {
+  ACCESS_RESETS,
   type CatalogPage,
   type CatalogQuery,
   type CatalogResponse,
   type CommitResponse,
-  type CustomerChange,
   customerNamesOf,
   type GitTree,
   GitTreeSchema,
@@ -113,7 +113,11 @@ const VersionsSchema: z.ZodType<VersionsResponse> = z.object({
   nextPage: z.number().int().positive().nullable(),
 })
 
-const CommitSchema: z.ZodType<CommitResponse> = z.object({ commit: Sha })
+// A reset that this client does not know yet is left out, as publishPage does: the version exists all the same.
+const CommitSchema: z.ZodType<CommitResponse> = z.object({
+  commit: Sha,
+  accessReset: z.enum(ACCESS_RESETS).optional().catch(undefined),
+})
 const ErrorSchema = z.object({ error: z.object({ code: z.string() }) })
 
 const TIMEOUT_MS = 60_000
@@ -196,11 +200,11 @@ export class HubClient {
     return new Uint8Array(await response.arrayBuffer())
   }
 
-  /** `customerChange`: the answer when the customer of the restored version differs from the page's (D-67). */
-  async restore(slug: string, commit: string, customerChange?: CustomerChange): Promise<string> {
-    const request: Restore = { commit, ...(customerChange ? { customerChange } : {}) }
+  /** `asked`: the answer when the restored version has another customer (D-67), with the names it was given for. */
+  async restore(slug: string, commit: string, asked?: Omit<Restore, 'commit'>): Promise<CommitResponse> {
+    const request: Restore = { commit, ...asked }
     const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }
-    return (await this.#json(`/api/pages/${slug}/restore`, CommitSchema, init)).commit
+    return this.#json(`/api/pages/${slug}/restore`, CommitSchema, init)
   }
 }
 

@@ -1,5 +1,7 @@
 import {
+  type AccessReset,
   COMMIT_SHA_PATTERN,
+  type CommitResponse,
   type CustomerChange,
   checkSiteFiles,
   gitBlobSha,
@@ -105,7 +107,7 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
     changes,
     warnings,
     metaChanges,
-    customerChange: base && !upToDate ? customerChangeOf(listed, base.meta, meta) : null,
+    customerChange: base ? customerChangeOf(listed, base.meta, meta) : null,
     customerKept:
       meta.customer !== undefined &&
       input.meta?.customer === undefined &&
@@ -173,8 +175,9 @@ async function inspectFiles(
 }
 
 /**
- * Sends the plan and returns the new commit. The caller has shown the plan; when the owner shares the page during the
- * upload it stops. `customerChange` is the owner's answer when the plan has another customer.
+ * Sends the plan and returns the hub's answer: the new commit and what it did about the access. The caller has shown the
+ * plan; when the owner shares the page during the upload it stops. `customerChange` is the owner's answer when the plan
+ * has another customer.
  */
 export async function executePublish(
   hub: HubClient,
@@ -184,10 +187,11 @@ export async function executePublish(
     signal?: AbortSignal
     customerChange?: CustomerChange | undefined
   } = {},
-): Promise<string> {
-  const customerChange = customerChangeAnswer(plan, options.customerChange)
+): Promise<CommitResponse> {
+  const asked = customerChangeAnswer(plan, options.customerChange)
   let committing = false
   let commit: string
+  let accessReset: AccessReset | undefined
   try {
     commit = await publishPage({
       hub: hub.fetch,
@@ -197,8 +201,11 @@ export async function executePublish(
       base: plan.base,
       ...(plan.note === undefined ? {} : { note: plan.note }),
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(customerChange ? { customerChange } : {}),
+      ...asked,
       beforeCommit: () => stopWhenShared(hub, plan),
+      onCommitted: (answer) => {
+        accessReset = answer.accessReset
+      },
       onProgress(progress) {
         committing ||= progress.phase === 'commit'
         options.onProgress?.(progress)
@@ -210,5 +217,5 @@ export async function executePublish(
     throw hubError(error.code, error.status, error.problems, error.customer)
   }
   if (!COMMIT_SHA_PATTERN.test(commit)) throw commitUnknown(plan.slug)
-  return commit
+  return { commit, ...(accessReset ? { accessReset } : {}) }
 }

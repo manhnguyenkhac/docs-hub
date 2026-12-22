@@ -1,4 +1,5 @@
 import {
+  type CommitResponse,
   type CustomerChange,
   type GitTree,
   mayHaveCommitted,
@@ -64,21 +65,21 @@ export async function planRestore(hub: HubClient, slug: string, commit: string):
 }
 
 /**
- * Makes the older version the newest one again and returns the new commit. `customerChange` is the owner's answer when
- * the older version has another customer.
+ * Makes the older version the newest one again and returns the hub's answer: the new commit and what it did about the
+ * access. `customerChange` is the owner's answer when the older version has another customer.
  */
 export async function executeRestore(
   hub: HubClient,
   plan: RestorePlan,
   customerChange?: CustomerChange,
-): Promise<string> {
-  const answer = customerChangeAnswer(plan, customerChange)
+): Promise<CommitResponse> {
+  const asked = customerChangeAnswer(plan, customerChange)
   await stopWhenShared(hub, plan)
   // The request has no base to check against: what was compared must still be the newest version.
   const [newest] = (await hub.versions(plan.slug)).versions
   if ((newest?.commit ?? null) !== plan.comparedWith) throw hubError('page_changed')
   try {
-    return await hub.restore(plan.slug, plan.restoredFrom, answer)
+    return await hub.restore(plan.slug, plan.restoredFrom, asked)
   } catch (error) {
     const lost = error instanceof HubToolError && (error.code === 'timeout' || error.code === 'aborted')
     throw lost || mayHaveCommitted(error) ? commitUnknown(plan.slug) : error

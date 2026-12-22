@@ -27,10 +27,12 @@ import {
   visibilityLine,
 } from '@docs-hub/cli'
 import {
+  ACCESS_RESETS,
   type CatalogPage,
   CUSTOMER_CHANGE_LABELS,
   CUSTOMER_CHANGES,
   CustomerChangeSchema,
+  type CustomerNames,
   CustomerNamesSchema,
   matchesSearch,
   PAGE_STATUSES,
@@ -76,6 +78,12 @@ const Visibility = z
     'Who can open the page: private (only the owner), password, link, public or gone (taken down); null when the hub does not list it yet.',
   )
 const FileNames = z.array(z.string()).describe(`The first ${MAX_LISTED_FILES}.`)
+const AccessResetOutput = z
+  .enum(ACCESS_RESETS)
+  .nullable()
+  .describe(
+    'Set when the page changed hands with this version. done: it is private again, its password and share links are gone and its saved app data is deleted. pending: the hub could not do that yet, so the former customer may still open the page; tell the user to open the page in the hub and set it to private now. null otherwise.',
+  )
 
 /**
  * What the user agreed to. The approval prompt of a client shows the arguments and not what they lead to, so each value
@@ -373,6 +381,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
       output: z.object({
         ...PLAN_OUTPUT,
         commit: z.string().nullable().describe('The new version; null when nothing changed, so nothing was published.'),
+        accessReset: AccessResetOutput,
       }),
       run: (args, context) => publish(connect(context.signal), args, context),
     }),
@@ -388,20 +397,29 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
         commit: Commit.describe('Full commit id of the version to restore.'),
         ...CONSENT,
       }),
-      output: z.object({ ...VERSION_OUTPUT, commit: z.string(), restoredFrom: z.string() }),
+      output: z.object({
+        ...VERSION_OUTPUT,
+        commit: z.string(),
+        restoredFrom: z.string(),
+        accessReset: AccessResetOutput,
+      }),
       async run({ slug, commit: restoredFrom, ...given }, { signal }) {
         const hub = connect(signal)
         const plan = await planRestore(hub, slug, restoredFrom)
         requireConsent(agreementsFor(plan, 'version'), given)
         const answer = given.changeCustomer?.as
-        const commit = await executeRestore(hub, plan, answer)
+        const { commit, accessReset } = await askingAgain(plan, 'version', () => executeRestore(hub, plan, answer))
         const result = [
           `Đã khôi phục "${slug}" về nội dung của ${restoredFrom}, ghi thành phiên bản ${commit}.`,
-          customerChangeResult(plan, answer),
+          customerChangeResult(plan, answer, accessReset),
         ]
         return {
-          text: [...describeRestore(plan, MAX_LISTED_FILES, answer), '', ...result.filter(Boolean)].join('\n'),
-          structured: { ...versionOutput(hub, plan), commit, restoredFrom },
+          text: [
+            ...describeRestore(plan, MAX_LISTED_FILES, answer, accessReset ?? null),
+            '',
+            ...result.filter(Boolean),
+          ].join('\n'),
+          structured: { ...versionOutput(hub, plan), commit, restoredFrom, accessReset: accessReset ?? null },
         }
       },
     }),
@@ -449,15 +467,18 @@ function pageList(all: CatalogPage[], limit: number, offset: number) {
   }
 }
 
-/** Free text of a page as it is shown. Slugs, the project and the customer stay exact: calls have to repeat them. */
-function cleanText<Page extends { title: string; tags: string[]; summary?: unknown; appliesTo?: unknown }>(
-  page: Page,
-): Page {
-  const cleaned = { ...page, title: plain(page.title), tags: page.tags.map(plain) }
-  for (const field of ['summary', 'appliesTo'] as const) {
-    if (typeof page[field] === 'string') cleaned[field] = plain(page[field])
-  }
-  return cleaned
+/** Calls have to repeat these exactly: the slug, the project and the customer, and the entry file like other paths. */
+const EXACT_FIELDS = new Set(['slug', 'project', 'customer', 'entry'])
+
+/** The text of a page as it is shown: every other string or list of strings, also of a field that comes later. */
+function cleanText<Page extends object>(page: Page): Page {
+  const clean = (value: unknown) => (typeof value === 'string' ? plain(value) : value)
+  return Object.fromEntries(
+    Object.entries(page).map(([key, value]) => [
+      key,
+      EXACT_FIELDS.has(key) ? value : Array.isArray(value) ? value.map(clean) : clean(value),
+    ]),
+  ) as Page
 }
 
 /** Text that people do not see but a model reads: tag characters, and marks that reorder what is shown. */
@@ -617,21 +638,45 @@ function agreementsFor(plan: VersionPlan, source: Source): Agreement[] {
       reason: `Trang không ở mức riêng tư. ${visibilityLine(plan.visibility)}.`,
     })
   }
-  const names = plan.customerChange
-  if (names) {
-    const answers = CUSTOMER_CHANGES.map((as) => safeJson({ ...names, as }))
-    agreements.push({
-      flag: 'changeCustomer',
-      value: names,
-      argument: `changeCustomer: ${answers.join(' hoặc ')}`,
-      reason: `${source === 'version' ? 'Bản cũ thuộc khách hàng khác' : 'Khách hàng của trang đổi'}. Hỏi người dùng là trường hợp nào, không chọn thay họ:`,
-      details: CUSTOMER_CHANGES.map(
-        (as) => `"${as}": ${CUSTOMER_CHANGE_LABELS[as]}, ${customerChangeEffect(as, plan.visibility)}`,
-      ),
-    })
-  }
+  if (plan.customerChange) agreements.push(customerAgreement(plan.customerChange, plan, source))
   return agreements
 }
+
+function customerAgreement(names: CustomerNames, plan: VersionPlan, source: Source): Agreement {
+  const answers = CUSTOMER_CHANGES.map((as) => safeJson({ ...names, as }))
+  return {
+    flag: 'changeCustomer',
+    value: names,
+    argument: `changeCustomer: ${answers.join(' hoặc ')}`,
+    reason: `${source === 'version' ? 'Bản cũ thuộc khách hàng khác' : 'Khách hàng của trang đổi'}. Hỏi người dùng là trường hợp nào, không chọn thay họ:`,
+    details: CUSTOMER_CHANGES.map(
+      (as) => `"${as}": ${CUSTOMER_CHANGE_LABELS[as]}, ${customerChangeEffect(as, plan.visibility)}`,
+    ),
+  }
+}
+
+/**
+ * Writes. When the hub finds other customers than the ones the user answered for, nothing is written and the user is
+ * asked again with the hub's names; the call is never repeated by itself.
+ */
+async function askingAgain<T>(plan: VersionPlan, source: Source, write: () => Promise<T>): Promise<T> {
+  try {
+    return await write()
+  } catch (error) {
+    if (!(error instanceof HubToolError && error.customer)) throw error
+    throw new ToolFailure(
+      [
+        'Chưa ghi gì: hub thấy khách hàng khác với lúc hỏi người dùng. Hỏi lại người dùng; họ chọn thì gọi lại với đúng giá trị ghi ở đầu dòng:',
+        ...agreementLines(customerAgreement(error.customer, plan, source)),
+      ].join('\n'),
+    )
+  }
+}
+
+const agreementLines = (agreement: Agreement) => [
+  plain(`${argumentOf(agreement)}. ${agreement.reason}`),
+  ...itemLines(agreement.details ?? [], '- ', MAX_LISTED_FILES),
+]
 
 const isHtml = (name: string) => /\.html?$/i.test(name)
 
@@ -680,10 +725,7 @@ function requireConsent(agreements: Agreement[], given: Consent): void {
       open.length > 0
         ? 'Chưa làm gì. Hỏi người dùng từng điểm dưới đây; họ đồng ý thì gọi lại với đúng giá trị ghi ở đầu dòng:'
         : 'Chưa làm gì. Gọi lại không có tham số dưới đây:',
-      ...open.flatMap((agreement) => [
-        plain(`${argumentOf(agreement)}. ${agreement.reason}`),
-        ...itemLines(agreement.details ?? [], '- ', MAX_LISTED_FILES),
-      ]),
+      ...open.flatMap(agreementLines),
       ...extra.map((flag) => `Bỏ ${flag}: lần này không có gì cần đồng ý ở điểm này.`),
     ].join('\n'),
   )
@@ -753,24 +795,29 @@ async function publish(
   const { plan, folder } = await preparePublish(hub, site)
   if (!plan.upToDate) requireConsent(agreementsFor(plan, sourceOf(folder)), args)
   const answer = changeCustomer?.as
-  const commit = plan.upToDate
-    ? null
-    : await executePublish(hub, plan, {
-        signal,
-        customerChange: answer,
-        onProgress: ({ filesDone, filesTotal }) =>
-          progress(filesDone, filesTotal, `Đã gửi ${filesDone}/${filesTotal} file`),
-      })
+  const { commit, accessReset } = plan.upToDate
+    ? { commit: null, accessReset: undefined }
+    : await askingAgain(plan, sourceOf(folder), () =>
+        executePublish(hub, plan, {
+          signal,
+          customerChange: answer,
+          onProgress: ({ filesDone, filesTotal }) =>
+            progress(filesDone, filesTotal, `Đã gửi ${filesDone}/${filesTotal} file`),
+        }),
+      )
   const result =
     commit === null
       ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
       : `Đã ghi phiên bản ${commit}. Trang được deploy sau ít phút: ${hub.pageUrl(plan.slug)}`
-  const customer = commit === null ? null : customerChangeResult(plan, answer)
+  const customer = commit === null ? null : customerChangeResult(plan, answer, accessReset)
   return {
-    text: [...describePlan(plan, folder, MAX_LISTED_FILES, answer), '', result, ...(customer ? [customer] : [])].join(
-      '\n',
-    ),
-    structured: { ...planOutput(hub, plan, folder), commit },
+    text: [
+      ...describePlan(plan, folder, MAX_LISTED_FILES, answer, commit === null ? undefined : (accessReset ?? null)),
+      '',
+      result,
+      ...(customer ? [customer] : []),
+    ].join('\n'),
+    structured: { ...planOutput(hub, plan, folder), commit, accessReset: accessReset ?? null },
   }
 }
 

@@ -29,6 +29,14 @@ function write(folder: string, files: Record<string, string | Uint8Array>): stri
   return root
 }
 
+/** A `git push` to "demo" that lands after a restore read the newest version again, right before the restore. */
+function pushedBeforeRestore(meta: { customer: string }): void {
+  let reads = 0
+  hub.meanwhile.set('GET /api/pages/demo/versions', () => {
+    if (++reads === 2) hub.seed('demo', meta, { 'index.html': 'từ git' })
+  })
+}
+
 async function cli(args: string[], options: { env?: Record<string, string>; tty?: boolean } = {}) {
   let stdout = ''
   let stderr = ''
@@ -52,9 +60,10 @@ async function cli(args: string[], options: { env?: Record<string, string>; tty?
   return { code, stdout, stderr, json: () => JSON.parse(stdout) }
 }
 
-// Built from parts, so that no secret scanner sees a real-looking value in this file.
-const FAKE_SECRET = `ghp${'_'}${'a1B2'.repeat(9)}`
-const FAKE_KEY = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')
+// Invented text in the shape of a token and of a private key, for the content scan to catch. Built from parts, so that
+// no secret scanner sees a real-looking value in this file.
+const SCANNER_BAIT = `ghp${'_'}${'a1B2'.repeat(9)}`
+const KEY_BAIT = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')
 const PRIVATE_ADDRESS = [10, 0, 0, 5].join('.')
 
 const NEW_PAGE = ['--title', 'Trang thử', '--type', 'note', '--project', 'Dự án A']
@@ -193,21 +202,94 @@ describe('docs-hub push', () => {
     expect(same.json()).toMatchObject({ customerChange: null })
     expect(same.stderr).not.toContain('Khách hàng đổi')
     expect(hub.customerAnswers).toEqual(['transfer', undefined])
+    expect(hub.shownNames).toEqual([{ from: 'Khách A', to: 'Khách B' }, undefined])
   })
 
-  it('compares the customer with the catalog too, which a git push can leave behind', async () => {
+  it('stops with the names of the hub when the customer changed after the question', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'b' })
+    pushedBeforeRestore({ customer: 'Khách C' })
+    const result = await cli(['restore', 'demo', old, '--customer-change', 'transfer'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toMatch(/\nChưa ghi gì: khách hàng của trang đổi từ "Khách C" thành "Khách A", /)
+    expect(hub.pages.get('demo')).toHaveLength(3)
+  })
+
+  it('does not call a page reset when the hub found the customer of the older version already', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'b' })
+    pushedBeforeRestore({ customer: 'Khách A' })
+    const result = await cli(['restore', 'demo', old, '--customer-change', 'transfer'])
+    expect(result.stdout).toMatch(
+      /\nHub không thấy trang đổi khách nên không đặt lại: quyền xem, mật khẩu, .+ giữ nguyên\.\n$/,
+    )
+    expect(result.stdout).not.toContain('Riêng tư')
+  })
+
+  it('says plainly when the hub could not reset the access yet, and what to do', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.visibility.set('demo', 'link')
+    hub.accessReset = 'pending'
+    write('trang', { 'index.html': 'b' })
+    const pushed = await cli([
+      'push',
+      'trang',
+      '--slug',
+      'demo',
+      '--customer',
+      'Khách B',
+      '--customer-change',
+      'transfer',
+    ])
+    expect(pushed.code).toBe(0)
+    const pending =
+      'Quyền xem của trang chưa được đặt lại: bản của khách mới đã được ghi nhưng khách cũ có thể vẫn mở được trang cho tới khi hub xử lý xong. Mở trang trên hub và đặt về Riêng tư ngay.'
+    expect(pushed.stdout).toContain(`\n${pending}\n`)
+    expect(pushed.stdout).not.toContain('hub đưa trang về Riêng tư')
+    const restored = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
+    expect(restored.json()).toMatchObject({ accessReset: 'pending' })
+    hub.accessReset = 'done'
+    write('trang', { 'index.html': 'c' })
+    const done = await cli([
+      'push',
+      'trang',
+      '--slug',
+      'demo',
+      '--customer',
+      'Khách B',
+      '--customer-change',
+      'transfer',
+      '--json',
+    ])
+    expect(done.json()).toMatchObject({ accessReset: 'done' })
+    // A value this client does not know yet is no reason to doubt the version.
+    hub.accessReset = 'later' as never
+    const later = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
+    expect(later.json()).toMatchObject({ commit: expect.any(String), accessReset: null })
+    // A new page on the slug of an old one that the catalog still has is reset as well.
+    hub.accessReset = 'pending'
+    const created = await cli(['push', 'trang', '--slug', 'moi', '--title', 'Mới', '--type', 'note', '--project', 'P'])
+    expect(created.stdout).toContain(
+      '\nQuyền xem của trang chưa được đặt lại: trang mới đã được ghi nhưng ai mở được trang cũ cùng tên có thể vẫn mở được trang cho tới khi hub xử lý xong. Mở trang trên hub và đặt về Riêng tư ngay.\n',
+    )
+    hub.accessReset = 'done'
+    const again = await cli(['push', 'trang', '--slug', 'moi-2', '--title', 'Mới', '--type', 'note', '--project', 'P'])
+    expect(again.stdout).toMatch(
+      /\nTên trang từng thuộc một trang cũ nên hub đưa trang về Riêng tư, .+; không hoàn tác được\.\n$/,
+    )
+  })
+
+  it('takes the customer from page.json as the hub does, not from a catalog that a git push left behind', async () => {
     hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'a' })
     hub.catalogCustomer.set('demo', 'Khách A')
     write('trang', { 'index.html': 'b' })
-    const result = await cli(['push', 'trang', '--slug', 'demo', '--json'])
-    expect(result.json().error).toMatchObject({ code: 'customer_change_required' })
-    expect(result.json().error.message).toContain('đổi từ "Khách A" thành "Khách B"')
-    // Nothing to publish: nothing to answer either.
-    write('cung', { 'index.html': 'a' })
-    const same = await cli(['push', 'cung', '--slug', 'demo', '--json'])
-    expect(same.json()).toMatchObject({ commit: null, customerChange: null })
+    const same = await cli(['push', 'trang', '--slug', 'demo', '--json'])
+    expect(same.json()).toMatchObject({ commit: expect.any(String), customerChange: null })
     expect(same.stderr).not.toContain('Khách hàng đổi')
-    expect(hub.writes).toEqual([])
+    write('khac', { 'index.html': 'c' })
+    const other = await cli(['push', 'khac', '--slug', 'demo', '--customer', 'Khách C', '--json'])
+    expect(other.json().error.message).toContain('đổi từ "Khách B" thành "Khách C"')
+    expect(hub.customerAnswers).toEqual([undefined])
   })
 
   it('names both customers when the hub asks for an answer itself', async () => {
@@ -448,11 +530,11 @@ describe('docs-hub push', () => {
   }, async () => {
     write('trang', {
       'a.html': `ssh ${PRIVATE_ADDRESS}`,
-      'index.html': `<code>${FAKE_SECRET}</code>`,
-      'lon.json': `${' '.repeat(6 * 1024 * 1024)}${FAKE_SECRET}`,
-      'tai-lieu.pdf': FAKE_SECRET,
-      'z.txt': FAKE_KEY,
-      'anh.png': FAKE_SECRET,
+      'index.html': `<code>${SCANNER_BAIT}</code>`,
+      'lon.json': `${' '.repeat(6 * 1024 * 1024)}${SCANNER_BAIT}`,
+      'tai-lieu.pdf': SCANNER_BAIT,
+      'z.txt': KEY_BAIT,
+      'anh.png': SCANNER_BAIT,
     })
     const result = await cli(['push', 'trang', '--slug', 'demo', ...NEW_PAGE, '--json'])
     expect(result.code).toBe(0)
@@ -476,13 +558,13 @@ describe('docs-hub push', () => {
       { kind: 'private_ip', path: 'a.html', samples: [PRIVATE_ADDRESS] },
       { kind: 'not_scanned', path: 'tai-lieu.pdf', samples: [] },
     ])
-    expect(result.stdout + result.stderr).not.toContain(FAKE_SECRET)
+    expect(result.stdout + result.stderr).not.toContain(SCANNER_BAIT)
     expect(hub.pages.get('demo')).toHaveLength(1)
   })
 
   it('warns about files that did not change, too', async () => {
-    hub.seed('demo', {}, { 'index.html': 'cũ', 'a.txt': FAKE_SECRET })
-    write('trang', { 'index.html': 'mới', 'a.txt': FAKE_SECRET })
+    hub.seed('demo', {}, { 'index.html': 'cũ', 'a.txt': SCANNER_BAIT })
+    write('trang', { 'index.html': 'mới', 'a.txt': SCANNER_BAIT })
     const result = await cli(['push', 'trang', '--slug', 'demo', '--dry-run'])
     expect(result.stdout).toContain('"a.txt" có chuỗi giống token')
     expect(result.stdout).toContain('0 mới, 1 đổi, 0 bỏ, 1 giữ nguyên')
@@ -618,17 +700,18 @@ describe('docs-hub list, versions, restore', () => {
     const restored = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
     expect(restored.json()).toMatchObject({ customerChange: { from: 'Khách B', to: 'Khách A', as: 'transfer' } })
     expect(hub.customerAnswers).toEqual(['transfer'])
+    expect(hub.shownNames).toEqual([{ from: 'Khách B', to: 'Khách A' }])
     expect(hub.content('demo')).toEqual({ 'index.html': 'một' })
   })
 
   it('looks into a file that comes back into the site from elsewhere in the page folder', async () => {
-    const old = hub.seed('demo', {}, { 'index.html': 'một', 'config.txt': FAKE_SECRET })
+    const old = hub.seed('demo', {}, { 'index.html': 'một', 'config.txt': SCANNER_BAIT })
     const current = hub.seed('demo', {}, { 'index.html': 'hai' })
     // The current version keeps the same content next to site/, where it is not part of the page.
     const meta = { title: 'demo', type: 'note', project: 'Dự án A', status: 'active' }
     const tree = [
       { path: 'page.json', type: 'blob', sha: hub.store(JSON.stringify(meta)) },
-      { path: 'config.txt', type: 'blob', sha: hub.store(FAKE_SECRET) },
+      { path: 'config.txt', type: 'blob', sha: hub.store(SCANNER_BAIT) },
       { path: 'site/index.html', type: 'blob', sha: hub.store('hai') },
     ]
     const body = { sha: current, truncated: false, tree }
@@ -670,9 +753,9 @@ describe('docs-hub list, versions, restore', () => {
     const commit = hub.seed(
       'demo',
       { title: 'Trang cũ', summary: 'Mô tả' },
-      { 'index.html': 'một', 'a.txt': FAKE_SECRET, 'anh.png': 'x', 'z.txt': FAKE_KEY },
+      { 'index.html': 'một', 'a.txt': SCANNER_BAIT, 'anh.png': 'x', 'z.txt': KEY_BAIT },
     )
-    hub.seed('demo', { title: 'Trang mới' }, { 'index.html': 'hai', 'them.html': '', 'z.txt': FAKE_KEY })
+    hub.seed('demo', { title: 'Trang mới' }, { 'index.html': 'hai', 'them.html': '', 'z.txt': KEY_BAIT })
     hub.visibility.set('demo', 'link')
     // The hub refuses: whatever is on stderr was there before the page could change.
     hub.overrides.set('POST /api/pages/demo/restore', { status: 409, body: { error: { code: 'head_moved' } } })

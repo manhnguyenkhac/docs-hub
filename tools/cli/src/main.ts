@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util'
 import {
+  type AccessReset,
   type CustomerChange,
   CustomerChangeSchema,
   formatDateTime,
@@ -220,8 +221,8 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
   const skip = dryRun || plan.upToDate
   if (!skip) requireAnswer(plan, answer)
   const progress = progressLine(io)
-  const commit = skip
-    ? null
+  const { commit, accessReset } = skip
+    ? { commit: null, accessReset: undefined }
     : await executePublish(hub, plan, { ...progress, customerChange: answer }).finally(progress.clear)
   const { changes } = plan
   const url = hub.pageUrl(slug)
@@ -229,7 +230,7 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
     ? 'Chạy thử: chưa gửi gì lên hub.'
     : commit === null
       ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
-      : `Đã ghi phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer)}`
+      : `Đã ghi phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer, accessReset)}`
   return {
     text: dryRun ? [...describePlan(plan, folder, Number.POSITIVE_INFINITY, answer), '', result].join('\n') : result,
     json: {
@@ -244,6 +245,7 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
       metaChanges: plan.metaChanges,
       customerKept: plan.customerKept,
       customerChange: customerChangeJson(plan, answer),
+      accessReset: accessReset ?? null,
       files: { total: plan.files.length, bytes: plan.bytes, ...changes },
       ignored: folder.ignored,
       warnings: plan.warnings,
@@ -320,10 +322,10 @@ async function restore({ hub, io, args, values }: Parameters<Command['run']>[0])
   const plan = await planRestore(hub, slug, from)
   io.stderr.write(`${describeRestore(plan, MAX_LINES, answer).join('\n')}\n`)
   requireAnswer(plan, answer)
-  const commit = await executeRestore(hub, plan, answer)
+  const { commit, accessReset } = await executeRestore(hub, plan, answer)
   const url = hub.pageUrl(slug)
   return {
-    text: `Đã khôi phục "${slug}" về nội dung của ${from}, ghi thành phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer)}`,
+    text: `Đã khôi phục "${slug}" về nội dung của ${from}, ghi thành phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}${customerResult(plan, answer, accessReset)}`,
     json: {
       slug,
       commit,
@@ -333,6 +335,7 @@ async function restore({ hub, io, args, values }: Parameters<Command['run']>[0])
       meta: plan.meta,
       metaChanges: plan.metaChanges,
       customerChange: customerChangeJson(plan, answer),
+      accessReset: accessReset ?? null,
       files: { total: plan.files.length, bytes: plan.bytes, ...plan.changes },
       warnings: plan.warnings,
     },
@@ -359,8 +362,8 @@ function requireAnswer(plan: VersionPlan, answer: CustomerChange | undefined): v
 const customerChangeJson = ({ customerChange }: VersionPlan, answer: CustomerChange | undefined) =>
   customerChange && { ...customerChange, as: answer ?? null }
 
-/** Repeated after the fact. */
-const customerResult = (plan: VersionPlan, answer: CustomerChange | undefined) => {
-  const line = customerChangeResult(plan, answer)
+/** Repeated after the fact, with what the hub did about it. */
+const customerResult = (plan: VersionPlan, answer: CustomerChange | undefined, accessReset?: AccessReset) => {
+  const line = customerChangeResult(plan, answer, accessReset)
   return line ? `\n${line}` : ''
 }

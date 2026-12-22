@@ -100,14 +100,25 @@ afterEach(async () => {
   expect(client.stderr).not.toContain('Warning')
 })
 
-// Built from parts, so that no secret scanner sees a real-looking value in this file.
-const FAKE_SECRET = `ghp${'_'}${'a1B2'.repeat(9)}`
+// Invented text in the shape of a token, for the content scan to catch. Built from parts, so that no secret scanner
+// sees a real-looking value in this file.
+const SCANNER_BAIT = `ghp${'_'}${'a1B2'.repeat(9)}`
 const PRIVATE_ADDRESS = [10, 0, 0, 5].join('.')
 
 /** `needs: {}` in toMatchObject would match any object. */
 const NOTHING = expect.toSatisfy((needs: object) => Object.keys(needs).length === 0, 'is empty')
 
 const textOf = (result: CallResult) => result.content.map((item) => item.text).join('\n')
+
+/** A `git push` to "demo" that lands after a restore read the newest version again, right before the restore. */
+function pushedBeforeRestore(meta: { customer: string }): void {
+  let reads = 0
+  hub.meanwhile.set('GET /api/pages/demo/versions', () => {
+    if (++reads === 2) hub.seed('demo', meta, { 'index.html': 'từ git' })
+  })
+}
+const ACCESS_PENDING =
+  'Quyền xem của trang chưa được đặt lại: bản của khách mới đã được ghi nhưng khách cũ có thể vẫn mở được trang cho tới khi hub xử lý xong. Mở trang trên hub và đặt về Riêng tư ngay.'
 
 describe('a session of an initialize client', { timeout: 30_000 }, () => {
   it('goes from the handshake over broken input to a tool call and a clean end', async () => {
@@ -214,7 +225,13 @@ describe('the tools', { timeout: 30_000 }, () => {
   it('keeps Unicode line breaks and invisible characters out of its output lines', async () => {
     const meta = { title: 'a\u202eb', summary: 'x\u{e0041}y', tags: ['t\u200bu'], appliesTo: 'm\u2066n' }
     const clean = { title: 'ab', summary: 'xy', tags: ['tu'], appliesTo: 'mn' }
-    hub.seed('demo', { ...meta, project: 'p\u202eq' }, { 'index.html': 'a\u2028b\u2029c', 'c\u202ed.txt': '' })
+    // Any other text of page.json too, including fields that come later.
+    const schema = { $schema: 's\u202et' }
+    hub.seed(
+      'demo',
+      { ...meta, ...schema, project: 'p\u202eq' },
+      { 'index.html': 'a\u2028b\u2029c', 'c\u202ed.txt': '' },
+    )
     for (const [tool, args] of [
       ['list_pages', {}],
       ['search_pages', { query: 'demo' }],
@@ -225,7 +242,7 @@ describe('the tools', { timeout: 30_000 }, () => {
     }
     const page = await client.call('get_page', { slug: 'demo', file: 'index.html' })
     expect(page.structuredContent).toMatchObject({
-      meta: { ...clean, project: 'p\u202eq' },
+      meta: { ...clean, $schema: 'st', project: 'p\u202eq' },
       files: [{ path: 'index.html' }, { path: 'c\u202ed.txt' }],
       file: { untrustedText: 'a\u2028b\u2029c', omittedChars: 0 },
     })
@@ -304,9 +321,9 @@ describe('the tools', { timeout: 30_000 }, () => {
   })
 
   it('asks before a restore loses a page, and names what comes back', async () => {
-    const old = { 'index.html': 'một', 'a.txt': `mã ${FAKE_SECRET}`, 'chung.txt': FAKE_SECRET, 'cu.pdf': '%PDF' }
+    const old = { 'index.html': 'một', 'a.txt': `mã ${SCANNER_BAIT}`, 'chung.txt': SCANNER_BAIT, 'cu.pdf': '%PDF' }
     const first = hub.seed('demo', { title: 'Cũ' }, old)
-    const now = { 'index.html': 'hai', 'them.html': 'a', 'chung.txt': FAKE_SECRET }
+    const now = { 'index.html': 'hai', 'them.html': 'a', 'chung.txt': SCANNER_BAIT }
     hub.seed('demo', { title: 'Mới' }, now)
     const refused = await client.call('restore_version', { slug: 'demo', commit: first })
     expect(refused.isError).toBe(true)
@@ -396,7 +413,7 @@ describe('the tools', { timeout: 30_000 }, () => {
   it('refuses a possible key or token until the call says so, and only warns about an address', async () => {
     const args = { slug: 'moi', mode: 'create', title: 'Mới', type: 'note', project: 'Dự án A' }
     const address = { path: 'b.html', text: `ssh ${PRIVATE_ADDRESS}` }
-    const files = [{ path: 'index.html', text: FAKE_SECRET }, address]
+    const files = [{ path: 'index.html', text: SCANNER_BAIT }, address]
     const checked = await client.call('check_publish', { ...args, files })
     expect(checked.structuredContent).toMatchObject({
       warnings: [
@@ -420,7 +437,7 @@ describe('the tools', { timeout: 30_000 }, () => {
     expect(
       (await client.call('publish_page', { ...args, mode: 'update', files: onlyAddress })).structuredContent,
     ).toMatchObject({ commit: expect.any(String), warnings: [{ kind: 'private_ip' }] })
-    expect(client.stdout).not.toContain(FAKE_SECRET)
+    expect(client.stdout).not.toContain(SCANNER_BAIT)
   })
 
   it('asks before a folder replaces the page with something else, but not for every removed file', async () => {
@@ -493,7 +510,7 @@ describe('the tools', { timeout: 30_000 }, () => {
   it('asks for everything at once and names only what is still open', async () => {
     hub.seed('demo', {}, { 'index.html': 'cũ', 'a.css': '' })
     hub.visibility.set('demo', 'link')
-    const files = [{ path: 'index.html', text: FAKE_SECRET }]
+    const files = [{ path: 'index.html', text: SCANNER_BAIT }]
     const update = { slug: 'demo', mode: 'update', files }
     const flags = /^(\w+): /gm
     const named = async (given: Message) =>
@@ -518,7 +535,7 @@ describe('the tools', { timeout: 30_000 }, () => {
     )
     const files = [
       { path: 'index.html', text: 'a' },
-      { path: 'anh.png', text: FAKE_SECRET },
+      { path: 'anh.png', text: SCANNER_BAIT },
       { path: 'trang.pdf', text: 'chữ' },
     ]
     const inline = await client.call('check_publish', { ...args, files })
@@ -533,7 +550,7 @@ describe('the tools', { timeout: 30_000 }, () => {
     const name = 'tài-liệu\u202e.txt'.normalize('NFD')
     const files = [
       { path: 'index.html', text: 'a' },
-      { path: name, text: FAKE_SECRET },
+      { path: name, text: SCANNER_BAIT },
     ]
     const create = { slug: 'moi', mode: 'create', title: 'Mới', type: 'note', project: 'Dự án A', files }
     expect(textOf(await client.call('publish_page', create))).toContain('allowSecrets: ["tài-liệu\\u202e.txt"]')
@@ -588,6 +605,8 @@ describe('the tools', { timeout: 30_000 }, () => {
     expect(textOf(stray)).toMatch(/\nBỏ changeCustomer: /)
     expect((await client.call('publish_page', again)).structuredContent).toMatchObject({ customerChange: null })
     expect(hub.customerAnswers).toEqual(['rename', undefined])
+    // The hub asks again when the names it finds are not the ones the user answered for.
+    expect(hub.shownNames).toEqual([names, undefined])
   })
 
   it('asks what another customer means before a restore, and says what a transfer did', async () => {
@@ -605,7 +624,73 @@ describe('the tools', { timeout: 30_000 }, () => {
     expect(restored.structuredContent).toMatchObject({ customerChange: { from: 'Khách B', to: null } })
     expect(textOf(restored)).toMatch(/\nGiao cho khách khác: hub đưa trang về Riêng tư, .+; không hoàn tác được\.$/)
     expect(hub.customerAnswers).toEqual(['transfer'])
+    expect(hub.shownNames).toEqual([{ from: 'Khách B', to: null }])
     expect(hub.visibility.get('demo')).toBeUndefined()
+  })
+
+  it('asks again with the names the hub found when the customer changed after the question', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'hai' })
+    pushedBeforeRestore({ customer: 'Khách C' })
+    const args = { slug: 'demo', commit: old }
+    const refused = await client.call('restore_version', {
+      ...args,
+      changeCustomer: { from: 'Khách B', to: 'Khách A', as: 'transfer' },
+    })
+    expect(refused.isError).toBe(true)
+    expect(textOf(refused).split('\n').slice(0, 2)).toEqual([
+      'Chưa ghi gì: hub thấy khách hàng khác với lúc hỏi người dùng. Hỏi lại người dùng; họ chọn thì gọi lại với đúng giá trị ghi ở đầu dòng:',
+      'changeCustomer: {"from":"Khách C","to":"Khách A","as":"rename"} hoặc {"from":"Khách C","to":"Khách A","as":"transfer"}. Bản cũ thuộc khách hàng khác. Hỏi người dùng là trường hợp nào, không chọn thay họ:',
+    ])
+    expect(hub.pages.get('demo')).toHaveLength(3)
+    hub.meanwhile.clear()
+    const changeCustomer = { from: 'Khách C', to: 'Khách A', as: 'transfer' }
+    const restored = await client.call('restore_version', { ...args, changeCustomer })
+    expect(restored.structuredContent).toMatchObject({ customerChange: { from: 'Khách C', to: 'Khách A' } })
+    expect(hub.shownNames.at(-1)).toEqual({ from: 'Khách C', to: 'Khách A' })
+  })
+
+  it('does not call a page reset when the hub found the customer of the older version already', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'hai' })
+    pushedBeforeRestore({ customer: 'Khách A' })
+    const changeCustomer = { from: 'Khách B', to: 'Khách A', as: 'transfer' }
+    const restored = await client.call('restore_version', { slug: 'demo', commit: old, changeCustomer })
+    expect(restored.structuredContent).toMatchObject({ accessReset: null })
+    expect(textOf(restored)).toMatch(/\nHub không thấy trang đổi khách nên không đặt lại: .+ giữ nguyên\.$/)
+    expect(textOf(restored)).not.toContain('đưa trang về Riêng tư')
+  })
+
+  it('says plainly when the hub could not reset the access yet, and what to do', async () => {
+    const first = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
+    hub.visibility.set('demo', 'link')
+    hub.accessReset = 'pending'
+    const changeCustomer = { from: 'Khách A', to: 'Khách B', as: 'transfer' }
+    const files = [{ path: 'index.html', text: 'hai' }]
+    const update = { slug: 'demo', mode: 'update', files, customer: 'Khách B', sharedPage: 'link' }
+    const published = await client.call('publish_page', { ...update, changeCustomer })
+    expect(published.structuredContent).toMatchObject({ accessReset: 'pending' })
+    expect(textOf(published)).toContain(
+      'Quyền xem: Link chia sẻ. Người khác có thể thấy nội dung mới ngay sau khi deploy',
+    )
+    expect(textOf(published).endsWith(`\n${ACCESS_PENDING}`)).toBe(true)
+    expect(textOf(published)).not.toContain('đưa trang về Riêng tư')
+    // A rename on top of a version that gave the page away resets it too.
+    hub.accessReset = 'done'
+    const rename = { from: 'Khách B', to: 'Khách A', as: 'rename' }
+    const restored = await client.call('restore_version', { slug: 'demo', commit: first, changeCustomer: rename })
+    expect(restored.structuredContent).toMatchObject({ accessReset: 'done' })
+    expect(textOf(restored)).toMatch(
+      /\nTrang đã đổi khách trước đó nên hub đưa trang về Riêng tư, .+; không hoàn tác được\.$/,
+    )
+    expect(textOf(restored)).not.toContain('dữ liệu ứng dụng đã lưu của trang giữ nguyên')
+    hub.accessReset = undefined
+    const again = await client.call('publish_page', {
+      slug: 'demo',
+      mode: 'update',
+      files: [{ path: 'index.html', text: 'ba' }],
+    })
+    expect(again.structuredContent).toMatchObject({ customerChange: null, accessReset: null })
   })
 
   it('compares a restore with the newest version also when the catalog does not list the page', async () => {
@@ -622,8 +707,8 @@ describe('the tools', { timeout: 30_000 }, () => {
     hub.seed('demo', {}, { 'index.html': 'cũ' })
     const files = [
       { path: 'index.html', text: 'mới' },
-      { path: 'a.txt', text: FAKE_SECRET },
-      { path: 'b.txt', text: FAKE_SECRET },
+      { path: 'a.txt', text: SCANNER_BAIT },
+      { path: 'b.txt', text: SCANNER_BAIT },
     ]
     const update = { slug: 'demo', mode: 'update', files }
     for (const allowSecrets of [['a.txt'], ['a.txt', 'b.txt', 'c.txt']]) {
@@ -647,8 +732,8 @@ describe('the tools', { timeout: 30_000 }, () => {
     const name = 'tài-liệu.txt'
     const files = [
       { path: 'index.html', text: 'a' },
-      { path: name, text: FAKE_SECRET },
-      { path: name.normalize('NFD'), text: FAKE_SECRET },
+      { path: name, text: SCANNER_BAIT },
+      { path: name.normalize('NFD'), text: SCANNER_BAIT },
     ]
     const create = { slug: 'moi', mode: 'create', title: 'Mới', type: 'note', project: 'Dự án A', files }
     expect((await client.call('publish_page', { ...create, allowSecrets: [name] })).isError).toBe(true)

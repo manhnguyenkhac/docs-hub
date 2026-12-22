@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
+  type AccessReset,
   type CatalogPage,
   type CatalogVisibility,
   type CustomerChange,
+  type CustomerNames,
   checkSiteFiles,
   type PageMeta,
   PageMetaSchema,
@@ -40,6 +42,7 @@ interface Answer {
   headers?: Record<string, string>
 }
 
+// Git names its objects by their SHA-1: these are object ids as the hub returns them, not a protection of anything.
 const sha1 = (data: string | Uint8Array) => createHash('sha1').update(data).digest('hex')
 const blobSha = (bytes: Uint8Array) => sha1(Buffer.concat([Buffer.from(`blob ${bytes.byteLength}\0`), bytes]))
 const pageJson = (meta: PageMeta) => Buffer.from(JSON.stringify(meta))
@@ -63,10 +66,14 @@ export class FakeHub {
   readonly meanwhile = new Map<string, () => void>()
   /** Pages the catalog does not list yet, as after a `git push` that the hub has not seen: no version is current. */
   readonly uncatalogued = new Set<string>()
-  /** The catalog's customer of a page when it is not yet the one in page.json, as after a `git push`. */
+  /** The catalog's customer of a page when it is not the one in page.json, as after a `git push`; the hub goes by page.json. */
   readonly catalogCustomer = new Map<string, string | null>()
   /** `customerChange` of every commit and restore request that got that far, in order. */
   readonly customerAnswers: (CustomerChange | undefined)[] = []
+  /** `customer` of the same requests: the names the answer was given for. */
+  readonly shownNames: (CustomerNames | undefined)[] = []
+  /** What the hub says about the access of a page, instead of `done` for a page that changed hands. */
+  accessReset: AccessReset | undefined
   #commits = 0
   readonly #server = createServer((request, response) => {
     this.#answer(request).then(
@@ -207,9 +214,10 @@ export class FakeHub {
     const version = stored.find(({ commit }) => commit === (listing?.[1] ?? restored))
     if (!version) return refuse(404, 'version_not_found')
     if (restored === undefined) return { status: 200, body: this.#tree(version) }
-    const refused = this.#customerChange(slug, version.meta, RestoreSchema.parse(body()).customerChange)
-    if (refused) return refused
-    return { status: 200, body: { commit: this.#write(slug, version.meta, version.files, 'Khôi phục') } }
+    const { customerChange, customer } = RestoreSchema.parse(body())
+    const moved = this.#customerChange(slug, version.meta, customerChange, customer)
+    if (typeof moved !== 'boolean') return moved
+    return { status: 200, body: this.#committed(this.#write(slug, version.meta, version.files, 'Khôi phục'), moved) }
   }
 
   #commit(body: unknown): Answer {
@@ -223,21 +231,38 @@ export class FakeHub {
     if (baseTree !== null && !current) return refuse(404, 'page_not_found')
     if (baseTree !== null && current && this.#tree(current).sha !== baseTree) return refuse(409, 'page_changed')
     if (files.some((file) => !this.blobs.has(file.sha))) return refuse(422, 'unknown_blob')
-    const refused = current ? this.#customerChange(slug, meta, request.data.customerChange) : null
-    if (refused) return refused
-    return { status: 200, body: { commit: this.#write(slug, meta, files, note ?? 'Cập nhật') } }
+    const { customerChange, customer } = request.data
+    const moved = current ? this.#customerChange(slug, meta, customerChange, customer) : false
+    if (typeof moved !== 'boolean') return moved
+    return { status: 200, body: this.#committed(this.#write(slug, meta, files, note ?? 'Cập nhật'), moved) }
   }
 
-  /** The hub's rule (D-67): another customer than the catalog's needs an answer; `transfer` makes the page private. */
-  #customerChange(slug: string, meta: PageMeta, answer: CustomerChange | undefined): Answer | null {
+  #committed(commit: string, changedHands: boolean) {
+    const accessReset = this.accessReset ?? (changedHands ? 'done' : undefined)
+    return { commit, ...(accessReset ? { accessReset } : {}) }
+  }
+
+  /**
+   * The hub's rule (D-67): another customer than the one in page.json needs an answer for these names; `transfer`
+   * makes the page private. The refusal, or whether the page changed hands.
+   */
+  #customerChange(
+    slug: string,
+    meta: PageMeta,
+    answer: CustomerChange | undefined,
+    shown: CustomerNames | undefined,
+  ): Answer | boolean {
     this.customerAnswers.push(answer)
-    const from = this.#customerOf(slug)
+    this.shownNames.push(shown)
+    const from = this.pages.get(slug)?.at(-1)?.meta.customer ?? null
     const to = meta.customer ?? null
-    if (from === to) return null
-    if (!answer) return refuse(409, 'customer_change_required', { customer: { from, to } })
+    if (from === to) return false
+    // An answer counts for the names it was given for only.
+    const other = shown !== undefined && (shown.from !== from || shown.to !== to)
+    if (!answer || other) return refuse(409, 'customer_change_required', { customer: { from, to } })
     this.catalogCustomer.delete(slug)
     if (answer === 'transfer' && this.visibility.get(slug) !== 'gone') this.visibility.delete(slug)
-    return null
+    return answer === 'transfer'
   }
 
   #customerOf(slug: string): string | null {
