@@ -1,0 +1,16 @@
+name: try-publish-app
+# Temporary: shows whether GitHub gives job.workflow_ref in the form the guard expects. Never merged.
+on:
+  push:
+    branches: [test/62-workflow-ref]
+permissions:
+  contents: read
+jobs:
+  publish:
+    uses: manhnguyenkhac/docs-hub/.github/workflows/publish-app.yml@e55c92505850d2215263921e640f962682fc4c00
+    with:
+      slug: demo
+      hub-url: https://hub.example.invalid
+      dry-run: true
+    secrets:
+      hub-token: not-a-token
