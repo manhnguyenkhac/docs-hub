@@ -90,34 +90,39 @@ export interface AttemptLimit {
   windowMs: number
 }
 
-/**
- * Takes one attempt of `limit` before the password is hashed, so parallel requests cannot share one. Returns null, or
- * the time the window ends when none is left. A blocked attempt writes nothing: a flood must not use up the daily D1
- * writes the gate needs to burn grants.
- */
-export async function takeAttempt(db: D1Database, limit: AttemptLimit, now: number): Promise<number | null> {
-  const taken = await db
-    .prepare(
-      `INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1)
-       ON CONFLICT (key) DO UPDATE SET
-         count = CASE WHEN window_start <= ?3 THEN 1 ELSE count + 1 END,
-         window_start = CASE WHEN window_start <= ?3 THEN ?2 ELSE window_start END
-       WHERE window_start <= ?3 OR count < ?4
-       RETURNING count`,
-    )
-    .bind(limit.key, now, now - limit.windowMs, limit.max)
-    .first()
-  if (taken) return null
-  return (await blockedUntil(db, limit, now)) ?? now + limit.windowMs
-}
+/** The limits of `?1` (JSON), and the counters of those whose window is still open. */
+const OPEN_WINDOWS = `WITH limits AS (
+    SELECT value ->> '$.key' AS key, value ->> '$.max' AS max, value ->> '$.windowMs' AS window_ms FROM json_each(?1)
+  ), open_windows AS (
+    SELECT r.*, l.max, r.window_start + l.window_ms AS ends_at
+    FROM limits l JOIN rate_limits r ON r.key = l.key WHERE r.window_start + l.window_ms > ?2
+  )`
 
-/** The time the window ends when no attempt of `limit` is left, else null. Writes nothing and takes nothing. */
-export async function blockedUntil(db: D1Database, limit: AttemptLimit, now: number): Promise<number | null> {
-  const row = await db
-    .prepare('SELECT window_start FROM rate_limits WHERE key = ?1 AND window_start > ?2 AND count >= ?3')
-    .bind(limit.key, now - limit.windowMs, limit.max)
-    .first<{ window_start: number }>()
-  return row && row.window_start + limit.windowMs
+/**
+ * Takes one attempt of every limit, or of none when one of them is used up. Returns null, or the time when an attempt is
+ * possible again. One statement, before the password is hashed: requests that arrive together cannot share an attempt.
+ * A blocked attempt writes nothing, not even a counter for a new network: a flood must not use up the daily D1 writes
+ * the gate needs to burn grants.
+ */
+export async function takeAttempt(db: D1Database, limits: AttemptLimit[], now: number): Promise<number | null> {
+  const json = JSON.stringify(limits)
+  const { meta } = await db
+    .prepare(
+      `${OPEN_WINDOWS}
+       INSERT INTO rate_limits (key, window_start, count)
+       SELECT l.key, COALESCE(o.window_start, ?2), COALESCE(o.count, 0) + 1
+       FROM limits l LEFT JOIN open_windows o ON o.key = l.key
+       WHERE NOT EXISTS (SELECT 1 FROM open_windows WHERE count >= max)
+       ON CONFLICT (key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count`,
+    )
+    .bind(json, now)
+    .run()
+  if (meta.changes > 0) return null
+  const blocked = await db
+    .prepare(`${OPEN_WINDOWS} SELECT MAX(ends_at) AS until FROM open_windows WHERE count >= max`)
+    .bind(json, now)
+    .first<{ until: number | null }>()
+  return blocked?.until ?? now
 }
 
 /** After a right password: forget the attempts of this network and give the page its attempt back. */
@@ -139,7 +144,7 @@ export interface AccessLogEntry {
   path: string
 }
 
-/** A refusal above `denied.max` per window, all pages together, is not written; a visit by somebody let in always is. */
+/** A refusal above `denied.max` per window, all pages together, is not written; a visit by somebody let in is. */
 export async function writeAccessLog(
   db: D1Database,
   entry: AccessLogEntry,

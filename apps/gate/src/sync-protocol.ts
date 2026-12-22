@@ -84,6 +84,7 @@ export const SYNC_DEFAULT_EXCLUDE: SyncExclude = {
     'firebase:authUser:*',
     'firebase:redirectUser:*',
     'sb-*-auth-token*',
+    'supabase.auth.token',
     '@@auth0spajs@@*',
     'okta-token-storage*',
     'CognitoIdentityServiceProvider.*',
@@ -93,7 +94,7 @@ export const SYNC_DEFAULT_EXCLUDE: SyncExclude = {
     '*-idtoken-*',
     'oidc.user:*',
   ],
-  indexedDB: ['firebaseLocalStorageDb'],
+  indexedDB: ['firebaseLocalStorageDb', 'firebase-installations-database', 'firebase-messaging-database'],
 }
 
 /**
@@ -115,15 +116,24 @@ export const SYNC_EXCLUDE_MAX_PATTERN_LENGTH = 200
 // - A device that lost a conflict uploads its state with a `createdAt` older than the winner's (reason 'archive'). It is
 //   stored, listed, downloadable and pruned like any other snapshot, and can never become the latest.
 // - An upload that arrives late (offline device, slow upload overtaken by a newer one) does not replace newer data.
+// - The hub can make an older snapshot the latest again: it only raises its `created_at` to max(now, latest + 1). So
+//   `latest` can have a lower id than the snapshot a device is based on, and a checksum the device has had before.
 // The gate stores `created_at = min(createdAt, max(its own clock, created_at of the latest + 1))`: a device whose clock
 // is ahead cannot block others, and an upload based on the latest always replaces it, even when the gate's clock differs
-// between two requests. The client's half of that promise is SyncUploadMeta.createdAt.
+// between two requests. The client's half of that promise is SyncUploadMeta.createdAt. A copy that the hub has made the
+// latest again counts as changed at its new time (D-70): only a change made later replaces it.
 //
 // Pruning goes by upload order, not by `created_at`: a losing version can have an old `created_at` and must not vanish
-// the moment it was saved. Keep the SYNC_KEEP_SNAPSHOTS completed snapshots with the highest `id`, and always the
-// latest one and the one just stored. The snapshot that the hub is copying to the backup repo (`kv_cache` key
-// `backup:progress`, T5.4) is kept as well, or the copy would start over for ever on a page in constant use. That can
-// make one row more than `history` may list: `history` never has more than SYNC_KEEP_SNAPSHOTS + 1 entries (31).
+// the moment it was saved. Keep SYNC_KEEP_SNAPSHOTS completed snapshots: the one just stored, then those with a change
+// the owner made (SyncUploadMeta.edited), then the highest `id`. So an app that saves by itself every minute never
+// pushes a real change out of the history. The latest one is always kept, and so is the snapshot that the hub is copying
+// to the backup repo (`kv_cache` key `backup:progress`, T5.4), or the copy would start over for ever on a page in
+// constant use. That can make one row more than `history` may list: `history` never has more than
+// SYNC_KEEP_SNAPSHOTS + 1 entries (31).
+//
+// Reset: when a page is removed or gets another customer, the hub deletes its snapshots and raises the page's marker
+// (`reset` of SyncStateResponse). What a device still holds from before belongs to the earlier page: it may only be sent
+// after the owner has said so on that device. The gate refuses anything else (SyncUploadMeta.reset).
 
 /** 'archive': a losing version, uploaded only to keep it in the history. Informational: the gate treats all alike. */
 export const SYNC_PUSH_REASONS = ['start', 'interval', 'hidden', 'pagehide', 'archive'] as const
@@ -147,7 +157,10 @@ export interface SyncUploadMeta {
   /** Lowercase SHA-256 hex of this chunk's body: the gate verifies it within the request. */
   chunkChecksum: string
   deviceId: string
-  /** Id of the snapshot this data is based on (the one this device last pushed, restored or chose to replace). */
+  /**
+   * Id of the snapshot this data is based on (the one this device last pushed, restored or chose to replace). Null: none,
+   * or that one is the latest and has to stay it.
+   */
   baseVersion: number | null
   /**
    * When the user last changed this data, epoch milliseconds on the gate's clock (the device corrects its own clock with
@@ -157,6 +170,13 @@ export interface SyncUploadMeta {
    * a device without data starts at 1: anything below 1e12 is not a date and means that nobody has changed the data yet.
    */
   createdAt: number
+  /**
+   * It holds a change the owner made that no finished upload had, or data from before the first sync, of which nobody
+   * knows. False when it only differs by what the app wrote by itself. Decides what is pruned first.
+   */
+  edited: boolean
+  /** The `reset` this device goes by. An older one than the page's is refused with 409 `page_reset`. */
+  reset: number
   reason: SyncPushReason
 }
 
@@ -185,6 +205,8 @@ export interface SyncStateResponse {
   slug: string
   /** Origin of the hub (https, or http://localhost while developing), for the link to `<hubUrl>/pages/<slug>`. */
   hubUrl?: string
+  /** The page's reset marker: larger after every reset, 0 when there was none. */
+  reset: number
   latest: SyncSnapshotInfo | null
   /**
    * Every completed snapshot that is kept, `latest` included, in the order that defines `latest` (so `latest` is the
@@ -199,7 +221,8 @@ export interface SyncStateResponse {
  * - 201: the snapshot is complete. `previous` is the page's latest snapshot just before this one was completed (null when
  *   there was none), which tells the device whether another device had changed the data meanwhile.
  * - 200: the checksum equals that of the latest snapshot: nothing new is stored and `id` is the latest one's. Only the
- *   latest counts: going back to an older state is a new snapshot.
+ *   latest counts: going back to an older state is a new snapshot. With `edited`, the latest is marked as edited and its
+ *   `created_at` is raised to what this upload would have got: both sides must agree on when the owner last changed it.
  */
 export type SyncUploadResponse =
   | { v: 1; received: number }

@@ -43,6 +43,13 @@ describe('exclude', () => {
     expect(matcher.database('sample-app')).toBe(false)
   })
 
+  it('identities of a device and older sign-in tokens are excluded too', () => {
+    const matcher = createExcludeMatcher()
+    expect(matcher.localStorageKey('supabase.auth.token')).toBe(true)
+    expect(matcher.database('firebase-installations-database')).toBe(true)
+    expect(matcher.database('firebase-messaging-database')).toBe(true)
+  })
+
   it('page patterns add to the defaults', () => {
     const matcher = createExcludeMatcher({ localStorage: ['secret:*'], indexedDB: ['cache-*'] })
     expect(matcher.localStorageKey('secret:api-key')).toBe(true)

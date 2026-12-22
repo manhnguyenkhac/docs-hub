@@ -41,6 +41,10 @@ function makeTargets(log: string[]) {
     deleteIndex() {
       log.push('deleteIndex')
     }
+    count() {
+      log.push('count')
+      return 'harmless request'
+    }
   }
   class FakeCursor {
     source: unknown
@@ -202,5 +206,29 @@ describe('installCapture', () => {
     expect(proto.setItem).toBe(originalSet)
     expect(proto.removeItem).toBe(appVersion)
     expect(proto.removeItem).not.toBe(originalRemove)
+  })
+
+  it('while the page is being replaced the app’s writes change nothing, and look as if they had worked', () => {
+    const log: string[] = []
+    const { targets, localStorage, sessionStorage, FakeObjectStore, FakeCursor } = makeTargets(log)
+    const onChange = vi.fn()
+    let frozen = false
+    const uninstall = installCapture(targets, onChange, undefined, () => frozen)
+    localStorage.setItem('a', '1')
+    frozen = true
+    localStorage.setItem('a', '2')
+    localStorage.removeItem('a')
+    localStorage.clear()
+    expect(log.splice(0)).toEqual(['setItem:a'])
+    const store = new FakeObjectStore('app-db')
+    expect([store.put(), store.add(), store.delete(), store.clear()]).toEqual(Array(4).fill('harmless request'))
+    expect(new FakeCursor(store).update()).toBe('harmless request')
+    expect(log.splice(0)).toEqual(Array(5).fill('count'))
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // Not the app's data: sync.js still has to write its own.
+    sessionStorage.setItem('b', '1')
+    new FakeObjectStore(SYNC_META_DB).put()
+    expect(log).toEqual(['setItem:b', 'put'])
+    uninstall()
   })
 })

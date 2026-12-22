@@ -1,0 +1,84 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchInput } from './input'
+
+const NOTICE = 'a notice of sync.js'
+
+function setup() {
+  const listeners = new Map<string, (event: Event) => void>()
+  const win = {
+    performance: { now: () => steady },
+    addEventListener: (type: string, listener: (event: Event) => void, capture: boolean) => {
+      expect(capture).toBe(true)
+      listeners.set(type, listener)
+    },
+  } as unknown as Window
+  let steady = 1_000
+  const sinceInput = watchInput(win, (target) => (target as unknown) === NOTICE)
+  return {
+    sinceInput,
+    /** What the browser sends after something the owner did; `over` for anything else. */
+    fire: (type: string, over: Record<string, unknown> = {}) =>
+      listeners.get(type)?.({ type, isTrusted: true, isPrimary: true, target: 'page', ...over } as unknown as Event),
+    /** The clock of the device can be set, and the steady one can stand still while it sleeps. */
+    advance(wall: number, steadyToo = wall) {
+      vi.setSystemTime(Date.now() + wall)
+      steady += steadyToo
+    },
+  }
+}
+
+describe('watchInput', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('counts from the last thing the owner did', () => {
+    const t = setup()
+    expect(t.sinceInput()).toBe(Number.POSITIVE_INFINITY)
+    for (const type of ['pointerdown', 'pointerup', 'click', 'keydown', 'input', 'drop', 'paste']) {
+      t.advance(60_000)
+      t.fire(type, { key: 'a' })
+      expect(t.sinceInput(), type).toBe(0)
+      t.advance(500)
+      expect(t.sinceInput(), type).toBe(500)
+    }
+  })
+
+  it('ignores what a script sends, what happens in a notice of sync.js, and keys that write nothing', () => {
+    const t = setup()
+    t.fire('click', { isTrusted: false })
+    t.fire('click', { target: NOTICE })
+    for (const key of ['Shift', 'Control', 'Alt', 'Meta', 'F5']) t.fire('keydown', { key })
+    t.fire('keydown', { key: 'r', ctrlKey: true })
+    t.fire('keydown', { key: 'R', metaKey: true })
+    expect(t.sinceInput()).toBe(Number.POSITIVE_INFINITY)
+    t.fire('keydown', { key: 'r' })
+    expect(t.sinceInput()).toBe(0)
+  })
+
+  it('a touch that becomes a scroll does not count; what came before it still does', () => {
+    const t = setup()
+    t.fire('pointerdown')
+    t.fire('pointercancel')
+    expect(t.sinceInput()).toBe(Number.POSITIVE_INFINITY)
+    t.fire('pointerdown')
+    t.fire('pointerup')
+    t.advance(3_000)
+    t.fire('pointerdown')
+    t.fire('pointercancel')
+    expect(t.sinceInput()).toBe(3_000)
+  })
+
+  it('trusts neither a clock that is set back nor one that stands still', () => {
+    const t = setup()
+    t.fire('keydown', { key: 'a' })
+    t.advance(-3_600_000, 60_000)
+    expect(t.sinceInput()).toBe(60_000)
+    t.fire('keydown', { key: 'a' })
+    t.advance(3_600_000, 0)
+    expect(t.sinceInput()).toBe(3_600_000)
+  })
+})

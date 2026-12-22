@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SnapshotPayload } from '../sync-protocol'
 import { PayloadTooLargeError } from './codec'
-import { joinChunks, parsePayload, preparePayload, serializePayload, sha256Hex, splitUtf8 } from './payload'
+import { joinChunks, NOTHING, parsePayload, preparePayload, serializePayload, sha256Hex, splitUtf8 } from './payload'
 
 const sample: SnapshotPayload = {
   v: 1,
@@ -113,5 +113,19 @@ describe('payload', () => {
     await expect(preparePayload(sample, 1, 0, { maxBytes: 10, chunkBytes: 4 })).rejects.toBeInstanceOf(
       PayloadTooLargeError,
     )
+  })
+
+  it('a snapshot without a key or record is empty, whatever databases the app has opened', async () => {
+    const withRecords = (records: [number, number][]): SnapshotPayload => ({
+      ...NOTHING,
+      indexedDB: [
+        { name: 'app', version: 1, stores: [{ name: 's', keyPath: null, autoIncrement: false, indexes: [], records }] },
+      ],
+    })
+    const opened = withRecords([])
+    expect((await preparePayload(NOTHING, 0, 0)).empty).toBe(true)
+    expect((await preparePayload(opened, 0, 0)).empty).toBe(true)
+    expect((await preparePayload({ ...opened, localStorage: [['a', '']] }, 0, 0)).empty).toBe(false)
+    expect((await preparePayload(withRecords([[1, 2]]), 0, 0)).empty).toBe(false)
   })
 })

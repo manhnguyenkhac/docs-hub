@@ -9,7 +9,7 @@ import {
   type SyncStateResponse,
 } from '../sync-protocol.ts'
 import { json, methodNotAllowed, notFound, plainText } from './responses.ts'
-import { infoOf, readChunk, readSnapshots, type SnapshotRow } from './sync-store.ts'
+import { infoOf, keptLonger, readChunk, readSnapshots, type SnapshotRow } from './sync-store.ts'
 import { requireOwner, type Visit } from './visit.ts'
 
 /**
@@ -38,24 +38,25 @@ export async function handleSync(visit: Visit): Promise<Response> {
 }
 
 /**
- * The latest snapshot and the newest other uploads: never more than the protocol says, or sync.js turns itself off.
- * One more can be stored, because the snapshot being backed up is not deleted. It is left out when nothing else keeps
- * it, and so is the oldest one when the backup has ended and the page has not uploaded since.
+ * The latest snapshot and the others in the order they are kept: never more than the protocol says, or sync.js turns
+ * itself off. One more can be stored, because the snapshot being backed up is not deleted. It is left out when nothing
+ * else keeps it, and so is the oldest one when the backup has ended and the page has not uploaded since.
  */
 function historyOf(complete: SnapshotRow[]): SyncSnapshotInfo[] {
   const [latest, ...others] = complete
-  const isOnlyForBackup = ({ id, inBackup }: SnapshotRow) =>
-    inBackup &&
-    (complete.length > SYNC_KEEP_SNAPSHOTS + 1 || complete.filter((row) => row.id > id).length >= SYNC_KEEP_SNAPSHOTS)
+  const isOnlyForBackup = (backup: SnapshotRow) =>
+    backup.inBackup &&
+    (complete.length > SYNC_KEEP_SNAPSHOTS + 1 ||
+      complete.filter((row) => keptLonger(row, backup) < 0).length >= SYNC_KEEP_SNAPSHOTS)
   const listed = others
     .filter((row) => !isOnlyForBackup(row))
-    .sort((a, b) => b.id - a.id)
+    .sort(keptLonger)
     .slice(0, SYNC_KEEP_SNAPSHOTS)
   return complete.filter((row) => row === latest || listed.includes(row)).map(infoOf)
 }
 
 async function handleState({ request, config, db, slug, now }: Visit): Promise<Response> {
-  const page = await readSnapshots(db, slug, now)
+  const page = await readSnapshots(db, slug)
   if (!page) return notFound(request, config.hubOrigin)
   const history = historyOf(page.complete)
   const state: SyncStateResponse = {
@@ -64,6 +65,7 @@ async function handleState({ request, config, db, slug, now }: Visit): Promise<R
     now,
     slug,
     hubUrl: config.hubOrigin,
+    reset: page.reset,
     latest: history[0] ?? null,
     history,
   }

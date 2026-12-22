@@ -12,24 +12,31 @@ import {
   type SyncUploadMeta,
 } from '../apps/gate/src/sync-protocol.ts'
 import { SYNC_E2E_ORIGIN, TEST_COOKIE } from './sync/constants.ts'
-import { sha256 } from './sync/helpers.ts'
+import { inHub, sha256 } from './sync/helpers.ts'
 
 const DEVICE = randomUUID()
 
 /** The owner's session on a page of its own. */
 function pageClient(request: APIRequestContext) {
-  const session = { Cookie: `${TEST_COOKIE}=owner.${randomUUID()}` }
+  const testId = randomUUID()
+  const session = { Cookie: `${TEST_COOKIE}=owner.${testId}` }
   const headers = { ...session, [SYNC_MARKER_HEADER]: '1' }
   const get = (path: string, extra: Record<string, string> = headers) =>
     request.get(`${SYNC_E2E_ORIGIN}${path}`, { headers: extra, failOnStatusCode: false })
   return {
+    testId,
     session,
     get,
     async state(): Promise<SyncStateResponse> {
       return (await get(SYNC_STATE_PATH)).json()
     },
     /** Uploads `chunks` as one snapshot and returns the last answer; `stopAfter` leaves the upload unfinished. */
-    async upload(chunks: string[], createdAt: number, baseVersion: number | null = null, stopAfter = chunks.length) {
+    async upload(
+      chunks: string[],
+      createdAt: number,
+      baseVersion: number | null = null,
+      { stopAfter = chunks.length, edited = false, reset = 0 } = {},
+    ) {
       const bodies = chunks.map((chunk) => Buffer.from(chunk, 'utf8'))
       const whole = Buffer.concat(bodies)
       const upload = randomUUID()
@@ -47,6 +54,8 @@ function pageClient(request: APIRequestContext) {
           deviceId: DEVICE,
           baseVersion,
           createdAt,
+          edited,
+          reset,
           reason: 'hidden',
         }
         const response = await request.post(`${SYNC_E2E_ORIGIN}${SYNC_SNAPSHOT_PATH}`, {
@@ -90,7 +99,7 @@ test.describe('sync test double', () => {
   }) => {
     const gate = pageClient(request)
     const { body } = await gate.upload(['một'], Date.now())
-    await gate.upload(['dở', 'dang'], Date.now(), null, 1)
+    await gate.upload(['dở', 'dang'], Date.now(), null, { stopAfter: 1 })
     expect((await gate.state()).history.map((s) => s.id)).toEqual([body.id])
     expect((await gate.get(chunkPath(body.id, 0))).status()).toBe(200)
     expect((await gate.get(chunkPath(body.id, 1))).status()).toBe(404)
@@ -159,5 +168,61 @@ test.describe('sync test double', () => {
     expect(latest?.id).toBe(ids[0])
     expect(history.map((s) => s.id).sort((x, y) => x - y)).toEqual([ids[0], ...ids.slice(-SYNC_KEEP_SNAPSHOTS)])
     expect((await gate.get(chunkPath(ids[1], 0))).status()).toBe(404)
+  })
+
+  test('what an app uploads by itself never pushes out a change by the owner', async ({ request }) => {
+    const gate = pageClient(request)
+    const now = Date.now()
+    await gate.upload(['mới nhất'], now, null, { edited: true })
+    const lost = await gate.upload(['sửa nhưng thua'], now - 1_000, null, { edited: true })
+    for (let i = 1; i <= 40; i++) await gate.upload([`app tự ghi ${i}`], now + i)
+    const { history } = await gate.state()
+    expect(history).toHaveLength(SYNC_KEEP_SNAPSHOTS)
+    expect(history.map((s) => s.id)).toContain(lost.body.id)
+    expect((await gate.get(chunkPath(lost.body.id, 0))).status()).toBe(200)
+  })
+
+  test('the owner’s change that ends in the latest data marks that snapshot, with the time of the change', async ({
+    request,
+  }) => {
+    const gate = pageClient(request)
+    const now = Date.now()
+    const first = await gate.upload(['app tự ghi'], 1)
+    const again = await gate.upload(['app tự ghi'], now - 5_000, null, { edited: true })
+    expect(again).toMatchObject({ status: 200, body: { id: first.body.id, duplicate: true } })
+    expect((await gate.state()).latest).toMatchObject({ id: first.body.id, createdAt: now - 5_000 })
+  })
+
+  test('an older snapshot made the latest again, and what is made from it', async ({ request }) => {
+    const gate = pageClient(request)
+    const now = Date.now()
+    const first = await gate.upload(['một'], now - 10_000)
+    await gate.upload(['hai'], now - 5_000, Number(first.body.id))
+    await inHub(request, gate.testId, 'promote', Number(first.body.id))
+    const { latest } = await gate.state()
+    expect(latest).toMatchObject({ id: first.body.id })
+    expect(latest?.createdAt).toBeGreaterThanOrEqual(now)
+    // Choosing it counts as a change made then (D-70): an older change made from it stays below, a later one wins.
+    const before = await gate.upload(['một, sửa trước'], now - 7_000, Number(first.body.id))
+    expect((await gate.state()).latest).toMatchObject({ id: first.body.id })
+    const after = await gate.upload(['một, sửa sau'], Number(latest?.createdAt) + 500, Number(first.body.id))
+    const { latest: now2, history } = await gate.state()
+    expect(now2).toMatchObject({ id: after.body.id, createdAt: Number(latest?.createdAt) + 500 })
+    expect(history.find((s) => s.id === before.body.id)?.createdAt).toBe(now - 7_000)
+  })
+
+  test('after a reset of the page nothing is accepted that does not know about it', async ({ request }) => {
+    const gate = pageClient(request)
+    await gate.upload(['của khách cũ'], Date.now())
+    expect((await gate.state()).reset).toBe(0)
+    await inHub(request, gate.testId, 'reset')
+    const { reset, history } = await gate.state()
+    expect(reset).toBeGreaterThan(0)
+    expect(history).toEqual([])
+    expect(await gate.upload(['của khách cũ'], Date.now())).toMatchObject({
+      status: 409,
+      body: { error: 'page_reset' },
+    })
+    expect((await gate.upload(['của khách mới'], Date.now(), null, { reset })).status).toBe(201)
   })
 })

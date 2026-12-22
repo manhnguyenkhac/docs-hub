@@ -101,6 +101,29 @@ describe('POST /__hub/login', () => {
   })
 })
 
+describe('GET /__hub/login, the address after a wrong password', () => {
+  it.each([
+    ['', '/'],
+    ['?to=/sub/chi-tiet', '/sub/chi-tiet'],
+    ['?to=/__hub/login', '/'],
+    ['?to=//evil.example', '/'],
+    ['?to=https://evil.example/x', '/'],
+  ])('%s leads back to the page', async (query, location) => {
+    const response = await send(`/__hub/login${query}`)
+    expect([response.status, response.headers.get('Location')]).toEqual([303, location])
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+  })
+
+  it('takes no attempt and gives none back', async () => {
+    for (let attempt = 1; attempt <= 5; attempt++) await sendLogin(WRONG)
+    const before = await counters()
+    expect((await send('/__hub/login')).status).toBe(303)
+    expect(await counters()).toEqual(before)
+    expect((await sendLogin(PASSWORD)).status).toBe(429)
+  })
+})
+
 describe('requests that are not the form', () => {
   it.each([
     ['another page', { Origin: 'https://trang-khac.pages.test', 'Sec-Fetch-Site': 'same-site' }],
@@ -127,8 +150,8 @@ describe('requests that are not the form', () => {
   })
 
   it('refuses other methods, other content types and large bodies', async () => {
-    const get = await send('/__hub/login')
-    expect([get.status, get.headers.get('Allow')]).toEqual([405, 'POST'])
+    const put = await send('/__hub/login', { method: 'PUT', body: 'x' })
+    expect([put.status, put.headers.get('Allow')]).toEqual([405, 'GET, POST'])
     expect((await sendLogin(PASSWORD, { headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(
       400,
     )
@@ -204,6 +227,27 @@ describe('attempt limits', () => {
     expect(await counters()).toHaveLength(11)
     at(60 * MINUTE)
     expect((await sendLogin(PASSWORD, from('198.51.100.200'))).status).toBe(303)
+  })
+
+  it('takes the last attempt of a page once, and writes nothing for the other networks that arrive with it', async () => {
+    await env.DB.prepare("INSERT INTO rate_limits (key, window_start, count) VALUES ('login:trang-mau', ?, 49)")
+      .bind(NOW - MINUTE)
+      .run()
+    const networks = Array.from({ length: 8 }, (_, index) => from(`198.51.100.${index}`))
+    const answers = await Promise.all(networks.map((visitor) => sendLogin(WRONG, visitor)))
+    expect(answers.map(({ status }) => status).sort()).toEqual([401, ...Array(7).fill(429)])
+    expect(answers.find(({ status }) => status === 429)?.headers.get('Retry-After')).toBe(String(59 * 60))
+    const rows = await counters()
+    expect(rows).toHaveLength(2)
+    expect(rows.find(({ key }) => key === 'login:trang-mau')?.count).toBe(50)
+  })
+
+  it('says when both the network and the page let in again, the later one', async () => {
+    await failTimes(5)
+    await env.DB.prepare("UPDATE rate_limits SET count = 50 WHERE key = 'login:trang-mau'").run()
+    expect((await sendLogin(PASSWORD)).headers.get('Retry-After')).toBe('3600')
+    at(60 * MINUTE)
+    expect((await sendLogin(PASSWORD)).status).toBe(303)
   })
 
   it('stores networks only as keyed hashes', async () => {

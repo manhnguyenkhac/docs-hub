@@ -229,13 +229,15 @@ export const syncSnapshots = sqliteTable(
     /** SHA-256 hex of the whole payload, computed by the client (dedup and restore check). */
     checksum: text('checksum').notNull(),
     chunkCount: integer('chunk_count').notNull(),
-    /** When the client took the snapshot (client clock); the newer one wins a conflict. */
+    /** When the owner last changed the data, never later than the gate's clock allows; the newer one wins a conflict. */
     createdAt: instant('created_at').notNull(),
     /** When the gate stored the first chunk (server clock), to drop abandoned uploads. */
     receivedAt: instant('received_at').notNull().default(nowMs),
     /** When the gate stored the last chunk (server clock); NULL while the upload is unfinished. */
     completedAt: instant('completed_at'),
     backedUpAt: instant('backed_up_at'),
+    /** It holds a change the owner made; the others, with only what the app wrote by itself, are pruned first. */
+    edited: integer('edited', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     uniqueIndex('sync_snapshots_slug_upload_uq').on(t.slug, t.uploadId),

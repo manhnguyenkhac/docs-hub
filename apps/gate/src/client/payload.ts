@@ -15,14 +15,24 @@ export interface PreparedSnapshot {
   chunks: Uint8Array[]
   /** SHA-256 hex of each chunk, same order as chunks. */
   chunkChecksums: string[]
+  /** No localStorage key and no record of the app: nothing anybody could lose. */
+  empty?: boolean
   /** Time of the user's last unsent change in it, set by the loop; null when the user changed nothing. */
   changedAt?: number | null
+  /** SyncUploadMeta.edited, set by the loop when it uploads the snapshot. */
+  edited?: boolean
 }
 
 export interface PayloadLimits {
   maxBytes: number
   chunkBytes: number
 }
+
+/** What a device holds that has no data of the app. */
+export const NOTHING: SnapshotPayload = { v: 1, localStorage: [], indexedDB: [] }
+
+const isEmpty = ({ localStorage, indexedDB }: SnapshotPayload) =>
+  localStorage.length === 0 && indexedDB.every((db) => db.stores.every((store) => store.records.length === 0))
 
 const encoder = new TextEncoder()
 
@@ -127,5 +137,5 @@ export async function preparePayload(
   const checksum = await sha256Hex(bytes)
   // One chunk is the whole payload: reuse its checksum instead of hashing it twice.
   const chunkChecksums = chunks.length === 1 ? [checksum] : await Promise.all(chunks.map((c) => sha256Hex(c)))
-  return { gen, createdAt, size: bytes.byteLength, checksum, chunks, chunkChecksums }
+  return { gen, createdAt, size: bytes.byteLength, checksum, chunks, chunkChecksums, empty: isEmpty(payload) }
 }

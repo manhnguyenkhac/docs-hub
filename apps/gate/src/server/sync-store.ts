@@ -3,6 +3,7 @@
 // the owner out of every page, and so would a day without writes left. So both are bounded, by declared sizes and
 // chunk counts that no upload can exceed.
 import { BACKUP_PROGRESS_KEY } from '@docs-hub/shared/backup'
+import { SYNC_RESET_PREFIX } from '@docs-hub/shared/gate'
 import { SYNC_KEEP_SNAPSHOTS, type SyncSnapshotInfo, type SyncUploadMeta } from '../sync-protocol.ts'
 
 /** Snapshots of one page, unfinished uploads included. Above it the page's oldest ones make room. */
@@ -18,8 +19,7 @@ export const MAX_UNFINISHED = 10
  * Chunks stored per UTC day for all pages together. D1 Free has 100,000 row writes a day. An upload of n chunks costs up
  * to 10 + 4n of them: 7 for its row with the index entries, 3 when that row is deleted later (pruned, over the budget or
  * given up), and 4 per chunk, half of them for its deletion. One-chunk uploads are the most expensive per chunk, so this
- * many chunks cost at most 40,600. With a flood of refusals (43,200, access-log.ts) 16,200 are left for grants, logins
- * and the hub.
+ * many chunks cost at most 40,600. What else shares the writes is in access-log.ts.
  */
 export const MAX_CHUNKS_PER_DAY = 2_900
 /** The last chunks of a day are for small uploads only, so that one large app cannot keep the others from saving. */
@@ -35,12 +35,19 @@ export interface SnapshotRow extends SyncSnapshotInfo {
   completedAt: number | null
   /** 1 for the snapshot that the hub is copying to the backup repo. */
   inBackup: 0 | 1
+  /** 1 when it holds a change the owner made (SyncUploadMeta.edited). */
+  edited: 0 | 1
 }
+
+/** Which of two snapshots is pruned later: what the owner changed, then the newer upload. */
+export const keptLonger = (a: SnapshotRow, b: SnapshotRow) => b.edited - a.edited || b.id - a.id
 
 export interface PageSnapshots {
   /** Complete snapshots in the protocol's order: the first one is the latest. */
   complete: SnapshotRow[]
   unfinished: SnapshotRow[]
+  /** The page's reset marker (SyncStateResponse.reset). */
+  reset: number
   /** Declared bytes of all pages together. */
   totalBytes: number
   /** Chunks of all uploads of all pages that began today (UTC). */
@@ -56,10 +63,14 @@ const IN_BACKUP = `(SELECT CASE WHEN json_valid(value) THEN value ->> '$.snapsho
   FROM kv_cache WHERE key = '${BACKUP_PROGRESS_KEY}')`
 const COLUMNS = `id, upload_id AS upload, device_id AS deviceId, base_version AS baseVersion, size, checksum,
   chunk_count AS chunks, created_at AS createdAt, received_at AS receivedAt, completed_at AS completedAt,
-  id IS ${IN_BACKUP} AS inBackup`
+  id IS ${IN_BACKUP} AS inBackup, edited`
+/** The page's reset marker; `slug` is the parameter with the slug. */
+const resetOf = (slug: string) =>
+  `COALESCE((SELECT CAST(value AS INTEGER) FROM kv_cache WHERE key = '${SYNC_RESET_PREFIX}' || ${slug}), 0)`
 /** The day's counter; `day` is the parameter with the start of the UTC day. Yesterday's window counts as 0. */
 const chunksToday = (day: string) =>
   `COALESCE((SELECT count FROM rate_limits WHERE key = 'sync:day' AND window_start >= ${day}), 0)`
+const TOTALS = `SELECT COALESCE(SUM(size), 0) AS totalBytes, ${chunksToday('?1')} AS chunksToday FROM sync_snapshots`
 const LATEST_FIRST = 'ORDER BY created_at DESC, id DESC'
 
 export function infoOf(row: SnapshotRow): SyncSnapshotInfo {
@@ -67,21 +78,29 @@ export function infoOf(row: SnapshotRow): SyncSnapshotInfo {
   return { id, createdAt, checksum, size, chunks, deviceId, baseVersion }
 }
 
-/** What is stored for the page; null when sync is off for it (`pages.sync`) or the hub does not know it. */
-export async function readSnapshots(db: D1Database, slug: string, now: number): Promise<PageSnapshots | null> {
+/**
+ * What is stored for the page; null when sync is off for it (`pages.sync`) or the hub does not know it. The totals only
+ * with `now`, for an upload: they read a row of every snapshot of all pages, and the daily row reads are shared too.
+ */
+export async function readSnapshots(
+  db: D1Database,
+  slug: string,
+): Promise<Pick<PageSnapshots, 'complete' | 'unfinished' | 'reset'> | null>
+export async function readSnapshots(db: D1Database, slug: string, now: number): Promise<PageSnapshots | null>
+export async function readSnapshots(db: D1Database, slug: string, now?: number) {
   const [page, rows, totals] = await db.batch([
-    db.prepare('SELECT 1 FROM pages WHERE slug = ?1 AND sync = 1').bind(slug),
+    db.prepare(`SELECT ${resetOf('slug')} AS reset FROM pages WHERE slug = ?1 AND sync = 1`).bind(slug),
     db.prepare(`SELECT ${COLUMNS} FROM sync_snapshots WHERE slug = ?1 ${LATEST_FIRST}`).bind(slug),
-    db
-      .prepare(`SELECT COALESCE(SUM(size), 0) AS totalBytes, ${chunksToday('?1')} AS chunksToday FROM sync_snapshots`)
-      .bind(startOfDay(now)),
+    ...(now === undefined ? [] : [db.prepare(TOTALS).bind(startOfDay(now))]),
   ])
-  if (!page?.results.length) return null
+  const known = page?.results[0] as { reset: number } | undefined
+  if (!known) return null
   const all = (rows?.results ?? []) as SnapshotRow[]
   return {
+    reset: known.reset,
     complete: all.filter((row) => row.completedAt !== null),
     unfinished: all.filter((row) => row.completedAt === null),
-    ...(totals?.results[0] as Pick<PageSnapshots, 'totalBytes' | 'chunksToday'>),
+    ...(totals?.results[0] as Pick<PageSnapshots, 'totalBytes' | 'chunksToday'> | undefined),
   }
 }
 
@@ -117,8 +136,9 @@ export interface Removal {
 /**
  * What to delete so that a new upload of `size` bytes fits; null when it cannot fit. Abandoned uploads go in any case.
  * When the page is still over a limit, its unfinished uploads go first, oldest first: their data is still on the
- * device, which sends it again. Then the oldest snapshots, never the latest one or the one being backed up. Only the
- * page's own limits delete anything; with the new one, three payloads of the largest size just fit into them.
+ * device, which sends it again. Then the oldest snapshots, those without a change by the owner first, never the latest
+ * one or the one being backed up. Only the page's own limits delete anything; with the new one, three payloads of the
+ * largest size just fit into them.
  */
 export function makeRoom(page: PageSnapshots, size: number, now: number): Removal | null {
   const removal: Removal = { unfinished: [], complete: [] }
@@ -137,7 +157,7 @@ export function makeRoom(page: PageSnapshots, size: number, now: number): Remova
     if (isOver() || running.length - index >= MAX_UNFINISHED) remove('unfinished', row)
   })
   const older = page.complete.slice(1).filter((row) => !row.inBackup)
-  for (const row of older.sort(oldestFirst)) if (isOver()) remove('complete', row)
+  for (const row of older.sort(keptLonger).reverse()) if (isOver()) remove('complete', row)
   return !isOver() && page.totalBytes - freed + size <= TOTAL_BUDGET_BYTES ? removal : null
 }
 
@@ -179,6 +199,36 @@ export async function storeChunk(
   }
 }
 
+/** A gate instance whose clock is still before midnight must not bring yesterday's window back. */
+const ADD_CHUNKS = `ON CONFLICT (key) DO UPDATE SET
+  count = CASE WHEN window_start < excluded.window_start THEN 0 ELSE count END + excluded.count,
+  window_start = MAX(window_start, excluded.window_start)`
+
+/**
+ * The owner's change ended in the same data as the latest snapshot: marks that one as changed then, instead of storing
+ * the data twice. Without the new time, what the app writes later would count from an older one than the device's.
+ * `completed_at` moves with it, or the hub would show the edit as the owner's choice of an older copy (snapshots.ts of
+ * @docs-hub/shared). Counts as one chunk of the day, or a page could use up the daily writes with the same data again and again.
+ */
+export async function markEdited(db: D1Database, id: number, createdAt: number, now: number): Promise<void> {
+  const day = startOfDay(now)
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE sync_snapshots SET edited = 1, created_at = MAX(created_at, MIN(?2, MAX(?3, created_at + 1))),
+           completed_at = MAX(completed_at, ?3)
+         WHERE id = ?1 AND ${chunksToday('?4')} < ?5`,
+      )
+      .bind(id, createdAt, now, day, dayLimit(1)),
+    db
+      .prepare(
+        `INSERT INTO rate_limits (key, window_start, count) SELECT 'sync:day', ?1, 1 WHERE ${chunksToday('?1')} < ?2
+         ${ADD_CHUNKS}`,
+      )
+      .bind(day, dayLimit(1)),
+  ])
+}
+
 /** Deletes rows of `sync_snapshots` with their chunks. `which` is a condition on the columns, for the page `?1`. */
 function deleteSnapshots(db: D1Database, which: string, ...values: unknown[]): D1PreparedStatement[] {
   const ids = `SELECT id FROM sync_snapshots WHERE slug = ?1 AND ${which}`
@@ -200,7 +250,7 @@ function startUpload(
   now: number,
   removal: Removal,
 ): D1PreparedStatement[] {
-  const { upload, deviceId, baseVersion, size, checksum, count, createdAt } = meta
+  const { upload, deviceId, baseVersion, size, checksum, count, createdAt, edited, reset } = meta
   const isRemoved = (ids: string) => `(
     (id IN (SELECT value FROM json_each(${ids}, '$.complete')) AND id IS NOT ${IN_BACKUP}) OR
     (completed_at IS NULL AND id IN (SELECT value FROM json_each(${ids}, '$.unfinished'))))`
@@ -214,27 +264,26 @@ function startUpload(
     db
       .prepare(
         `INSERT INTO sync_snapshots
-           (slug, upload_id, device_id, base_version, size, checksum, chunk_count, created_at, received_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+           (slug, upload_id, device_id, base_version, size, checksum, chunk_count, created_at, received_at, edited)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?16
          WHERE (SELECT COALESCE(SUM(size), 0) FROM sync_snapshots WHERE slug = ?1 AND NOT ${isRemoved('?10')})
                  + ?5 <= ?11
            AND (SELECT COALESCE(SUM(size), 0) FROM sync_snapshots WHERE NOT ${isRemoved('?10')}) + ?5 <= ?12
            AND (SELECT COUNT(*) FROM sync_snapshots
                 WHERE slug = ?1 AND completed_at IS NULL AND NOT ${isRemoved('?10')}) < ?13
            AND ${chunksToday('?14')} + ?7 <= ?15
+           AND ${resetOf('?1')} <= ?17
          ON CONFLICT (slug, upload_id) DO NOTHING`,
       )
       .bind(
         ...[slug, upload, deviceId, baseVersion, size, checksum, count, createdAt, now],
         ...[ids, PAGE_BUDGET_BYTES, TOTAL_BUDGET_BYTES, MAX_UNFINISHED, day, dayLimit(count)],
+        ...[Number(edited), reset],
       ),
-    // A gate instance whose clock is still before midnight must not bring yesterday's window back.
     db
       .prepare(
         `INSERT INTO rate_limits (key, window_start, count) SELECT 'sync:day', ?3, ?4 WHERE ${isNew('?2')}
-         ON CONFLICT (key) DO UPDATE SET
-           count = CASE WHEN window_start < excluded.window_start THEN 0 ELSE count END + excluded.count,
-           window_start = MAX(window_start, excluded.window_start)`,
+         ${ADD_CHUNKS}`,
       )
       .bind(slug, upload, day, count),
     ...deleteSnapshots(db, `${isRemoved('?2')} AND ${isNew('?3')}`, slug, ids, upload),
@@ -265,7 +314,8 @@ function finishUpload(db: D1Database, slug: string, upload: string, now: number)
   return [
     db.prepare(latest(COLUMNS)).bind(slug),
     // created_at: a device clock that is ahead must not win every conflict, so the gate's clock caps it. But the clocks
-    // of two gate instances differ too: an upload based on the latest snapshot may always go just above it.
+    // of two gate instances differ too: an upload based on the latest snapshot may always go just above it. Not above a
+    // copy that the hub has made the latest again since: that counts as a change made then (D-70).
     db
       .prepare(
         `UPDATE sync_snapshots AS s SET
@@ -279,13 +329,14 @@ function finishUpload(db: D1Database, slug: string, upload: string, now: number)
       )
       .bind(slug, upload, now),
     ...deleteSnapshots(db, 'upload_id = ?2 AND completed_at IS NULL', slug, upload),
-    // By upload order: a version that lost a conflict has an old created_at and must not go as soon as it is saved.
+    // By upload order: a version that lost a conflict has an old created_at and must not go as soon as it is saved. What
+    // an app writes by itself, perhaps every minute, must never push out a change the owner made.
     // The latest one and the one being backed up stay in addition, so two more than SYNC_KEEP_SNAPSHOTS can remain.
     ...deleteSnapshots(
       db,
       `completed_at IS NOT NULL AND id IS NOT (${latest('id')}) AND id IS NOT ${IN_BACKUP} AND id NOT IN (
          SELECT id FROM sync_snapshots WHERE slug = ?1 AND completed_at IS NOT NULL
-         ORDER BY upload_id = ?2 DESC, id DESC LIMIT ?3)`,
+         ORDER BY upload_id = ?2 DESC, edited DESC, id DESC LIMIT ?3)`,
       ...[slug, upload, SYNC_KEEP_SNAPSHOTS],
     ),
   ]

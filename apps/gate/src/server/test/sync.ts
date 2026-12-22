@@ -42,6 +42,8 @@ export async function prepare(text: string, change: Partial<SyncUploadMeta> = {}
       deviceId: DEVICE,
       baseVersion: null,
       createdAt: Date.now(),
+      edited: false,
+      reset: 0,
       reason: 'interval',
       ...change,
     },
@@ -87,20 +89,21 @@ interface SeededSnapshot {
   createdAt?: number
   receivedAt?: number
   unfinished?: boolean
+  edited?: boolean
 }
 
 /** A stored snapshot that claims `size` bytes; its only chunk is tiny. */
 export async function seed(id: number, row: SeededSnapshot = {}): Promise<void> {
   const { slug = SLUG, size = 1, createdAt = Date.now() - 100_000 + id, unfinished = false } = row
-  const { receivedAt = createdAt } = row
+  const { receivedAt = createdAt, edited = false } = row
   const checksum = String(id).padStart(64, '0')
   const completedAt = unfinished ? null : receivedAt
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO sync_snapshots
-         (id, upload_id, slug, device_id, size, checksum, chunk_count, created_at, received_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, 2, ?, ?, ?)`,
-    ).bind(id, crypto.randomUUID(), slug, DEVICE, size, checksum, createdAt, receivedAt, completedAt),
+         (id, upload_id, slug, device_id, size, checksum, chunk_count, created_at, received_at, completed_at, edited)
+       VALUES (?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?)`,
+    ).bind(id, crypto.randomUUID(), slug, DEVICE, size, checksum, createdAt, receivedAt, completedAt, Number(edited)),
     env.DB.prepare("INSERT INTO sync_chunks (snapshot_id, idx, data) VALUES (?, 0, 'x')").bind(id),
   ])
 }
@@ -111,6 +114,13 @@ export async function setBackup(snapshotId: number | null): Promise<void> {
   if (snapshotId === null) return
   await env.DB.prepare("INSERT INTO kv_cache (key, value) VALUES ('backup:progress', ?)")
     .bind(JSON.stringify({ snapshotId, next: 3, payloadVersion: 1, blobs: [] }))
+    .run()
+}
+
+/** What the hub leaves behind when it resets a page: every snapshot id up to `id` is from before. */
+export async function setReset(slug: string, id: number): Promise<void> {
+  await env.DB.prepare('INSERT OR REPLACE INTO kv_cache (key, value) VALUES (?, ?)')
+    .bind(`sync:reset:${slug}`, String(id))
     .run()
 }
 

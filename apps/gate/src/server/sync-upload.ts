@@ -16,6 +16,7 @@ import { json, notFound } from './responses.ts'
 import {
   infoOf,
   makeRoom,
+  markEdited,
   type Removal,
   readSnapshots,
   type SnapshotRow,
@@ -41,6 +42,8 @@ const metaSchema = z
     deviceId: uuid(),
     baseVersion: z.nullable(count(1)),
     createdAt: count(0),
+    edited: z.boolean(),
+    reset: count(0),
     reason: z.enum(SYNC_PUSH_REASONS),
   })
   .check(z.refine((meta) => meta.idx < meta.count && meta.chunkSize <= meta.size))
@@ -97,14 +100,27 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
 
   const page = await readSnapshots(db, slug, now)
   if (!page) return notFound(request, config.hubOrigin)
+  // The device has not heard yet that the page was reset: its data is the earlier page's, perhaps another customer's.
+  if (meta.reset < page.reset) return refused(409, 'page_reset')
   const isLast = meta.idx === meta.count - 1
   const latest = page.complete[0]
+  // 429 and 5xx: sync.js keeps the data on the device and tries again later.
+  const overLimit = (count: number) => {
+    const seconds = secondsToWait(page, count, now)
+    return seconds === null ? null : json(429, { v: 1, error: 'daily_limit' }, { 'Retry-After': String(seconds) })
+  }
+  const duplicateOf = async ({ id }: SnapshotRow) => {
+    const refusal = meta.edited ? overLimit(1) : null
+    if (refusal) return refusal
+    if (meta.edited) await markEdited(db, id, meta.createdAt, now)
+    return answer(200, { v: 1, id, duplicate: true })
+  }
   const started = [...page.unfinished, ...page.complete].find((row) => row.upload === meta.upload)
 
   if (started && !isSameUpload(started, meta)) return refused(400, 'other_upload')
   // The same data as the latest snapshot: nothing is stored, whichever chunk this is.
   if (latest?.checksum === meta.checksum && (!started || started.completedAt !== null)) {
-    return isLast ? answer(200, { v: 1, id: latest.id, duplicate: true }) : answer(202, { v: 1, received: meta.idx })
+    return isLast ? duplicateOf(latest) : answer(202, { v: 1, received: meta.idx })
   }
   // A chunk sent again after its upload was completed, and then overtaken by a newer snapshot.
   if (started && started.completedAt !== null) {
@@ -116,9 +132,8 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
   let start: Removal | null = null
   if (!started) {
     if (meta.idx > 0) return refused(409, 'unknown_upload')
-    // 429 and 5xx: sync.js keeps the data on the device and tries again later.
-    const seconds = secondsToWait(page, meta.count, now)
-    if (seconds !== null) return json(429, { v: 1, error: 'daily_limit' }, { 'Retry-After': String(seconds) })
+    const refusal = overLimit(meta.count)
+    if (refusal) return refusal
     start = makeRoom(page, meta.size, now)
     if (!start) return refused(507, 'no_space')
   }
@@ -129,6 +144,6 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
   if (!isLast) return answer(202, { v: 1, received: meta.idx })
   if (completedId !== null) return answer(201, { v: 1, id: completedId, previous: previous && infoOf(previous) })
   // Another upload of the same data was completed since the check above.
-  if (previous?.checksum === meta.checksum) return answer(200, { v: 1, id: previous.id, duplicate: true })
+  if (previous?.checksum === meta.checksum) return duplicateOf(previous)
   return refused(400, 'size_mismatch')
 }

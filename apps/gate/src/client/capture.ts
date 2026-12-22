@@ -49,11 +49,21 @@ function dbNameOfCursor(cursor: unknown): string | undefined {
   }
 }
 
+/** Counts the records of the cursor's store instead of writing: a request like the one the app expects, but harmless. */
+const countOfCursor = (cursor: unknown) => ((cursor as IDBCursor).source as IDBObjectStore | IDBIndex).count()
+const countOfStore = (store: unknown) => (store as IDBObjectStore).count()
+
 /**
- * Wraps the write methods; onChange runs after every successful write. Returns an uninstall function that
- * restores only the methods that are still our wrappers.
+ * Wraps the write methods; onChange runs after every successful write. While `isFrozen()`, writes to the app's data do
+ * nothing: the page is being replaced, and a timer of the app must not change what the next page load compares.
+ * Returns an uninstall function that restores only the methods that are still our wrappers.
  */
-export function installCapture(t: CaptureTargets, onChange: () => void, ignoreDb = SYNC_META_DB): () => void {
+export function installCapture(
+  t: CaptureTargets,
+  onChange: () => void,
+  ignoreDb = SYNC_META_DB,
+  isFrozen = () => false,
+): () => void {
   const restorers: (() => void)[] = []
 
   const notify = () => {
@@ -64,11 +74,17 @@ export function installCapture(t: CaptureTargets, onChange: () => void, ignoreDb
     }
   }
 
-  const wrap = (target: object, name: string, shouldRecord: (self: unknown, args: unknown[]) => boolean) => {
+  const wrap = (
+    target: object,
+    name: string,
+    shouldRecord: (self: unknown, args: unknown[]) => boolean,
+    whenFrozen?: (self: unknown) => unknown,
+  ) => {
     const descriptor = Object.getOwnPropertyDescriptor(target, name)
     const original = descriptor?.value as AnyMethod | undefined
     if (!descriptor || typeof original !== 'function' || PATCHED in original) return
     const wrapper = function (this: unknown, ...args: unknown[]) {
+      if (whenFrozen && isFrozen() && shouldRecord(this, args)) return whenFrozen(this)
       const result = original.apply(this, args)
       if (shouldRecord(this, args)) notify()
       return result
@@ -85,15 +101,14 @@ export function installCapture(t: CaptureTargets, onChange: () => void, ignoreDb
   }
 
   const isLocalStorage = (self: unknown) => t.localStorage !== null && self === t.localStorage
-  for (const name of ['setItem', 'removeItem', 'clear']) wrap(t.storageProto, name, isLocalStorage)
+  for (const name of ['setItem', 'removeItem', 'clear']) wrap(t.storageProto, name, isLocalStorage, () => undefined)
 
   const storeIsTracked = (self: unknown) => dbNameOfStore(self) !== ignoreDb
-  for (const name of ['put', 'add', 'delete', 'clear', 'createIndex', 'deleteIndex']) {
-    wrap(t.objectStoreProto, name, storeIsTracked)
-  }
+  for (const name of ['put', 'add', 'delete', 'clear']) wrap(t.objectStoreProto, name, storeIsTracked, countOfStore)
+  for (const name of ['createIndex', 'deleteIndex']) wrap(t.objectStoreProto, name, storeIsTracked)
 
   const cursorIsTracked = (self: unknown) => dbNameOfCursor(self) !== ignoreDb
-  for (const name of ['update', 'delete']) wrap(t.cursorProto, name, cursorIsTracked)
+  for (const name of ['update', 'delete']) wrap(t.cursorProto, name, cursorIsTracked, countOfCursor)
 
   const databaseIsTracked = (self: unknown) => (self as IDBDatabase).name !== ignoreDb
   for (const name of ['createObjectStore', 'deleteObjectStore']) wrap(t.databaseProto, name, databaseIsTracked)

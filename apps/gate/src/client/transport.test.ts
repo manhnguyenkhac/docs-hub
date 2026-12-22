@@ -35,6 +35,7 @@ const body = {
   now: 1_765_000_000_500,
   slug: 'ghi-chu',
   hubUrl: 'https://hub.example',
+  reset: 4,
   latest,
   history: [latest, older],
 }
@@ -42,6 +43,7 @@ const parsed = {
   enabled: true,
   skew: 0,
   hubPage: 'https://hub.example/pages/ghi-chu',
+  reset: 4,
   latest,
   history: [latest, older],
 }
@@ -76,7 +78,7 @@ function metaOf(call: FetchCall | undefined): SyncUploadMeta {
   return JSON.parse(headersOf(call)[SYNC_META_HEADER] ?? 'null') as SyncUploadMeta
 }
 
-const ids = { deviceId: DEVICE_A, baseVersion: 3 }
+const ids = { deviceId: DEVICE_A, baseVersion: 3, reset: 2 }
 
 describe('parseSyncState', () => {
   it('accepts a page without snapshots, a full answer, and enabled: false without anything else', () => {
@@ -105,7 +107,8 @@ describe('parseSyncState', () => {
       expect(parse({ ...body, latest: { ...latest, ...bad } }), JSON.stringify(bad)).toBeNull()
       expect(parse({ ...body, history: [latest, { ...older, ...bad }] }), JSON.stringify(bad)).toBeNull()
     }
-    for (const missing of ['now', 'latest', 'history'] as const) {
+    for (const reset of [-1, 1.5, '3', null]) expect(parse({ ...body, reset }), String(reset)).toBeNull()
+    for (const missing of ['now', 'latest', 'history', 'reset'] as const) {
       expect(parse({ ...body, [missing]: undefined }), missing).toBeNull()
     }
     // The latest one is kept in addition when newer uploads pushed it out of the count.
@@ -256,9 +259,13 @@ describe('uploadSnapshot', () => {
       deviceId: DEVICE_A,
       baseVersion: 3,
       createdAt: snap.createdAt,
+      edited: false,
+      reset: 2,
       reason: 'start',
     })
     expect(call[1].body).toBe(snap.chunks[0])
+    await uploadSnapshot(fetchFn, { ...snap, edited: true }, ids, { reason: 'start', keepalive: false })
+    expect(metaOf(fetchFn.mock.calls[1] as FetchCall).edited).toBe(true)
   })
 
   it('keepalive is true only when requested and the snapshot is one chunk of at most 60,000 bytes', async () => {

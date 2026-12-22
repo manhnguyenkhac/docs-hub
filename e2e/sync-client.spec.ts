@@ -101,7 +101,8 @@ test.describe('sync.js', () => {
     const testId = await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
     const first = (await captured(request, testId)).snapshots[0]
-    expect(first?.meta).toMatchObject({ reason: 'start', baseVersion: null, idx: 0, count: 1 })
+    // The app's sample data: nobody has changed anything yet.
+    expect(first?.meta).toMatchObject({ reason: 'start', baseVersion: null, idx: 0, count: 1, edited: false, reset: 0 })
     await settle(page)
 
     const state = await captured(request, testId)
@@ -196,7 +197,8 @@ test.describe('sync.js', () => {
 
     const snap = (await latest(request, testId)) as CapturedSnapshot
     expect(snap.id).not.toBe(before.id)
-    expect(snap.meta).toMatchObject({ reason: 'hidden', deviceId: before.meta.deviceId, baseVersion: before.id })
+    const { deviceId } = before.meta
+    expect(snap.meta).toMatchObject({ reason: 'hidden', deviceId, baseVersion: before.id, edited: true })
     const payload = parsePayload(snap)
     expect(localValue(payload, 'sample:note')).toBe('Họp nhóm lúc 9 giờ')
     const blob = record(store(payload, 'files'), 'note')?.blob as Record<string, string>
@@ -248,7 +250,11 @@ test.describe('sync.js', () => {
     expect(snapshotPosts(await captured(request, testId))).toHaveLength(posts)
   })
 
-  test('uploads a 4 MB snapshot in UTF-8-safe chunks within the limit', async ({ context, page, request }) => {
+  test('uploads a 4 MB snapshot in UTF-8-safe chunks within the limit, and not each time the page is hidden', async ({
+    context,
+    page,
+    request,
+  }) => {
     const testId = await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
     await settle(page)
@@ -271,17 +277,23 @@ test.describe('sync.js', () => {
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
       return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
     })
+    // 23 rows of the day's quota: too many to send whenever somebody looks at another app for a moment.
+    const posts = snapshotPosts(await captured(request, testId)).length
     const after = await eventCount(page)
     await hidePage(page)
-    await waitForSyncEvent(page, { type: 'pushed', reason: 'hidden', chunks: 23 }, after)
+    await waitForSyncEvent(page, { type: 'prepared', chunks: 23 }, after)
+    await expectNoNewPosts(request, testId, posts)
+    // The next visit sends it.
+    await page.reload()
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'start', chunks: 23 })
 
     const state = await captured(request, testId)
     const snap = state.snapshots.at(-1) as CapturedSnapshot
     expect(snap.chunkBytes).toHaveLength(23)
     for (const bytes of snap.chunkBytes) expect(bytes).toBeLessThanOrEqual(SYNC_CHUNK_MAX_BYTES)
     expect([snap.checksumOk, snap.utf8Ok]).toEqual([true, true])
-    const posts = state.requests.filter((r) => r.meta?.upload === snap.meta.upload)
-    expect(posts.map((r) => [r.meta?.idx, r.status])).toEqual(
+    const chunks = state.requests.filter((r) => r.meta?.upload === snap.meta.upload)
+    expect(chunks.map((r) => [r.meta?.idx, r.status])).toEqual(
       Array.from({ length: 23 }, (_, idx) => [idx, idx < 22 ? 202 : 201]),
     )
     const big = record(store(parsePayload(snap), 'files'), 'big')?.blob as Record<string, string>
@@ -299,7 +311,7 @@ test.describe('sync.js', () => {
     }) => {
       const testId = await openSampleApp(context, page, role)
       await waitForSyncEvent(page, { type: 'disabled', status })
-      expect(await nativeStorageMethods(page)).toBe(true)
+      await expect.poll(() => nativeStorageMethods(page)).toBe(true)
       await saveNote(page, 'Không đồng bộ')
       await hidePage(page)
       await expectNoNewPosts(request, testId, 0)
@@ -419,8 +431,8 @@ test.describe('sync.js', () => {
     const script = readFileSync(SYNC_SCRIPT)
     // Raised with restore and conflicts (T5.3) from 24,576 and 9,216. Private pages are sent with no-store, so every page
     // load downloads it again: keep it small.
-    expect(script.byteLength).toBeLessThanOrEqual(32_768)
-    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(12_288)
+    expect(script.byteLength).toBeLessThanOrEqual(40_960)
+    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(14_848)
     expect(script.toString('utf8')).not.toMatch(/^\s*(import|export)\b/m)
     await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })

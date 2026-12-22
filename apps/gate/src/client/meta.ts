@@ -19,6 +19,10 @@ export interface SyncMeta {
    * know. Only means something before the first sync.
    */
   fresh: boolean
+  /** Like `fresh`, but stays true when the user writes something: all the data was made here, since sync.js first ran. */
+  startedEmpty: boolean
+  /** `reset` of the last state for which it is settled whose data this is (SyncStateResponse.reset). */
+  reset: number
   /** Left by a restore for the page load that follows it, which reports it and never restores again. */
   restored: RestoreReport | null
 }
@@ -27,7 +31,23 @@ export interface SyncMeta {
 export interface RestoreReport {
   ok: boolean
   conflict: boolean
+  /** Nothing was written, because the data had changed in between: how often in a row. It may be tried again. */
+  tries?: number
 }
+
+/** After so many restores in a row that came to nothing the page stays as it is until it is opened again. */
+export const MAX_RESTORE_TRIES = 3
+
+/** Nothing is known about where the data comes from. */
+export const UNKNOWN_DATA = {
+  lastPushed: null,
+  baseVersion: null,
+  baseCreatedAt: 0,
+  changedAt: null,
+  fresh: false,
+  startedEmpty: false,
+  restored: null,
+} satisfies Partial<SyncMeta>
 
 /** A snapshot as verified bytes, with what is needed to verify them again. */
 export interface StoredPayload {
@@ -36,8 +56,15 @@ export interface StoredPayload {
 }
 
 /**
- * A restore that was decided but is not finished. While this record exists the app's storage may be half-written:
- * nothing is pushed, and the next page load writes it from the start again.
+ * How far a restore got, saved before the step it names. No phase: nothing of the app's data has been touched yet.
+ * 'writing': it may be half old, half new. 'resumed': the same, and the page has already reloaded once by itself
+ * because the flag that announces the restore was missing.
+ */
+export type RestorePhase = 'writing' | 'resumed'
+
+/**
+ * A restore that was decided but is not finished. While this record exists nothing is pushed. Once it has a phase, only
+ * writing it from the start again makes the app's storage whole.
  */
 export interface PendingRestore {
   id: number
@@ -47,8 +74,15 @@ export interface PendingRestore {
   next: StoredPayload
   /** This device's data before the restore, put back when `next` cannot be written; null when it had none. */
   previous: StoredPayload | null
-  /** The page already reloaded once by itself because the flag that announces this restore was missing. */
-  resumed?: boolean
+  /** RestoreReport.tries before this restore. */
+  tries?: number
+  /**
+   * The owner does not want the data from before the page was reset: `next` is empty, and this is the `reset` that is
+   * settled with it.
+   */
+  reset?: number
+  /** Kept in a record of its own: the rest can be 40 MB. */
+  phase?: RestorePhase
 }
 
 export interface MetaStore {
@@ -58,6 +92,8 @@ export interface MetaStore {
   pendingRestore(): Promise<PendingRestore | null>
   /** Durable before it resolves. */
   stageRestore(restore: PendingRestore): Promise<void>
+  /** Durable before it resolves. */
+  markRestore(phase: RestorePhase): Promise<void>
   /** Removes the pending restore and applies the change in one transaction. */
   finishRestore(change: Partial<SyncMeta>): Promise<void>
 }
@@ -65,6 +101,7 @@ export interface MetaStore {
 const STORE = 'meta'
 const KEY = 'state'
 const RESTORE_KEY = 'restore'
+const PHASE_KEY = 'phase'
 
 const isId = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0
 
@@ -81,8 +118,13 @@ export function isSyncMeta(value: unknown): value is SyncMeta {
     (value.changedAt === null || Number.isFinite(value.changedAt)) &&
     Number.isFinite(value.clockSkew) &&
     typeof value.fresh === 'boolean' &&
+    typeof value.startedEmpty === 'boolean' &&
+    Number.isSafeInteger(value.reset) &&
     (restored === null ||
-      (isRecord(restored) && typeof restored.ok === 'boolean' && typeof restored.conflict === 'boolean'))
+      (isRecord(restored) &&
+        typeof restored.ok === 'boolean' &&
+        typeof restored.conflict === 'boolean' &&
+        (restored.tries === undefined || Number.isSafeInteger(restored.tries))))
   )
 }
 
@@ -94,13 +136,9 @@ export function isPendingRestore(value: unknown): value is PendingRestore {
 export function newSyncMeta(): SyncMeta {
   return {
     deviceId: crypto.randomUUID(),
-    lastPushed: null,
-    baseVersion: null,
-    baseCreatedAt: 0,
-    changedAt: null,
     clockSkew: 0,
-    fresh: false,
-    restored: null,
+    reset: 0,
+    ...UNKNOWN_DATA,
   }
 }
 
@@ -143,7 +181,7 @@ export function createMetaStore(factory: IDBFactory, name = SYNC_META_DB): MetaS
     }
   }
 
-  const change = (patch: (meta: SyncMeta) => Partial<SyncMeta>, alsoDelete?: string) =>
+  const change = (patch: (meta: SyncMeta) => Partial<SyncMeta>, alsoDelete: string[] = []) =>
     run<SyncMeta>('readwrite', (store, done) => {
       const request = store.get(KEY)
       request.onsuccess = () => {
@@ -152,7 +190,7 @@ export function createMetaStore(factory: IDBFactory, name = SYNC_META_DB): MetaS
         const changes = patch(meta)
         const next = { ...meta, ...changes }
         if (!known || Object.keys(changes).length > 0) store.put(next, KEY)
-        if (alsoDelete) store.delete(alsoDelete)
+        for (const key of alsoDelete) store.delete(key)
         done(next)
       }
     })
@@ -163,20 +201,30 @@ export function createMetaStore(factory: IDBFactory, name = SYNC_META_DB): MetaS
       await change(patch)
     },
     async pendingRestore() {
-      const value = await run<unknown>('readonly', (store, done) => {
-        const request = store.get(RESTORE_KEY)
-        request.onsuccess = () => done(request.result)
+      const [restore, phase] = await run<[unknown, unknown]>('readonly', (store, done) => {
+        const restore = store.get(RESTORE_KEY)
+        const phase = store.get(PHASE_KEY)
+        // The second one to be answered: requests of a transaction are answered in order.
+        phase.onsuccess = () => done([restore.result, phase.result])
       })
-      return isPendingRestore(value) ? value : null
+      if (!isPendingRestore(restore)) return null
+      return phase === undefined ? restore : { ...restore, phase: phase === 'resumed' ? phase : 'writing' }
     },
     async stageRestore(restore) {
       await run<null>('readwrite', (store, done) => {
         store.put(restore, RESTORE_KEY)
+        store.delete(PHASE_KEY)
+        done(null)
+      })
+    },
+    async markRestore(phase) {
+      await run<null>('readwrite', (store, done) => {
+        store.put(phase, PHASE_KEY)
         done(null)
       })
     },
     async finishRestore(patch) {
-      await change(() => patch, RESTORE_KEY)
+      await change(() => patch, [RESTORE_KEY, PHASE_KEY])
     },
   }
 }

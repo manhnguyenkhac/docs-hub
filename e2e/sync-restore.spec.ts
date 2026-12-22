@@ -8,10 +8,10 @@ import {
   appStatus,
   type CapturedSnapshot,
   captured,
-  countRealInputOnly,
   edit,
   expectNoNewPosts,
   hidePage,
+  inHub,
   note,
   notice,
   openSampleApp,
@@ -22,10 +22,15 @@ import {
   showPage,
   snapshotPosts,
   syncEvents,
+  toNextDevice,
   waitForSyncEvent,
 } from './sync/helpers.ts'
 
 const LOADS = 'e2e:loads'
+/** localStorage key that marks a restore as unfinished (RESTORE_FLAG). */
+const FLAG = '__docs_hub_sync'
+/** sessionStorage key: while it is there, the flag is gone whenever the page loads. */
+const NO_FLAG = 'e2e:no-flag'
 const OLD = 'Bản cũ trên máy B'
 const NEW = 'Bản mới từ máy A'
 const SYNC_REQUESTS = '**/__hub/sync/**'
@@ -41,7 +46,6 @@ const contexts: BrowserContext[] = []
 async function newDevice(browser: Browser): Promise<Device> {
   const context = await browser.newContext()
   contexts.push(context)
-  await countRealInputOnly(context)
   const page = await context.newPage()
   // sessionStorage survives reloads of the same tab and is not synced.
   await page.addInitScript((key) => {
@@ -82,6 +86,17 @@ async function twoDevices(browser: Browser, text = 'Dữ liệu chung') {
   return { a, b, testId }
 }
 
+/** Something empties localStorage before sync.js can see the flag of a restore, whenever the page loads. */
+async function loseFlag({ context, page }: Device): Promise<void> {
+  await context.addInitScript(
+    ([flag, key]) => {
+      if (sessionStorage.getItem(key)) localStorage.removeItem(flag)
+    },
+    [FLAG, NO_FLAG] as const,
+  )
+  await page.evaluate((key) => sessionStorage.setItem(key, '1'), NO_FLAG)
+}
+
 const cutOff = ({ context }: Device) => context.route(SYNC_REQUESTS, (route) => route.abort())
 const reconnect = ({ context }: Device) => context.unroute(SYNC_REQUESTS)
 
@@ -95,6 +110,7 @@ async function editWithoutGate(device: Device, text: string): Promise<void> {
   await hidePage(device.page)
   await showPage(device.page)
   await reconnect(device)
+  await toNextDevice()
 }
 
 /** Every key and database of the device that the tests look at, read with plain browser APIs. */
@@ -345,18 +361,18 @@ test.describe('restore on another device', () => {
       if (++documents === 2) await new Promise((resolve) => setTimeout(resolve, 1_500))
       await route.continue()
     })
-    await b.page.addInitScript(() => {
+    await b.page.addInitScript((flag) => {
       const seen: string[] = []
       setInterval(() => {
         const field = document.getElementById('note')
-        if (!field || localStorage.getItem('__docs_hub_sync') === null) return
+        if (!field || localStorage.getItem(flag) === null) return
         const { x, y, width, height } = field.getBoundingClientRect()
         const hit = document.elementFromPoint(x + width / 2, y + height / 2)
         const screen = document.documentElement.lastElementChild?.shadowRoot?.textContent
         seen.push(`${hit === field ? 'usable' : 'inert'}: ${screen}`)
         sessionStorage.setItem('e2e:seen', JSON.stringify(seen))
       }, 50)
-    })
+    }, FLAG)
     await reopen(b.page)
     await expectSoon(note(b.page)).toHaveValue(NEW)
     expect(documents).toBe(3)
@@ -365,24 +381,34 @@ test.describe('restore on another device', () => {
     expect([...new Set(seen)]).toEqual(['inert: Đang lấy dữ liệu mới từ thiết bị khác…'])
   })
 
-  test('reloads once more and then asks, when something keeps removing the mark of a restore', async ({ browser }) => {
+  test('tries a few times and then runs the app, when something keeps removing the mark of a restore', async ({
+    browser,
+  }) => {
     const { a, b } = await twoDevices(browser, OLD)
     await edit(a.page, NEW)
     const before = await loads(b.page)
-    await b.page.addInitScript(() => {
-      const setItem = Storage.prototype.setItem
-      Storage.prototype.setItem = function (key: string, value: string) {
-        if (key !== '__docs_hub_sync' || sessionStorage.getItem('e2e:allow')) setItem.call(this, key, value)
-      }
-    })
+    await loseFlag(b)
     await reopen(b.page)
-    const retry = b.page.getByRole('alert').getByRole('button', { name: 'Thử lại' })
-    await expectSoon(retry).toBeVisible()
-    expect(await loads(b.page)).toBe(before + 3)
-    await b.page.evaluate(() => sessionStorage.setItem('e2e:allow', '1'))
-    await retry.click()
+    await expectSoon(notice(b.page)).toContainText('Chưa lấy được dữ liệu mới hơn')
+    await expect(note(b.page)).toHaveValue(OLD)
+    expect(await loads(b.page)).toBe(before + 4)
+    await b.page.evaluate((key) => sessionStorage.removeItem(key), NO_FLAG)
+    await notice(b.page).getByRole('button', { name: 'Tải lại trang' }).click()
     await expectSoon(note(b.page)).toHaveValue(NEW)
-    expect(await loads(b.page)).toBe(before + 5)
+  })
+
+  test('an app that deletes every database when it starts does not make the page reload for ever', async ({
+    browser,
+  }) => {
+    const { a, b } = await twoDevices(browser, OLD)
+    await edit(a.page, NEW)
+    const before = await loads(b.page)
+    await reopen(b.page, '/?wipe=1')
+    // The text is in localStorage; what the app deletes is its own business.
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await waitForSyncEvent(b.page, { type: 'enabled' })
+    await b.page.waitForTimeout(2_000)
+    expect(await loads(b.page)).toBe(before + 3)
   })
 
   test('another open tab of the page follows the restore', async ({ browser }) => {
@@ -485,6 +511,24 @@ test.describe('both devices changed the data', () => {
     expect(snapshots.map(noteOf)).toContain('A sửa trước')
   })
 
+  test('a tab left open learns of the other device’s change when it is shown, and what its app saves is not sent', async ({
+    browser,
+    request,
+  }) => {
+    const { a, b, testId } = await twoDevices(browser)
+    await hidePage(b.page)
+    await edit(a.page, NEW)
+    await showPage(b.page)
+    await expectSoon(notice(b.page)).toContainText('Thiết bị khác có dữ liệu mới hơn')
+    const posts = snapshotPosts(await captured(request, testId)).length
+    await b.page.evaluate(() => localStorage.setItem('sample:last-seen', 'app tự ghi'))
+    await hidePage(b.page)
+    await expectNoNewPosts(request, testId, posts)
+    await showPage(b.page)
+    await notice(b.page).getByRole('button', { name: 'Tải lại trang' }).click()
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+  })
+
   test('nothing is replaced when the losing version cannot be saved first', async ({ browser }) => {
     const { a, b } = await twoDevices(browser)
     await editWithoutGate(b, OLD)
@@ -521,6 +565,146 @@ test.describe('both devices changed the data', () => {
     for (const target of [link, close]) expect((await target.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     await close.click()
     await expect(shown).toHaveCount(0)
+  })
+})
+
+test.describe('the browser deletes everything the page has stored', () => {
+  test('the data comes back, and what the app creates meanwhile does not replace it', async ({ browser, request }) => {
+    const { b, testId } = await twoDevices(browser, NEW)
+    await b.page.goto(`${SYNC_E2E_ORIGIN}/__test/blank`)
+    await b.page.evaluate(async () => {
+      localStorage.clear()
+      for (const { name = '' } of await indexedDB.databases()) {
+        await new Promise((resolve) => {
+          indexedDB.deleteDatabase(name).onsuccess = resolve
+        })
+      }
+    })
+    await reopen(b.page)
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await waitForSyncEvent(b.page, { type: 'unchanged', reason: 'start' })
+    await expectNoNotice(b.page)
+    expect((await captured(request, testId)).snapshots.filter((s) => s.latest).map(noteOf)).toEqual([NEW])
+  })
+})
+
+test.describe('decisions made in the hub', () => {
+  const resetNotice = (page: Page) => page.getByRole('status').filter({ hasText: 'đặt lại trên hub' })
+
+  test('an older snapshot made the latest again reaches the devices without a notice', async ({ browser, request }) => {
+    const { a, b, testId } = await twoDevices(browser, OLD)
+    await edit(a.page, NEW)
+    await reopen(b.page)
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await waitForSyncEvent(b.page, { type: 'restored', ok: true })
+    const older = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === OLD)
+    await inHub(request, testId, 'promote', older?.id)
+    for (const { page } of [a, b]) {
+      await reopen(page)
+      await expectSoon(note(page)).toHaveValue(OLD)
+      await waitForSyncEvent(page, { type: 'restored', ok: true, conflict: false })
+      await expectNoNotice(page)
+    }
+    // And it is a base like any other.
+    await edit(b.page, 'Sửa tiếp bản cũ')
+    await reopen(a.page)
+    await expectSoon(note(a.page)).toHaveValue('Sửa tiếp bản cũ')
+  })
+
+  test('the device that sent both copies gets the older one back, unless it changed something later', async ({
+    browser,
+    request,
+  }) => {
+    const testId = randomUUID()
+    const a = await newDevice(browser)
+    await openSampleApp(a.context, a.page, 'owner', testId)
+    await waitForSyncEvent(a.page, { type: 'pushed', reason: 'start' })
+    await edit(a.page, 'Bản X')
+    await edit(a.page, 'Bản Y')
+    const reuse = async (text: string) => {
+      const copy = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === text)
+      await inHub(request, testId, 'promote', copy?.id)
+      await toNextDevice()
+    }
+    const latest = async () => (await captured(request, testId)).snapshots.filter((s) => s.latest).map(noteOf)
+
+    // Nothing unsent: the copy used again comes back without a word.
+    await reuse('Bản X')
+    await reopen(a.page)
+    await expectSoon(note(a.page)).toHaveValue('Bản X')
+    await waitForSyncEvent(a.page, { type: 'restored', ok: true, conflict: false })
+    await expectNoNotice(a.page)
+
+    // Changed here before the owner chose a copy: that copy wins, the change stays in the history.
+    await editWithoutGate(a, 'Sửa trước khi dùng lại')
+    await reuse('Bản Y')
+    await reopen(a.page)
+    await expectSoon(note(a.page)).toHaveValue('Bản Y')
+    await expectSoon(notice(a.page)).toContainText('bản của máy này được giữ trong lịch sử')
+    const kept = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === 'Sửa trước khi dùng lại')
+    expect(kept && [kept.latest, kept.edited]).toEqual([false, true])
+
+    // Changed here after: the change is newer.
+    await reuse('Bản X')
+    await editWithoutGate(a, 'Sửa sau khi dùng lại')
+    await reopen(a.page)
+    await expectSoon(notice(a.page)).toContainText('Trang dùng bản mới hơn của máy này')
+    await expect(note(a.page)).toHaveValue('Sửa sau khi dùng lại')
+    expect(await latest()).toEqual(['Sửa sau khi dùng lại'])
+  })
+
+  test('after a reset each device asks what its old data is; until then nothing is sent or replaced', async ({
+    browser,
+    request,
+  }) => {
+    const { a, b, testId } = await twoDevices(browser, OLD)
+    await inHub(request, testId, 'reset')
+    const posts = snapshotPosts(await captured(request, testId)).length
+    // No answer: the app works, and the next visit asks again.
+    for (let visit = 0; visit < 2; visit++) {
+      await reopen(a.page)
+      await expectSoon(resetNotice(a.page)).toBeVisible()
+      await saveNote(a.page, NEW)
+      await hidePage(a.page)
+      await expectNoNewPosts(request, testId, posts)
+      await showPage(a.page)
+    }
+    await resetNotice(a.page).getByRole('button', { name: 'Giữ dữ liệu' }).click()
+    await waitForSyncEvent(a.page, { type: 'pushed', reason: 'start' })
+    const [kept, ...others] = (await captured(request, testId)).snapshots
+    expect(others).toEqual([])
+    expect(kept && [noteOf(kept), kept.edited, kept.meta.baseVersion]).toEqual([NEW, true, null])
+
+    await reopen(b.page)
+    await expectSoon(resetNotice(b.page)).toBeVisible()
+    await expect(note(b.page)).toHaveValue(OLD)
+    await resetNotice(b.page).getByRole('button', { name: 'Xoá khỏi máy này' }).click()
+    await expect(note(b.page)).toHaveValue(OLD)
+    await resetNotice(b.page).getByRole('button', { name: 'Chạm lần nữa để xoá hẳn' }).click()
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await waitForSyncEvent(b.page, { type: 'restored', ok: true, conflict: false })
+    await expectNoNotice(b.page)
+    expect((await captured(request, testId)).snapshots.map(noteOf)).toEqual([NEW])
+  })
+
+  test('deleting the old data leaves excluded storage alone, and the app starts as on a new device', async ({
+    browser,
+    request,
+  }) => {
+    const { b, testId } = await twoDevices(browser, OLD)
+    await b.page.evaluate(() => localStorage.setItem('sb-project-auth-token', 'phiên của B'))
+    await putRecord(b.page, 'b-only-db', 1, 'của B')
+    await inHub(request, testId, 'reset')
+    await reopen(b.page)
+    await resetNotice(b.page).getByRole('button', { name: 'Xoá khỏi máy này' }).click()
+    await resetNotice(b.page).getByRole('button', { name: 'Chạm lần nữa để xoá hẳn' }).click()
+    await expectSoon(note(b.page)).toHaveValue('Xin chào, đồng bộ!')
+    await waitForSyncEvent(b.page, { type: 'pushed', reason: 'start' })
+    const stored = await storedOn(b.page)
+    expect(stored.localStorage['sb-project-auth-token']).toBe('phiên của B')
+    expect(Object.keys(stored.databases)).toEqual(['sample-app'])
+    const { snapshots } = await captured(request, testId)
+    expect(snapshots.map((s) => [noteOf(s), s.edited])).toEqual([['Xin chào, đồng bộ!', false]])
   })
 })
 
@@ -644,13 +828,15 @@ test.describe('a restore that goes wrong', () => {
     const posts = snapshotPosts(await captured(request, testId)).length
 
     // The restore hangs at its second database: the first one is new by then, localStorage still old.
-    await b.page.addInitScript(() => {
-      if (localStorage.getItem('__docs_hub_sync') === null) return
+    await b.page.addInitScript((flag) => {
+      if (localStorage.getItem(flag) === null) return
       const open = IDBFactory.prototype.open
+      let opened = 0
       IDBFactory.prototype.open = function (name: string, version?: number) {
-        return name === 'zz-second' ? ({} as IDBOpenDBRequest) : open.call(this, name, version)
+        // The first time it is only read, to see whether the device's data has changed since the decision.
+        return name === 'zz-second' && ++opened > 1 ? ({} as IDBOpenDBRequest) : open.call(this, name, version)
       }
-    })
+    }, FLAG)
     const noteInDatabase = () =>
       b.page.evaluate(async () => {
         const result = <T>(request: IDBRequest<T>) =>
@@ -681,9 +867,99 @@ test.describe('a restore that goes wrong', () => {
     await expectSoon(note(second)).toHaveValue(NEW)
     const stored = await storedOn(second)
     expect(stored.localStorage['sample:note']).toBe(NEW)
-    expect(stored.localStorage).not.toHaveProperty('__docs_hub_sync')
+    expect(stored.localStorage).not.toHaveProperty(FLAG)
     expect(stored.databases['zz-second']?.stores.items?.sort()).toEqual(['cũ', 'mới'])
     expect((await captured(request, testId)).snapshots.filter((s) => s.latest).map(noteOf)).toEqual([NEW])
+  })
+
+  test('the mark of the restore is gone and the owner changes something before it is tried again: the change wins', async ({
+    browser,
+    request,
+  }) => {
+    const { a, b, testId } = await twoDevices(browser, OLD)
+    await edit(a.page, NEW)
+    await loseFlag(b)
+    // The gate answers the first page load only: the second one runs the app without the mark, and without a network.
+    let states = 0
+    const stateRequests = `**${SYNC_STATE_PATH}*`
+    await b.context.route(stateRequests, (route) => (++states === 1 ? route.continue() : route.abort()))
+    const asked = b.page.waitForEvent('requestfailed', (request) => request.url().includes(SYNC_STATE_PATH))
+    await reopen(b.page)
+    await asked
+    await expectSoon(appStatus(b.page)).toHaveText('Sẵn sàng')
+    await saveNote(b.page, 'Sửa trước khi thử lại')
+    await hidePage(b.page)
+    await showPage(b.page)
+    await b.context.unroute(stateRequests)
+    await b.page.evaluate((key) => sessionStorage.removeItem(key), NO_FLAG)
+    await reopen(b.page)
+    await expectSoon(notice(b.page)).toContainText('Trang dùng bản mới hơn của máy này')
+    await expect(note(b.page)).toHaveValue('Sửa trước khi thử lại')
+    const { snapshots } = await captured(request, testId)
+    expect(snapshots.filter((s) => s.latest).map(noteOf)).toEqual(['Sửa trước khi thử lại'])
+    expect(snapshots.map(noteOf)).toContain(NEW)
+  })
+
+  test('a change made in another window while the page reloads is kept in the history', async ({
+    browser,
+    request,
+  }) => {
+    const { a, b, testId } = await twoDevices(browser, OLD)
+    await edit(a.page, NEW)
+    // Without sync.js, like a worker or a window that was open before the page had sync.
+    const other = await b.context.newPage()
+    await other.goto(`${SYNC_E2E_ORIGIN}/__test/blank`)
+    let documents = 0
+    await b.page.route(`${SYNC_E2E_ORIGIN}/`, async (route) => {
+      if (++documents === 2) await other.evaluate(() => localStorage.setItem('sample:note', 'Sửa ở cửa sổ khác'))
+      await route.continue()
+    })
+    await reopen(b.page)
+    await expectSoon(notice(b.page)).toContainText('bản của máy này được giữ trong lịch sử')
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    const kept = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === 'Sửa ở cửa sổ khác')
+    expect(kept && [kept.latest, kept.edited, kept.meta.reason]).toEqual([false, true, 'archive'])
+  })
+
+  test('when writing fails again and again the owner can open the page; what he changes there is not lost', async ({
+    browser,
+    request,
+  }) => {
+    const { a, b, testId } = await twoDevices(browser, OLD)
+    await edit(a.page, NEW)
+    const posts = snapshotPosts(await captured(request, testId)).length
+    await b.page.evaluate(() => sessionStorage.setItem('e2e:full', '1'))
+    await b.page.addInitScript((flag) => {
+      if (!sessionStorage.getItem('e2e:full') || localStorage.getItem(flag) !== '1') return
+      const setItem = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (this === localStorage) throw new DOMException('no room', 'QuotaExceededError')
+        setItem.call(this, key, value)
+      }
+    }, FLAG)
+    await b.page.goto(SYNC_E2E_ORIGIN, { waitUntil: 'commit' })
+    const failed = b.page.getByRole('alert')
+    const giveUp = failed.getByRole('button', { name: 'Mở trang, không đồng bộ lần này' })
+    await expectSoon(failed).toContainText('Chưa ghi được dữ liệu vào máy này')
+    await expect(giveUp).toHaveCount(0)
+    await failed.getByRole('button', { name: 'Thử lại' }).click()
+    await expectSoon(giveUp).toBeVisible()
+    // Drawn for a phone, although the page's own <meta name="viewport"> is skipped with the rest of the page.
+    expect(await b.page.evaluate(() => innerWidth)).toBe(b.page.viewportSize()?.width)
+    expect((await giveUp.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await giveUp.click()
+    await expectSoon(appStatus(b.page)).toHaveText('Sẵn sàng')
+    await saveNote(b.page, 'Sửa khi không đồng bộ')
+    await hidePage(b.page)
+    await expectNoNewPosts(request, testId, posts)
+    await showPage(b.page)
+
+    await b.page.evaluate(() => sessionStorage.removeItem('e2e:full'))
+    await reopen(b.page)
+    await expectSoon(note(b.page)).toHaveValue(NEW)
+    await expectSoon(notice(b.page)).toContainText('bản của máy này được giữ trong lịch sử')
+    const kept = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === 'Sửa khi không đồng bộ')
+    expect(kept && [kept.latest, kept.edited]).toEqual([false, true])
   })
 
   test('not enough room: the old data comes back complete, and nothing half-written is pushed', async ({

@@ -9,6 +9,8 @@ export interface CapturedSnapshot {
   latest: boolean
   /** `created_at` as stored by the gate. */
   createdAt: number
+  /** It holds a change the owner made, as the device said. */
+  edited: boolean
   meta: SyncUploadMeta
   payload: string
   chunkBytes: number[]
@@ -31,28 +33,6 @@ export const sha256 = (data: Buffer) => createHash('sha256').update(data).digest
 
 /** The sample app's own status line; the notice of sync.js has the same role, but no name. */
 export const appStatus = (page: Page) => page.getByRole('status', { name: 'Trạng thái' })
-
-/**
- * Makes `navigator.userActivation` follow trusted input only. Playwright runs every evaluate() and locator check as if
- * the user had asked for it, so without this a mere assertion would turn what the app writes into a user's change.
- */
-export async function countRealInputOnly(context: BrowserContext): Promise<void> {
-  await context.addInitScript(() => {
-    let active = false
-    for (const type of ['pointerdown', 'keydown']) {
-      window.addEventListener(
-        type,
-        (event) => {
-          active ||= event.isTrusted
-        },
-        true,
-      )
-    }
-    Object.defineProperty(Navigator.prototype, 'userActivation', {
-      get: () => ({ hasBeenActive: active, isActive: active }),
-    })
-  })
-}
 
 /** Records every docs-hub:sync event in window.__syncEvents, from before sync.js runs. */
 export async function recordSyncEvents(page: Page): Promise<void> {
@@ -102,11 +82,20 @@ export async function pushNow(page: Page): Promise<void> {
   await showPage(page)
 }
 
+/**
+ * The time a person needs to put one device away and change something on the next: sync.js takes two changes that are
+ * less than a second apart for one and the same.
+ */
+export async function toNextDevice(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 1_100))
+}
+
 /** Not before the page has pushed or restored what it found at start-up, or the change would travel with that. */
 export async function edit(page: Page, text: string): Promise<void> {
   await waitForSyncEvent(page, { reason: 'start' })
   await saveNote(page, text)
   await pushNow(page)
+  await toNextDevice()
 }
 
 export function syncEvents(page: Page): Promise<SyncEventDetail[]> {
@@ -155,6 +144,17 @@ export async function captured(request: APIRequestContext, testId: string): Prom
   const response = await request.get(`${SYNC_E2E_ORIGIN}/__test/state/${testId}`)
   expect(response.ok()).toBe(true)
   return (await response.json()) as CapturedState
+}
+
+/** The owner resets the page in the hub, or makes snapshot `id` the latest again. */
+export async function inHub(
+  request: APIRequestContext,
+  testId: string,
+  action: 'reset' | 'promote',
+  id = 0,
+): Promise<void> {
+  const response = await request.post(`${SYNC_E2E_ORIGIN}/__test/hub/${testId}/${action}?id=${id}`)
+  expect(response.ok()).toBe(true)
 }
 
 export function snapshotPosts(state: CapturedState): CapturedState['requests'] {

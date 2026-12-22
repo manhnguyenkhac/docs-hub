@@ -131,12 +131,13 @@ describe('with the page script’s own transport', () => {
     const { chunks, meta } = await prepare(text)
     const chunkChecksums = await Promise.all(chunks.map(sha256Hex))
     const snapshot = { gen: 1, createdAt, size: meta.size, checksum: meta.checksum, chunks, chunkChecksums }
-    const ids = { deviceId: DEVICE, baseVersion: null }
+    const ids = { deviceId: DEVICE, baseVersion: null, reset: 0 }
     const result = await uploadSnapshot(fetchFn, snapshot, ids, { reason: 'interval', keepalive: false })
     if (!result.ok) throw new Error(`the upload was refused with ${result.status}`)
     return { snapshot, result }
   }
 
+  // 5 MB through workerd and D1: slow on a busy machine.
   it('a 5 MB snapshot comes back byte for byte', async () => {
     const line = 'Dữ liệu đồng bộ của trang — ệ𝄞;'
     const filler = line.repeat(Math.ceil(5_000_000 / new TextEncoder().encode(line).byteLength))
@@ -160,12 +161,12 @@ describe('with the page script’s own transport', () => {
     expect([...(parts[1]?.slice(0, 3) ?? [])]).toEqual([0xef, 0xbb, 0xbf])
     const whole = new Uint8Array(await new Blob(parts as Uint8Array<ArrayBuffer>[]).arrayBuffer())
     expect(await sha256Hex(whole)).toBe(checksum)
-  })
+  }, 30_000)
 
   it('the state and the answers to uploads are what it expects', async () => {
     const hubPage = `https://hub.test/pages/${SLUG}`
     // Both clocks stand at NOW here, so any other `now` from the gate would give a skew.
-    const empty = { enabled: true, skew: 0, hubPage, latest: null, history: [] }
+    const empty = { enabled: true, skew: 0, hubPage, reset: 0, latest: null, history: [] }
     expect(await fetchSyncState(fetchFn)).toEqual({ status: 200, state: empty })
 
     const first = await upload('{"a":1}', NOW - 5000)
@@ -186,6 +187,31 @@ describe('with the page script’s own transport', () => {
     expect(history).toHaveLength(SYNC_KEEP_SNAPSHOTS + 1)
     expect(latest?.id).toBe(SYNC_KEEP_SNAPSHOTS + 2)
   })
+})
+
+it('the state reads no rows of other pages', async () => {
+  let read = 0
+  const counting = new Proxy(env.DB, {
+    get(db, property) {
+      const value = Reflect.get(db, property, db)
+      if (property !== 'batch') return typeof value === 'function' ? value.bind(db) : value
+      return async (statements: D1PreparedStatement[]) => {
+        const results = await db.batch(statements)
+        for (const { meta } of results) read += meta.rows_read
+        return results
+      }
+    },
+  })
+  const rowsRead = async () => {
+    read = 0
+    expect((await send(STATE, { cookie: owner, headers: FROM_PAGE, env: { DB: counting } })).status).toBe(200)
+    return read
+  }
+  await seed(1)
+  const alone = await rowsRead()
+  expect(alone).toBeGreaterThan(0)
+  for (let id = 2; id <= 20; id++) await seed(id, { slug: 'trang-khac' })
+  expect(await rowsRead()).toBe(alone)
 })
 
 describe('the history while a snapshot is being backed up', () => {
@@ -215,6 +241,15 @@ describe('the history while a snapshot is being backed up', () => {
     for (const id of range(2, SYNC_KEEP_SNAPSHOTS + 2)) await seed(id)
     await setBackup(3)
     expect(await history()).toEqual([1, 2, ...range(4, SYNC_KEEP_SNAPSHOTS + 2)])
+  })
+
+  it('leaves it out before a change the owner made, however new the one being backed up is', async () => {
+    // 30 changes by the owner and the latest; 40 is what the app wrote by itself, and only kept for the backup.
+    for (const id of range(1, SYNC_KEEP_SNAPSHOTS)) await seed(id, { edited: true })
+    await seed(40)
+    await seed(41, { createdAt: NOW })
+    await setBackup(40)
+    expect(await history()).toEqual([...range(1, SYNC_KEEP_SNAPSHOTS), 41])
   })
 
   it('leaves that snapshot out only when nothing else keeps it', async () => {

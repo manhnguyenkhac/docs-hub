@@ -83,7 +83,8 @@ describe('GET /__hub/grant', () => {
     await expectRefused(await send(grantUrl(grant, '/sub/chi-tiet')), '%2Fsub%2Fchi-tiet')
     const { results } = await env.DB.prepare('SELECT jti FROM used_grants').all()
     expect(results).toEqual([])
-    expect((await accessLog()).map((row) => `${row.kind} ${row.path}`)).toEqual(Array(5).fill('denied /__hub/grant'))
+    // 3 of the 4 refusals in the first minute (the limit of the log), and the one after it.
+    expect((await accessLog()).map((row) => `${row.kind} ${row.path}`)).toEqual(Array(4).fill('denied /__hub/grant'))
   })
 
   it.each(['https://evil.example/', '//evil.example/', '/..//evil.example', '/__hub/grant'])(

@@ -10,6 +10,7 @@ describe('meta', () => {
     expect(isSyncMeta({ ...fresh, lastPushed: { checksum: 'ab'.repeat(32), id: 3 }, baseVersion: 3 })).toBe(true)
     expect(isSyncMeta({ ...fresh, baseCreatedAt: 5, changedAt: 6, clockSkew: -3_600_000 })).toBe(true)
     expect(isSyncMeta({ ...fresh, restored: { ok: true, conflict: false } })).toBe(true)
+    expect(isSyncMeta({ ...fresh, restored: { ok: false, conflict: false, tries: 2 }, reset: 7 })).toBe(true)
     expect(isSyncMeta(newSyncMeta())).toBe(true)
   })
 
@@ -31,6 +32,9 @@ describe('meta', () => {
       { ...fresh, changedAt: '6' },
       { ...fresh, clockSkew: Number.NaN },
       { ...fresh, restored: { ok: 1, conflict: false } },
+      { ...fresh, restored: { ok: false, conflict: false, tries: '2' } },
+      { ...fresh, startedEmpty: undefined },
+      { ...fresh, reset: undefined },
     ]) {
       expect(isSyncMeta(bad), JSON.stringify(bad)).toBe(false)
     }

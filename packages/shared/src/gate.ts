@@ -4,6 +4,12 @@
 
 export type Bytes = Uint8Array<ArrayBuffer>
 
+/**
+ * kv_cache key prefix (+ slug) of the page's reset marker: a whole number as text, above 0 and larger after every reset.
+ * Never expires: a device can come back with the data of the earlier page after years (`reset` in sync-protocol.ts).
+ */
+export const SYNC_RESET_PREFIX = 'sync:reset:'
+
 // --- Encoding helpers ---
 
 const encoder = new TextEncoder()

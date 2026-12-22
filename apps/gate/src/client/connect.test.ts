@@ -37,7 +37,7 @@ function setup(answers: Answer[]) {
   }
 }
 
-const state: SyncState = { enabled: true, skew: 0, hubPage: null, latest: null, history: [] }
+const state: SyncState = { enabled: true, skew: 0, hubPage: null, reset: 0, latest: null, history: [] }
 const enabled: Answer = { status: 200, state }
 
 describe('connect', () => {

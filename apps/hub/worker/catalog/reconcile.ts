@@ -1,5 +1,5 @@
 import { type Db, eq, kvCache, pages, pageVersions, type VersionSource } from '@docs-hub/db'
-import { type PageMeta, PageMetaSchema, viFold } from '@docs-hub/shared'
+import { type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
@@ -163,6 +163,10 @@ const deletePages = (rows: string): Statement => ({
  * No page_access row means private with cred_version 1, so a new row starts at 2 and an existing one counts up:
  * access cookies carry the old cred_version and stop working. Versions and the access log are kept. A page that is
  * still in the catalog (its customer changed) stays `gone`: only the owner puts it back (D-55).
+ *
+ * The browsers that opened the page still hold its data. The marker tells them that it is the earlier page's: it grows
+ * with every reset, also when nothing was uploaded in between. Not below the snapshot ids, so that it still grows when
+ * somebody has emptied the cache table.
  */
 const resetAccess = (at: number, slugs: string): Statement[] => [
   {
@@ -177,6 +181,14 @@ const resetAccess = (at: number, slugs: string): Statement[] => [
     sql: `UPDATE share_links SET revoked_at = ?2
       WHERE revoked_at IS NULL AND slug IN (SELECT value FROM json_each(?1))`,
     params: [slugs, at],
+  },
+  {
+    sql: `INSERT INTO kv_cache (key, value, expires_at)
+      SELECT '${SYNC_RESET_PREFIX}' || value,
+        max(coalesce((SELECT max(id) FROM sync_snapshots), 0), 1), NULL
+      FROM json_each(?1) WHERE true
+      ON CONFLICT (key) DO UPDATE SET value = max(excluded.value + 0, kv_cache.value + 1), expires_at = NULL`,
+    params: [slugs],
   },
   {
     sql: `DELETE FROM sync_chunks WHERE snapshot_id IN

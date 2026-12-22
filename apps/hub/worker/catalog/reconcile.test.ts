@@ -11,7 +11,7 @@ import {
   syncChunks,
   syncSnapshots,
 } from '@docs-hub/db'
-import { PageMetaSchema } from '@docs-hub/shared'
+import { PageMetaSchema, SYNC_RESET_PREFIX } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitMessage } from '../content/commit-message.ts'
@@ -50,6 +50,12 @@ afterEach(() => {
 
 const reconcile = (options: Partial<ReconcileOptions> = {}) => reconcileCatalog({ db, repo: content.repo, ...options })
 
+/** Slug → what tells the browsers that the page was reset since they last synced. */
+const resetMarkers = async () => {
+  const rows = (await db.select().from(kvCache)).filter((row) => row.key.startsWith(SYNC_RESET_PREFIX))
+  expect(rows.every((row) => row.expiresAt === null)).toBe(true)
+  return Object.fromEntries(rows.map((row) => [row.key.slice(SYNC_RESET_PREFIX.length), Number(row.value)]))
+}
 const pageRow = async (slug: string) => (await db.select().from(pages).where(eq(pages.slug, slug)))[0]
 const versionsOf = (slug: string) => db.select().from(pageVersions).where(eq(pageVersions.slug, slug))
 const accessOf = async (slug: string) => (await db.select().from(pageAccess).where(eq(pageAccess.slug, slug)))[0]
@@ -209,6 +215,8 @@ describe('reconcileCatalog', () => {
     expect((await db.select().from(syncChunks)).map((chunk) => chunk.snapshotId)).toEqual([left[0]?.id])
     const keys = (await db.select().from(kvCache)).map((row) => row.key)
     expect(keys.filter((key) => backupTimes.includes(key))).toEqual([`${BACKUP_PAGE_PREFIX}so-tay`])
+    // The browsers still hold the page's data: this tells them that it is from before the reset.
+    expect(await resetMarkers()).toEqual({ 'cai-dat': Math.max(...snapshots.map((snapshot) => snapshot.id)) })
     // The other page keeps everything.
     expect(await pageRow('so-tay')).toBeDefined()
     expect(await accessOf('so-tay')).toMatchObject({ visibility: 'public', credVersion: 5 })
@@ -237,10 +245,14 @@ describe('reconcileCatalog', () => {
     const [link] = await db.select().from(shareLinks).where(eq(shareLinks.slug, 'cai-dat'))
     expect(link?.revokedAt).not.toBeNull()
 
-    // Deleting it again moves cred_version on, so cookies of the second page stop working too.
+    // Deleting it again moves cred_version on, so cookies of the second page stop working too, and browsers notice it
+    // even though nothing was ever synced.
+    const { 'cai-dat': marker = 0 } = await resetMarkers()
+    expect(marker).toBeGreaterThan(0)
     await content.push('Xoá lần hai', { 'cai-dat': null })
     await reconcile()
     expect((await accessOf('cai-dat'))?.credVersion).toBe((access?.credVersion ?? 0) + 1)
+    expect(await resetMarkers()).toEqual({ 'cai-dat': marker + 1 })
   })
 
   it('resets access when a folder is re-created for another customer before any run saw the deletion', async () => {
@@ -253,6 +265,8 @@ describe('reconcileCatalog', () => {
       db.insert(pageAccess).values({ slug: 'cai-dat', visibility: 'link', credVersion: 3 }),
       db.insert(shareLinks).values({ slug: 'cai-dat', tokenHash: 'link-a', expiresAt: new Date('2027-01-01') }),
     ])
+    const snapshot = { slug: 'cai-dat', deviceId: 'may-a', size: 1, checksum: 'x', chunkCount: 1 }
+    await db.insert(syncSnapshots).values({ ...snapshot, id: 41, uploadId: 'lan-a', createdAt: new Date(0) })
     const at = Date.parse('2026-12-10T09:00:00Z')
 
     // Deleted and re-created in one push: the run only sees a changed tree.
@@ -264,12 +278,14 @@ describe('reconcileCatalog', () => {
     expect(await accessOf('cai-dat')).toMatchObject({ visibility: 'private', credVersion: 4 })
     const [link] = await db.select().from(shareLinks).where(eq(shareLinks.slug, 'cai-dat'))
     expect(link?.revokedAt?.getTime()).toBe(at)
+    expect(await resetMarkers()).toEqual({ 'cai-dat': 41 })
 
     // An edit that keeps the customer keeps the access.
     await db.update(pageAccess).set({ visibility: 'public' }).where(eq(pageAccess.slug, 'cai-dat'))
     await content.push('Sửa nội dung', { 'cai-dat': { meta: pageMeta('Cài đặt B2', { customer: 'Khách hàng B' }) } })
     expect(await reconcile()).toMatchObject({ updated: ['cai-dat'], reassigned: [] })
     expect(await accessOf('cai-dat')).toMatchObject({ visibility: 'public', credVersion: 4 })
+    expect(await resetMarkers()).toEqual({ 'cai-dat': 41 })
   })
 
   it('brings back a page restored with its old content', async () => {

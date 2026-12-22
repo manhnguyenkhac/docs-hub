@@ -26,6 +26,8 @@ export interface SyncState {
   skew: number
   /** The page's screen in the hub; null when the gate did not say where the hub is. */
   hubPage: string | null
+  /** SyncStateResponse.reset. */
+  reset: number
   latest: SyncSnapshotInfo | null
   history: SyncSnapshotInfo[]
 }
@@ -35,6 +37,13 @@ export type UploadResult =
   | { ok: true; id: number; duplicate: boolean; previous: SyncSnapshotInfo | null }
   /** `retryAfterMs`: how long the gate takes no more uploads (429). */
   | { ok: false; status: number; disable: boolean; retryAfterMs?: number }
+
+/** Who sends a snapshot and what its data is based on (SyncUploadMeta). */
+export interface UploadIds {
+  deviceId: string
+  baseVersion: number | null
+  reset: number
+}
 
 /** After a 429 that does not say how long to wait. */
 const RETRY_AFTER_DEFAULT_MS = 60_000
@@ -90,9 +99,15 @@ export function clockSkew(gateNow: number, sent: number, received: number): numb
  */
 export function parseSyncState(json: unknown, sent: number, received: number): SyncState | null {
   if (!isRecord(json) || json.v !== 1 || typeof json.enabled !== 'boolean') return null
-  if (!json.enabled) return { enabled: false, skew: 0, hubPage: null, latest: null, history: [] }
-  const { now, history } = json
-  if (!isId(now) || !Array.isArray(history) || history.length > SYNC_KEEP_SNAPSHOTS + 1) return null
+  if (!json.enabled) return { enabled: false, skew: 0, hubPage: null, reset: 0, latest: null, history: [] }
+  const { now, history, reset } = json
+  if (
+    !(reset === 0 || isId(reset)) ||
+    !isId(now) ||
+    !Array.isArray(history) ||
+    history.length > SYNC_KEEP_SNAPSHOTS + 1
+  )
+    return null
   const infos = history.map(parseSnapshotInfo)
   const latest = json.latest === null ? null : parseSnapshotInfo(json.latest)
   if (infos.includes(null) || (json.latest !== null && !latest)) return null
@@ -100,6 +115,7 @@ export function parseSyncState(json: unknown, sent: number, received: number): S
     enabled: true,
     skew: clockSkew(now, sent, received),
     hubPage: hubPageUrl(json.hubUrl, json.slug),
+    reset,
     latest,
     history: infos as SyncSnapshotInfo[],
   }
@@ -114,16 +130,17 @@ export function isRetryableStatus(status: number): boolean {
   return status === 0 || status >= 500
 }
 
+/** Every request to the gate. It starts at once, without waiting for anything. */
+function ask(fetchFn: FetchFn, url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = { [SYNC_MARKER_HEADER]: '1', ...init.headers }
+  return fetchFn(url, { ...init, headers, cache: 'no-store', credentials: 'same-origin' })
+}
+
 export async function fetchSyncState(fetchFn: FetchFn = fetch): Promise<{ status: number; state: SyncState | null }> {
   let response: Response
   const sent = Date.now()
   try {
-    response = await fetchFn(`${SYNC_STATE_PATH}?t=${sent}`, {
-      method: 'GET',
-      headers: { [SYNC_MARKER_HEADER]: '1' },
-      cache: 'no-store',
-      credentials: 'same-origin',
-    })
+    response = await ask(fetchFn, `${SYNC_STATE_PATH}?t=${sent}`)
   } catch {
     return { status: 0, state: null }
   }
@@ -140,11 +157,7 @@ export async function fetchSyncState(fetchFn: FetchFn = fetch): Promise<{ status
 export async function downloadSnapshot(fetchFn: FetchFn, info: SyncSnapshotInfo): Promise<Uint8Array[]> {
   const chunks = await Promise.all(
     Array.from({ length: info.chunks }, async (_, idx) => {
-      const response = await fetchFn(`${SYNC_SNAPSHOT_PATH}?id=${info.id}&idx=${idx}`, {
-        headers: { [SYNC_MARKER_HEADER]: '1' },
-        cache: 'no-store',
-        credentials: 'same-origin',
-      })
+      const response = await ask(fetchFn, `${SYNC_SNAPSHOT_PATH}?id=${info.id}&idx=${idx}`)
       if (response.status !== 200) throw new Error(`snapshot download failed (${response.status})`)
       return new Uint8Array(await response.arrayBuffer())
     }),
@@ -162,16 +175,10 @@ export function canKeepalive(snap: PreparedSnapshot): boolean {
 }
 
 function postChunk(fetchFn: FetchFn, body: Uint8Array, meta: SyncUploadMeta, keepalive: boolean): Promise<Response> {
-  return fetchFn(SYNC_SNAPSHOT_PATH, {
+  return ask(fetchFn, SYNC_SNAPSHOT_PATH, {
     method: 'POST',
-    headers: {
-      [SYNC_MARKER_HEADER]: '1',
-      [SYNC_META_HEADER]: JSON.stringify(meta),
-      'Content-Type': 'text/plain;charset=UTF-8',
-    },
+    headers: { [SYNC_META_HEADER]: JSON.stringify(meta), 'Content-Type': 'text/plain;charset=UTF-8' },
     body: body as Uint8Array<ArrayBuffer>,
-    cache: 'no-store',
-    credentials: 'same-origin',
     keepalive,
   })
 }
@@ -183,7 +190,7 @@ function postChunk(fetchFn: FetchFn, body: Uint8Array, meta: SyncUploadMeta, kee
 export async function uploadSnapshot(
   fetchFn: FetchFn,
   snap: PreparedSnapshot,
-  ids: { deviceId: string; baseVersion: number | null },
+  ids: UploadIds,
   opts: { reason: SyncPushReason; keepalive: boolean; uploadId?: string },
 ): Promise<UploadResult> {
   const upload = opts.uploadId ?? crypto.randomUUID()
@@ -203,6 +210,8 @@ export async function uploadSnapshot(
       deviceId: ids.deviceId,
       baseVersion: ids.baseVersion,
       createdAt: snap.createdAt,
+      edited: snap.edited === true,
+      reset: ids.reset,
       reason: opts.reason,
     }
     let response: Response
@@ -223,17 +232,13 @@ export async function uploadSnapshot(
       continue
     }
     if (response.status !== 201 && response.status !== 200) return failure(response)
-    let json: unknown
-    try {
-      json = await response.json()
-    } catch {
-      return { ok: false, status: response.status, disable: false }
+    const json: unknown = await response.json().catch(() => null)
+    if (isRecord(json) && json.v === 1 && isId(json.id)) {
+      const duplicate = response.status === 200 && json.duplicate === true
+      const previous = duplicate || json.previous === null ? null : parseSnapshotInfo(json.previous)
+      if (duplicate || json.previous === null || previous) return { ok: true, id: json.id, duplicate, previous }
     }
-    if (!isRecord(json) || json.v !== 1 || !isId(json.id)) return { ok: false, status: response.status, disable: false }
-    const duplicate = response.status === 200 && json.duplicate === true
-    const previous = duplicate || json.previous === null ? null : parseSnapshotInfo(json.previous)
-    if (!duplicate && json.previous !== null && !previous) return { ok: false, status: response.status, disable: false }
-    return { ok: true, id: json.id, duplicate, previous }
+    return { ok: false, status: response.status, disable: false }
   }
   return { ok: false, status: 0, disable: false }
 }

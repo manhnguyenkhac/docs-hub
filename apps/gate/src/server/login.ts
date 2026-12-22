@@ -1,18 +1,22 @@
-// POST /__hub/login: the form of a `password` page.
+// /__hub/login: the form of a `password` page is sent here, and shown again here after a wrong password.
 import { RETURN_PATH_PARAM, safeReturnPath, verifyPassword } from '@docs-hub/shared/gate'
 import { clientIpHash } from './client-ip.ts'
 import { createSessionCookie, PASSWORD_SESSION_MS } from './cookie.ts'
 import type { PageCache } from './page-cache.ts'
 import { isSameOrigin } from './request.ts'
 import { loginRefused, methodNotAllowed, notFound, passwordForm, redirect, tooManyAttempts } from './responses.ts'
-import { blockedUntil, returnAttempts, takeAttempt } from './store.ts'
+import { returnAttempts, takeAttempt } from './store.ts'
 import { logAccess, runLater, type Visit } from './visit.ts'
 
 const MINUTE_MS = 60_000
 /** Tries of one network on one page. */
 const NETWORK_LIMIT = { max: 5, windowMs: 15 * MINUTE_MS }
-/** Tries of everybody on one page: what a guesser with many addresses gets. */
-const PAGE_LIMIT = { max: 50, windowMs: 60 * MINUTE_MS }
+/**
+ * Tries of everybody on one page: what a guesser with many addresses gets. Each costs up to 5 of the daily D1 writes (2
+ * for the counter of a new network, 2 when the cron deletes it, 1 for the page's), so 6,000 a day and page. A locked
+ * page writes nothing.
+ */
+export const PAGE_LIMIT = { max: 50, windowMs: 60 * MINUTE_MS }
 
 /** A password and a path, percent-encoded twice at worst. */
 const MAX_FORM_BYTES = 8 * 1024
@@ -35,7 +39,11 @@ async function readForm(request: Request): Promise<URLSearchParams | null> {
 export async function handleLogin(visit: Visit, cache: PageCache): Promise<Response> {
   const { request, url, config, db, slug, now } = visit
   const { hubOrigin } = config
-  if (request.method !== 'POST') return methodNotAllowed(request, hubOrigin, 'POST')
+  // The address after a wrong password: opened again, it leads back to the page, which shows a fresh form.
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    return redirect(303, safeReturnPath(url.searchParams.get(RETURN_PATH_PARAM)))
+  }
+  if (request.method !== 'POST') return methodNotAllowed(request, hubOrigin, 'GET, POST')
   if (!isSameOrigin(request, url.origin)) return loginRefused(request, hubOrigin, 403)
   // Not the cached rule: a password the owner has just changed must work, and the old one must not.
   const rule = await cache.loadRule(db, slug, now)
@@ -49,10 +57,9 @@ export async function handleLogin(visit: Visit, cache: PageCache): Promise<Respo
 
   const network = { key: `login:${slug}:${await clientIpHash(config.cookieSecret, request)}`, ...NETWORK_LIMIT }
   const page = { key: `login:${slug}`, ...PAGE_LIMIT }
-  // A locked page is only read, or every new network would write its own counter. Then the network before the page:
-  // once it is blocked it cannot eat into the page's limit, so locking the page takes 10 networks.
-  const retryAt =
-    (await blockedUntil(db, page, now)) ?? (await takeAttempt(db, network, now)) ?? (await takeAttempt(db, page, now))
+  // Of both or of none: a blocked network cannot eat into the page's limit, so locking the page takes 10 networks, and
+  // a locked page writes no counter for a new network.
+  const retryAt = await takeAttempt(db, [network, page], now)
   // Not logged: blocked attempts write nothing, so a flood of them cannot use up the daily D1 writes.
   if (retryAt !== null) return tooManyAttempts(request, hubOrigin, returnPath, retryAt - now)
 

@@ -13,7 +13,6 @@ import { GATE_HUB_URL, GATE_PAGES, GATE_PASSWORD, GATE_TOKENS } from './gate/con
 import { grantUrl } from './gate/helpers.ts'
 import {
   appStatus,
-  countRealInputOnly,
   edit,
   hidePage,
   note,
@@ -109,6 +108,12 @@ test.describe('password page', () => {
     await button.click()
     await expect(page.getByRole('alert')).toHaveText('Mật khẩu không đúng. Bạn kiểm tra rồi nhập lại nhé.')
     await expect(field).toBeFocused()
+
+    // The address is now the one the form was sent to. Opened again, it shows the page's fresh form.
+    await expect(page).toHaveURL(`${origin}/__hub/login`)
+    await page.goto(page.url())
+    await expect(page).toHaveURL(`${origin}/`)
+    await expect(page.getByRole('alert')).toHaveCount(0)
 
     await field.fill(GATE_PASSWORD)
     await field.press('Enter')
@@ -213,7 +218,6 @@ test.describe('page with data sync', () => {
   /** Another device of the owner, with the page open. */
   async function openDevice(browser: Browser): Promise<Page> {
     const context = await browser.newContext()
-    await countRealInputOnly(context)
     const page = await context.newPage()
     await recordSyncEvents(page)
     await page.goto(await grantUrl(GATE_PAGES.sync, Date.now()))

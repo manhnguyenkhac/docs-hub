@@ -10,6 +10,7 @@ import {
   type SyncUploadMeta,
 } from '../sync-protocol.ts'
 import { MAX_DENIED_PER_MINUTE } from './access-log.ts'
+import { PAGE_LIMIT } from './login.ts'
 import {
   ABANDONED_AFTER_MS,
   MAX_CHUNKS_PER_DAY,
@@ -30,6 +31,7 @@ import {
   rows,
   seed,
   setBackup,
+  setReset,
   snapshotIds,
   type Upload,
 } from './test/sync.ts'
@@ -67,7 +69,7 @@ async function push(text: string, change: Partial<SyncUploadMeta> = {}): Promise
 
 const state = async () => {
   const response = await send(sync.STATE, { cookie: owner, headers: FROM_PAGE })
-  return response.json<{ latest: SyncSnapshotInfo | null; history: SyncSnapshotInfo[] }>()
+  return response.json<{ latest: SyncSnapshotInfo | null; history: SyncSnapshotInfo[]; reset: number }>()
 }
 const textOf = async (id: number) =>
   (await rows<{ data: string }>(`SELECT data FROM sync_chunks WHERE snapshot_id = ${id} ORDER BY idx`))
@@ -92,6 +94,10 @@ describe('a chunk', () => {
     ['no base version', { baseVersion: undefined }],
     ['a time that is no number', { createdAt: '1' }],
     ['an unknown reason', { reason: 'x' }],
+    ['no word on who changed the data', { edited: undefined }],
+    ['a number for who changed the data', { edited: 1 }],
+    ['no reset marker', { reset: undefined }],
+    ['a negative reset marker', { reset: -1 }],
   ])('is refused when its metadata has %s', async (_name, change) => {
     expect(await sendChunk(await prepare('{"a":1}'), 0, change)).toEqual({
       status: 400,
@@ -235,6 +241,37 @@ describe('an upload', () => {
     expect(await snapshotIds()).toEqual([id])
   })
 
+  it('of the same data marks the latest snapshot when the owner has changed something, and only then', async () => {
+    const marks = () => rows('SELECT created_at AS createdAt, edited FROM sync_snapshots')
+    const { id } = (await push('abc', { createdAt: NOW - 5000 })).body
+    const again = { status: 200, body: { v: 1, id, duplicate: true } }
+    expect(await push('abc', { createdAt: NOW - 3000 })).toEqual(again)
+    expect(await marks()).toEqual([{ createdAt: NOW - 5000, edited: 0 }])
+    expect(await push('abc', { createdAt: NOW - 3000, edited: true })).toEqual(again)
+    expect(await marks()).toEqual([{ createdAt: NOW - 3000, edited: 1 }])
+    // Nothing takes the mark or the time back, and the gate's clock is the limit as for any upload.
+    await push('abc', { createdAt: NOW - 4000, edited: true })
+    await push('abc', { createdAt: NOW - 2000 })
+    expect(await marks()).toEqual([{ createdAt: NOW - 3000, edited: 1 }])
+    await push('abc', { createdAt: NOW + 9000, edited: true })
+    expect(await marks()).toEqual([{ createdAt: NOW, edited: 1 }])
+    // For the hub, the data reached the gate again: it is an edit, not an older copy chosen again.
+    vi.spyOn(Date, 'now').mockReturnValue(NOW + 60_000)
+    await push('abc', { createdAt: NOW + 50_000, edited: true })
+    expect(await rows('SELECT created_at AS createdAt, completed_at AS completedAt FROM sync_snapshots')).toEqual([
+      { createdAt: NOW + 50_000, completedAt: NOW + 60_000 },
+    ])
+  })
+
+  it('marks it also when the same data was completed while it was on its way', async () => {
+    const [one, two] = [await prepare('abcdef', { edited: true }, 2), await prepare('abcdef', {}, 2)]
+    await sendChunk(one, 0)
+    await sendChunk(two, 0)
+    const { id } = (await sendChunk(two, 1)).body
+    expect((await sendChunk(one, 1)).body.id).toBe(id)
+    expect(await rows('SELECT id, edited FROM sync_snapshots')).toEqual([{ id, edited: 1 }])
+  })
+
   it('is dropped when the same data was completed meanwhile', async () => {
     const [one, two] = [await prepare('abcdef', {}, 2), await prepare('abcdef', {}, 2)]
     await sendChunk(one, 0)
@@ -325,6 +362,22 @@ describe('the latest snapshot', () => {
     expect((await state()).latest).toMatchObject({ id: body.id, createdAt: NOW + 41 })
   })
 
+  it('made the latest again in the hub gives way only to a change made after that, also one based on it (D-70)', async () => {
+    const first = (await push('một', { createdAt: NOW - 9000 })).body.id
+    await push('hai', { createdAt: NOW - 8000, baseVersion: first })
+    // The owner makes the first one the latest again.
+    await env.DB.prepare('UPDATE sync_snapshots SET created_at = ? WHERE id = ?')
+      .bind(NOW - 100, first)
+      .run()
+    const before = (await push('sửa trước khi dùng lại', { createdAt: NOW - 5000, baseVersion: first })).body
+    expect(before.previous?.id).toBe(first)
+    expect((await state()).latest?.id).toBe(first)
+    const { id } = (await push('sửa sau khi dùng lại', { createdAt: NOW - 50, baseVersion: first })).body
+    const { latest, history } = await state()
+    expect(latest).toMatchObject({ id, createdAt: NOW - 50 })
+    expect(history.find((s) => s.id === before.id)?.createdAt).toBe(NOW - 5000)
+  })
+
   it('stays above a losing upload when this gate’s clock is behind', async () => {
     await seed(1, { createdAt: NOW + 40 })
     const { id } = (await push('thua', { createdAt: NOW + 39, reason: 'archive' })).body
@@ -358,6 +411,34 @@ function beforeStoring(work: () => Promise<void>): D1Database {
   })
 }
 
+describe('a page that was reset', () => {
+  it('takes nothing from a device that has not heard of it', async () => {
+    await setReset(SLUG, 50)
+    for (const change of [{ baseVersion: 50 }, { baseVersion: null }, { baseVersion: 12, reset: 49 }]) {
+      expect(await push('của khách trước', change)).toEqual({ status: 409, body: { v: 1, error: 'page_reset' } })
+    }
+    expect(await snapshotIds()).toEqual([])
+    expect((await push('của khách này', { reset: 50 })).status).toBe(201)
+  })
+
+  it('takes nothing that was on its way when it happened', async () => {
+    const DB = beforeStoring(() => setReset(SLUG, 50))
+    const response = await sync.sendChunk(await prepare('của khách trước'), 0, { cookie: owner, env: { DB } })
+    expect(response.status).toBe(503)
+    expect(await snapshotIds()).toEqual([])
+  })
+
+  it('says so in its state, each page for itself', async () => {
+    await addPage('trang-khac')
+    const resetOf = async () => (await state()).reset
+    expect(await resetOf()).toBe(0)
+    await setReset('trang-khac', 7)
+    expect(await resetOf()).toBe(0)
+    await setReset(SLUG, 50)
+    expect(await resetOf()).toBe(50)
+  })
+})
+
 describe('what is kept', () => {
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index)
 
@@ -384,6 +465,29 @@ describe('what is kept', () => {
     expect(history.map(({ id }) => id).sort((a, b) => a - b)).toEqual(kept)
   })
 
+  it('is never at the cost of a change the owner made: what the app writes by itself goes first', async () => {
+    await push('gốc', { createdAt: NOW - 9000 })
+    const lost = (await push('thua', { createdAt: NOW - 10_000, edited: true, reason: 'archive' })).body.id
+    for (let index = 1; index <= 40; index++) {
+      const { status } = await push(`tự lưu ${index}`, { createdAt: NOW - 9000 + index })
+      expect(status).toBe(201)
+    }
+    const { history } = await state()
+    expect(history).toHaveLength(SYNC_KEEP_SNAPSHOTS)
+    expect(history.map(({ id }) => id)).toContain(lost)
+    const response = await send(`${sync.SNAPSHOT}?id=${lost}&idx=0`, { cookie: owner, headers: FROM_PAGE })
+    expect([response.status, await response.text()]).toEqual([200, 'thua'])
+    // 42 uploads: on a busy machine they take longer than the usual limit, and would go on into the next test.
+  }, 60_000)
+
+  it('is the newest changes by the owner once there are more than 30, the one just stored and the latest', async () => {
+    for (const id of range(1, 35)) await seed(id, { edited: true })
+    await seed(36, { createdAt: NOW })
+    const { id } = (await push('thua', { createdAt: 1 })).body
+    expect(await snapshotIds()).toEqual([...range(7, 35), 36, id])
+    expect((await state()).history).toHaveLength(31)
+  })
+
   it('includes the one just stored, even when 30 others overtook it: it takes the place of the oldest', async () => {
     await seed(1, { createdAt: NOW })
     const slow = await prepare('abcdef', { createdAt: 5 }, 2)
@@ -405,6 +509,14 @@ describe('what is kept', () => {
     expect(status).toBe(201)
     expect(await snapshotIds()).toEqual([1, 3, 4, body.id])
     expect(await chunkOwners()).toEqual([1, 3, 4, body.id])
+  })
+
+  it('fits the page’s budget: what the app wrote by itself makes room before a change the owner made', async () => {
+    const part = PAGE_BUDGET_BYTES / 4
+    await seed(1, { size: part, edited: true })
+    for (const id of [2, 3, 4]) await seed(id, { size: part })
+    expect((await push('một')).status).toBe(201)
+    expect((await snapshotIds()).slice(0, 3)).toEqual([1, 3, 4])
   })
 
   it('includes the snapshot being backed up, in addition to the 30, until its backup has ended', async () => {
@@ -611,6 +723,21 @@ describe('the chunks of a day', () => {
     expect(await day()).toEqual([[today, MAX_CHUNKS_PER_DAY]])
   })
 
+  it('include the mark for the same data once more, which is refused after them', async () => {
+    const marks = () => rows('SELECT created_at AS createdAt, edited FROM sync_snapshots')
+    await push('abc', { createdAt: NOW - 5000 })
+    await push('abc', { createdAt: NOW - 4000, edited: true })
+    expect(await day()).toEqual([[today, 2]])
+    await setDay(MAX_CHUNKS_PER_DAY)
+    expect(await push('abc', { createdAt: NOW - 3000, edited: true })).toEqual({
+      status: 429,
+      body: { v: 1, error: 'daily_limit' },
+    })
+    expect(await marks()).toEqual([{ createdAt: NOW - 4000, edited: 1 }])
+    expect((await push('abc', { createdAt: NOW - 2000 })).status).toBe(200)
+    expect(await day()).toEqual([[today, MAX_CHUNKS_PER_DAY]])
+  })
+
   it('let an upload finish that began before they ran out', async () => {
     await setDay(MAX_CHUNKS_PER_DAY - 3)
     const upload = await prepare('abcdef', {}, 3)
@@ -672,7 +799,7 @@ describe('the chunks of a day', () => {
   })
 
   it.each([1, 10])(
-    'leave 15,000 of D1’s daily writes to the rest, even in a flood of refusals: uploads of %i chunks',
+    'leave 15,000 of D1’s daily writes to the rest, even in a flood of refusals and passwords: uploads of %i chunks',
     async (parts) => {
       let written = 0
       const counting = new Proxy(env.DB, {
@@ -699,7 +826,9 @@ describe('the chunks of a day', () => {
       // The local database counts a deleted row once. To be safe, its index entries too: 2 of a snapshot, 1 of a chunk.
       const perUpload = written + 2 + parts
       const refusals = MAX_DENIED_PER_MINUTE * 24 * 60 * 6
-      expect((perUpload / parts) * MAX_CHUNKS_PER_DAY + refusals).toBeLessThanOrEqual(85_000)
+      // Three pages with a password; 5 for each attempt of a new network (login.ts).
+      const passwords = 3 * PAGE_LIMIT.max * (DAY_MS / PAGE_LIMIT.windowMs) * 5
+      expect((perUpload / parts) * MAX_CHUNKS_PER_DAY + refusals + passwords).toBeLessThanOrEqual(85_000)
     },
     30_000,
   )

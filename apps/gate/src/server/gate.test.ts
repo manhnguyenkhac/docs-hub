@@ -267,10 +267,52 @@ describe('access log', () => {
     expect(await accessLog()).toMatchObject([{ kind: 'denied', path: '/' }])
   })
 
+  const NOW = 1_900_000_020_000
+  const from = (index: number) => ({ ...NAVIGATION, 'CF-Connecting-IP': `198.51.100.${index}` })
+  const kinds = async () => (await accessLog()).map(({ kind }) => kind)
+
+  it.each(['iframe', 'frame', 'embed', 'object', 'fencedframe', 'empty'])(
+    'gets nothing for a document that a page loads as %s',
+    async (dest) => {
+      const headers = { ...NAVIGATION, 'Sec-Fetch-Dest': dest }
+      expect((await send('/', { cookie: await cookieFor('owner'), headers })).status).toBe(200)
+      await send('/', { headers })
+      await send('/__hub/grant?t=x', { headers })
+      await setRule('gone')
+      await send('/', { headers })
+      expect(await accessLog()).toEqual([])
+    },
+  )
+
+  it('gets a row from a browser that sends no Sec-Fetch headers', async () => {
+    await send('/', { cookie: await cookieFor('owner'), headers: { Accept: 'text/html' } })
+    expect(await kinds()).toEqual(['owner'])
+  })
+
+  it('gets one row per network, kind and minute from an isolate, however often the page is opened', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW)
+    const gate = createGate()
+    const cookie = await cookieFor('owner', { expiresAt: NOW + 600_000 })
+    for (const path of ['/', '/', '/sub/chi-tiet']) await send(path, { gate, cookie, headers: from(1) })
+    expect(await accessLog()).toMatchObject([{ kind: 'owner', path: '/' }])
+    await send('/', { gate, headers: from(1) })
+    await send('/', { gate, cookie, headers: from(2) })
+    expect(await kinds()).toEqual(['owner', 'denied', 'owner'])
+    vi.mocked(Date.now).mockReturnValue(NOW + 60_000)
+    await send('/', { gate, cookie, headers: from(1) })
+    expect(await kinds()).toEqual(['owner', 'denied', 'owner', 'owner'])
+  })
+
+  it.each(['password', 'link'] as const)('gets one row per minute from a visitor with a %s cookie', async (kind) => {
+    await setRule(kind)
+    await addShareLink({ id: 1, tokenHash: 'a'.repeat(64) })
+    const gate = createGate()
+    const cookie = await cookieFor(kind)
+    for (let index = 0; index < 3; index++) expect((await send('/', { gate, cookie })).status).toBe(200)
+    expect(await kinds()).toEqual([kind])
+  })
+
   describe('of refusals', () => {
-    const NOW = 1_900_000_020_000
-    const from = (index: number) => ({ ...NAVIGATION, 'CF-Connecting-IP': `198.51.100.${index}` })
-    const kinds = async () => (await accessLog()).map(({ kind }) => kind)
     beforeEach(() => {
       vi.spyOn(Date, 'now').mockReturnValue(NOW)
     })
@@ -290,19 +332,33 @@ describe('access log', () => {
       expect((await accessLog()).map(({ path }) => path.length)).toEqual([100])
     })
 
-    it('stops at 5 rows per minute over all isolates and pages, and writes every visit of the owner', async () => {
+    it('asks D1 for no more than the limit in one isolate, and still writes visits', async () => {
+      const gate = createGate()
+      const cookie = await cookieFor('owner', { expiresAt: NOW + 600_000 })
+      for (let index = 1; index <= 5; index++) await send('/', { gate, headers: from(index) })
+      expect(await kinds()).toEqual(Array(3).fill('denied'))
+      await env.DB.prepare('DELETE FROM access_log').run()
+      await send('/', { gate, headers: from(6) })
+      await send('/', { gate, cookie, headers: from(7) })
+      expect(await kinds()).toEqual(['owner'])
+      vi.mocked(Date.now).mockReturnValue(NOW + 60_000)
+      await send('/', { gate, headers: from(8) })
+      expect(await kinds()).toEqual(['owner', 'denied'])
+    })
+
+    it('stops at 3 rows per minute over all isolates and pages, but not the visits of the owner', async () => {
       await env.DB.prepare("INSERT INTO access_log (slug, at, kind, path) VALUES ('trang-khac', ?, 'denied', '/')")
         .bind(NOW - 1000)
         .run()
       // Every request below meets a new isolate.
       for (let index = 1; index <= 7; index++) await send('/', { headers: from(index) })
-      expect(await kinds()).toEqual(Array(5).fill('denied'))
+      expect(await kinds()).toEqual(Array(3).fill('denied'))
       const cookie = await cookieFor('owner', { expiresAt: NOW + 600_000 })
       for (let index = 0; index < 2; index++) await send('/', { cookie })
-      expect((await kinds()).slice(5)).toEqual(['owner', 'owner'])
+      expect((await kinds()).slice(3)).toEqual(['owner', 'owner'])
       vi.mocked(Date.now).mockReturnValue(NOW + 60_000)
       await send('/', { headers: from(1) })
-      expect((await kinds()).slice(7)).toEqual(['denied'])
+      expect((await kinds()).slice(5)).toEqual(['denied'])
     })
   })
 

@@ -6,11 +6,18 @@ import { SYNC_META_DB } from '../sync-protocol'
 import { decodeValue } from './codec'
 import { databaseNames, openExisting, readLocalStorage, storeSchema } from './collect'
 import type { ExcludeMatcher } from './exclude'
-import type { MetaStore, StoredPayload } from './meta'
-import { joinChunks, parsePayload, sha256Hex } from './payload'
+import { MAX_RESTORE_TRIES, type MetaStore, type PendingRestore, type StoredPayload, UNKNOWN_DATA } from './meta'
+import { joinChunks, NOTHING, parsePayload, sha256Hex } from './payload'
 
 /** localStorage key that tells sync.js, before the app runs and in every tab, that a restore is not finished. */
 export const RESTORE_FLAG = SYNC_META_DB
+/** Values of the flag; all as long as the first, so that changing it never needs room that is not there. */
+export const RESTORE_PENDING = '1'
+/** The owner gave up on the restore for now: the next page load runs the app without sync.js. */
+export const OPEN_WITHOUT_SYNC = '2'
+/** That has happened. What the owner changed there is in the same storage as the unfinished restore. */
+export const OPENED_WITHOUT_SYNC = '3'
+
 /**
  * Keeps a snapshot from being read while a restore writes, across tabs. The browser frees the lock when a tab goes
  * away; what a killed restore leaves behind is covered by the pending restore record.
@@ -128,26 +135,60 @@ async function readStored(stored: StoredPayload): Promise<SnapshotPayload> {
   return parsePayload(bytes)
 }
 
+export interface RestoreStorage {
+  write(payload: SnapshotPayload): Promise<void>
+  /** Checksum of the data as it is now. */
+  checksum(): Promise<string>
+}
+
+type RestoreStore = Pick<MetaStore, 'load' | 'pendingRestore' | 'markRestore' | 'finishRestore'>
+
+/** Gives up a restore that has not written anything; the page load that follows decides again. Returns the tries. */
+export async function dropRestore(store: RestoreStore, { conflict, tries = 0 }: PendingRestore): Promise<number> {
+  await store.finishRestore({ restored: { ok: false, conflict, tries: tries + 1 } })
+  return tries + 1
+}
+
+/**
+ * Whether the data is no longer what the decision was made about: changed in another window, by a worker or through a
+ * method the app had kept from before sync.js. Without `previous` there was only what the app had created so far, and
+ * the reload may have interrupted it: then only a change by the user counts.
+ */
+async function hasChanged(store: RestoreStore, { previous }: PendingRestore, storage: RestoreStorage) {
+  if (!previous) {
+    const { fresh, changedAt } = await store.load()
+    return !fresh || changedAt !== null
+  }
+  // What cannot be read cannot be compared either.
+  return (await storage.checksum().catch(() => null)) !== previous.checksum
+}
+
 /**
  * Finishes the pending restore, from the start however far an earlier page load got. When the snapshot cannot be
  * written, the device's own data is put back. Rejects when neither works: the pending restore stays, so nothing is
- * pushed and the next page load tries again.
+ * pushed and the next page load tries again. Returns how many restores in a row came to nothing, so far; the page that
+ * follows restores again below MAX_RESTORE_TRIES.
  */
-export async function finishPendingRestore(
-  store: Pick<MetaStore, 'pendingRestore' | 'finishRestore'>,
-  write: (payload: SnapshotPayload) => Promise<void>,
-): Promise<void> {
+export async function finishPendingRestore(store: RestoreStore, storage: RestoreStorage): Promise<number> {
   const pending = await store.pendingRestore()
   // Another tab finished it while this one waited for the lock.
-  if (!pending) return
-  const { id, createdAt, conflict, next, previous } = pending
+  if (!pending) return 0
+  const { id, createdAt, conflict, next, previous, reset, phase } = pending
+  if (!phase) {
+    if (await hasChanged(store, pending, storage)) return dropRestore(store, pending)
+    await store.markRestore('writing')
+  }
   try {
-    await write(await readStored(next))
+    await storage.write(await readStored(next))
   } catch (error) {
     console.warn('[docs-hub sync] restore failed, putting the old data back', error)
-    await write(previous ? await readStored(previous) : { v: 1, localStorage: [], indexedDB: [] })
+    await storage.write(previous ? await readStored(previous) : NOTHING)
     await store.finishRestore({ restored: { ok: false, conflict } })
-    return
+    return MAX_RESTORE_TRIES
+  }
+  if (reset !== undefined) {
+    await store.finishRestore({ ...UNKNOWN_DATA, reset })
+    return 0
   }
   await store.finishRestore({
     lastPushed: { checksum: next.checksum, id },
@@ -156,4 +197,5 @@ export async function finishPendingRestore(
     changedAt: null,
     restored: { ok: true, conflict },
   })
+  return MAX_RESTORE_TRIES
 }
