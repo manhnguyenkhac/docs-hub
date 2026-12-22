@@ -29,31 +29,30 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   })
 }
 
-function copyKeyPath(keyPath: string | string[] | null): string | string[] | null {
+export function copyKeyPath(keyPath: string | string[] | null): string | string[] | null {
   return Array.isArray(keyPath) ? [...keyPath] : keyPath
 }
 
-/** Opens an existing database without upgrading it; resolves null when it no longer exists. */
-function openExisting(factory: IDBFactory, name: string): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
-    let request: IDBOpenDBRequest
-    try {
-      request = factory.open(name)
-    } catch {
-      resolve(null)
-      return
-    }
+/**
+ * Opens an existing database without upgrading it; resolves null when it no longer exists. Any other failure rejects:
+ * a snapshot that silently lacks a database would delete it on every device that restores it.
+ */
+export function openExisting(factory: IDBFactory, name: string): Promise<IDBDatabase | null> {
+  return new Promise((resolve, reject) => {
+    const request = factory.open(name)
+    let vanished = false
     request.onupgradeneeded = () => {
       // The database vanished since databases() listed it: never create it.
+      vanished = true
       request.transaction?.abort()
     }
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => resolve(null)
-    request.onblocked = () => resolve(null)
+    request.onerror = () => (vanished ? resolve(null) : reject(request.error))
   })
 }
 
-async function readStore(store: IDBObjectStore, ctx: EncodeContext): Promise<StoreDump> {
+/** Everything that defines a store except its records. */
+export function storeSchema(store: IDBObjectStore): Omit<StoreDump, 'records'> {
   const indexes: IndexDump[] = []
   for (const indexName of Array.from(store.indexNames)) {
     const index = store.index(indexName)
@@ -64,6 +63,11 @@ async function readStore(store: IDBObjectStore, ctx: EncodeContext): Promise<Sto
       multiEntry: index.multiEntry,
     })
   }
+  return { name: store.name, keyPath: copyKeyPath(store.keyPath), autoIncrement: store.autoIncrement, indexes }
+}
+
+async function readStore(store: IDBObjectStore, ctx: EncodeContext): Promise<StoreDump> {
+  const schema = storeSchema(store)
   const records: [EncodedValue, EncodedValue][] = []
   let range: IDBKeyRange | null = null
   for (;;) {
@@ -75,13 +79,7 @@ async function readStore(store: IDBObjectStore, ctx: EncodeContext): Promise<Sto
     if (keys.length < BATCH) break
     range = IDBKeyRange.lowerBound(keys[keys.length - 1], true)
   }
-  return {
-    name: store.name,
-    keyPath: copyKeyPath(store.keyPath),
-    autoIncrement: store.autoIncrement,
-    indexes,
-    records,
-  }
+  return { ...schema, records }
 }
 
 async function readDatabase(factory: IDBFactory, name: string, ctx: EncodeContext): Promise<DatabaseDump | null> {
@@ -101,19 +99,22 @@ async function readDatabase(factory: IDBFactory, name: string, ctx: EncodeContex
   }
 }
 
+/** Names of the app's databases, sorted, without the excluded ones. */
+export async function databaseNames(factory: IDBFactory, exclude: ExcludeMatcher): Promise<string[]> {
+  const infos = await factory.databases()
+  return infos
+    .map((info) => info.name)
+    .filter((name): name is string => typeof name === 'string' && !exclude.database(name))
+    .sort()
+}
+
 export async function readIndexedDB(
   factory: IDBFactory,
   ctx: EncodeContext,
   exclude: ExcludeMatcher = DEFAULT_EXCLUDE,
 ): Promise<DatabaseDump[]> {
-  if (typeof factory.databases !== 'function') return []
-  const infos = await factory.databases()
-  const names = infos
-    .map((info) => info.name)
-    .filter((name): name is string => typeof name === 'string' && !exclude.database(name))
-    .sort()
   const dumps: DatabaseDump[] = []
-  for (const name of names) {
+  for (const name of await databaseNames(factory, exclude)) {
     const dump = await readDatabase(factory, name, ctx)
     if (dump) dumps.push(dump)
   }
@@ -125,12 +126,8 @@ export async function collectSnapshot(
   ctx: EncodeContext,
   exclude: ExcludeMatcher = DEFAULT_EXCLUDE,
 ): Promise<{ payload: SnapshotPayload; fingerprint: string }> {
-  let localStorageEntries: [string, string][] = []
-  try {
-    localStorageEntries = readLocalStorage(win.localStorage, exclude)
-  } catch {
-    // localStorage can be blocked by the browser; IndexedDB may still work.
-  }
+  // Throws when the browser blocks localStorage: a snapshot without it would empty it on the other devices.
+  const localStorageEntries = readLocalStorage(win.localStorage, exclude)
   const indexedDB = await readIndexedDB(win.indexedDB, ctx, exclude)
   await finishEncoding(ctx)
   return {

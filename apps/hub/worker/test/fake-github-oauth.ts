@@ -1,4 +1,4 @@
-// Test helper only: never imported by worker/index.ts. An in-memory GitHub for the OAuth sign-in flow: the token
+// Test and demo helper only: never imported by worker/index.ts. An in-memory GitHub for the OAuth sign-in flow: the token
 // exchange (POST github.com/login/oauth/access_token) and GET api.github.com/user. Any other URL throws, so a test
 // can never reach the real network. Install with `vi.stubGlobal('fetch', fake.fetch)`.
 

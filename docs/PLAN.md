@@ -1,6 +1,6 @@
 # PLAN — docs-hub
 
-> Cập nhật: 10/12/2026
+> Cập nhật: 22/12/2026
 >
 > Quy ước:
 > - Trạng thái: `- [ ]` chưa làm · `- [~]` đang làm · `- [x]` xong. Hook SessionStart đọc các dòng `- [~]`.
@@ -56,20 +56,22 @@
 - [x] **T2.4** Webhook `push` → cập nhật danh mục từ `page.json`. #27
       Xong khi: test với payload mẫu: thêm, sửa, xoá trang; chữ ký sai bị từ chối; gửi trùng `delivery_id` không xử lý lại; slug dùng lại sau khi xoá trang thành `private`, link và cookie cũ bị từ chối (D-41).
       Đã kiểm (D-48): `worker/routes/github-webhook.test.ts` (payload push mẫu đã ký: thêm, sửa, xoá trang; không có chữ ký, sai secret, chữ ký của body khác, kiểu SHA-1 → 401, không gọi GitHub, không ghi D1; gửi lại cùng delivery, hoặc cùng body với `delivery_id` mới → `duplicate`, không đọc GitHub; lần `failed` được chạy lại; body quá 512 KiB → 413), `worker/catalog/reconcile.test.ts` (chỉ đọc `page.json` của thư mục đổi tree; `page.json` hỏng giữ hàng cũ; xoá trang → `private`, xoá mật khẩu, `cred_version` tăng, link bị thu hồi, snapshot bị xoá; slug dùng lại vẫn `private` với `cred_version` mới; tạo lại thư mục cho khách khác trong cùng push → reset quyền; `page.json` sai không chặn trang khác; không còn thư mục trang nào → lỗi, không xoá cả danh mục; revert đưa trang trở lại; lỗi GitHub không ghi gì), `worker/catalog/content-repo.test.ts`, `worker/github/webhook.test.ts` (ví dụ chữ ký trong tài liệu GitHub). Cookie cũ bị từ chối nhờ `cred_version` tăng; gate kiểm ở T3.2. CPU local ≤ 8,6 ms (D-48); production ở T3.7.
-- [ ] **T2.5** Cron đối soát 15 phút.
+- [x] **T2.5** Cron đối soát 15 phút. #33
       Xong khi: test: bỏ một webhook, sau một lượt cron danh mục vẫn đúng.
       Lưu ý: `kv_cache` không tự xoá bản hết hạn (D-44); nếu cron thêm khoá theo từng trang hay từng lượt chạy thì cron phải dọn các bản đã hết hạn.
       Ghi chú (D-48): cron gọi `reconcileCatalog` (`worker/catalog/reconcile.ts`), không viết lại; cũng làm nốt các trang vượt giới hạn 10 trang mỗi lượt và push bị từ chối vì quá 512 KiB; dọn `webhook_deliveries` cũ (ví dụ > 30 ngày).
+      Đã kiểm (D-51): `worker/cron/index.test.ts` (sửa, xoá, thêm trang mà không có webhook → một lượt cron → danh mục đúng; 12 trang xong trong 2 lượt; GitHub lỗi vẫn dọn D1 và lượt báo lỗi). Chưa kiểm: lịch chạy thật trên Cloudflare (T2.9).
 - [x] **T2.6** API danh mục `GET /api/pages` (lọc theo dự án, loại, trạng thái) dùng chung kiểu với client. #29
       Xong khi: test API xanh; typecheck phía client xanh.
       Đã kiểm: `worker/routes/pages.test.ts` (cần phiên chủ sở hữu → 401; đủ trường, mới cập nhật trước, `private` khi chưa có quyền, trạng thái deploy của phiên bản hiện tại; lọc theo dự án, loại, trạng thái và kết hợp; tham số lạ (kể cả `customer`) bị bỏ qua; giá trị sai → 400; không trả mật khẩu, salt, `cred_version`; trạng thái deploy `pending`/`failed`; `no-store`); `npm run typecheck` xanh với `pagesQuery` trong `src/lib/api.ts` dùng kiểu `CatalogResponse` của `packages/shared`. Review: `code-reviewer` APPROVE; `security-auditor` LOW (đã bỏ lọc theo khách hàng, thêm test không lộ mật khẩu).
 - [x] **T2.7** Màn hình danh mục: tìm kiếm `viFold`, bộ lọc trên URL, thẻ trang, cảnh báo trang cũ (`verifiedAt` > 90 ngày). #31
       Xong khi: e2e trên khung iPhone: gõ "cai dat" thấy trang có tiêu đề "Cài đặt…"; từ mở hub tới mở trang ≤ 10 s.
       Ghi chú (T2.6): dùng `pagesQuery` (cả danh mục, không bộ lọc) và lọc trên máy; bộ lọc trên URL của SPA kiểm bằng zod với `.catch(undefined)` từng trường để bookmark cũ không làm hỏng danh sách; hiện tiêu đề, mô tả, thẻ, khách hàng dạng text (không `dangerouslySetInnerHTML`); link trang chỉ dựng từ `slug`; nhãn loại/trạng thái có giá trị dự phòng.
-      Đã kiểm (D-49): `e2e/catalog.spec.ts` trên Pixel 7 + iPhone 15 (gõ "cai dat" thấy "Cài đặt máy chủ", bấm thẻ tới `/go/cai-dat` dưới 10 s; tìm có/không dấu, đảo thứ tự từ; bộ lọc và câu tìm giữ qua reload; bookmark có giá trị sai vẫn mở danh sách; nhãn mức truy cập, nháp, deploy lỗi, cảnh báo cần kiểm lại; text của `page.json` hiện dạng text, không chạy HTML; danh mục rỗng; lỗi tải có nút Thử lại; mất mạng có thông báo riêng; hết phiên → `/login`; quay lại từ trang vẫn giữ câu tìm; tiêu đề dài không khoảng trắng vẫn xuống dòng; điều khiển ≥ 44 px, không cuộn ngang). Review: `code-reviewer` APPROVE; `ui-reviewer` ở 390×844 và 1280 px, sáng/tối (đã sửa tràn ngang, vòng focus, `h3`, mất mạng, vùng an toàn), `packages/shared` (`matchesSearch`, `isStale`, `parseCatalogSearch`). Trang thật mở được khi có T3.3 (vé chủ sở hữu); e2e giả lập `/go/<slug>`.
-- [ ] **T2.8** PWA cho hub: manifest, icon, service worker app shell, lưu danh mục để xem khi mất mạng.
+      Đã kiểm (D-49): `e2e/catalog.spec.ts` trên Pixel 7 + iPhone 15 (gõ "cai dat" thấy "Cài đặt máy chủ", bấm thẻ tới `/go/cai-dat` dưới 10 s; tìm có/không dấu, đảo thứ tự từ; bộ lọc và câu tìm giữ qua reload; bookmark có giá trị sai vẫn mở danh sách; nhãn mức truy cập, nháp, deploy lỗi, cảnh báo cần kiểm lại; text của `page.json` hiện dạng text, không chạy HTML; danh mục rỗng; lỗi tải có nút Thử lại; mất mạng có thông báo riêng; hết phiên → `/login`; quay lại từ trang vẫn giữ câu tìm; tiêu đề dài không khoảng trắng vẫn xuống dòng; điều khiển ≥ 44 px, không cuộn ngang). Review: `code-reviewer` APPROVE; `ui-reviewer` ở 390×844 và 1280 px, sáng/tối (đã sửa tràn ngang, vòng focus, `h3`, mất mạng, vùng an toàn), `packages/shared` (`matchesSearch`, `isStale`, `parseCatalogSearch`). Mở trang thật từ danh mục: `e2e/fullstack.spec.ts` (T3.3); `e2e/catalog.spec.ts` giả lập `/go/<slug>`.
+- [x] **T2.8** PWA cho hub: manifest, icon, service worker app shell, lưu danh mục để xem khi mất mạng. #34
       Xong khi: e2e kiểm manifest và service worker; ở chế độ offline vẫn thấy danh mục đã lưu.
       Ghi chú (D-47): trước khi có service worker, thêm header chống nhúng khung cho SPA (`X-Frame-Options: DENY`, `frame-ancestors 'none'`); service worker không cache `/api/*` (đã có `Cache-Control: no-store`). Danh mục offline (T2.6): chỉ lưu phản hồi 200 của đúng `/api/pages` (không query string), xoá khi đăng xuất hoặc gặp 401, không lưu `/api/auth/*` hay phản hồi có `Set-Cookie`; ghi thành quyết định mới thay ghi chú "không cache `/api/*`" của D-47.
+      Đã kiểm (D-52): `e2e/pwa.spec.ts` trên bản build production (manifest, icon, header; mở lại khi mất mạng thấy danh mục đã lưu; đăng xuất, 401 xoá bản lưu; không cache `/api/*` khác hay `/go/*`; bản deploy mới thay bản cũ). Chưa kiểm: cài lên màn hình chính trên điện thoại thật, Safari iOS.
 - [ ] **T2.9** Deploy hub lên production lần đầu (cần bạn đồng ý).
       Xong khi: đăng nhập được trên điện thoại tại `docs-hub.<acct>.workers.dev`.
 
@@ -79,56 +81,74 @@
       Xong khi: unit test với HTML có và không có `<head>`, có BOM, file lớn.
       Đã kiểm: `html.test.ts` (có/không `<head>`, BOM, UTF-16, 20 MiB), `prepare-site.test.ts` (404, `spa`, `__hub/`, file lớn đầu cuối); `sync-protocol.test.ts` giữ `SYNC_SCRIPT_PATH === '/' + SYNC_SCRIPT_FILE`; trang 404 đã kiểm ở 390×844 và 1280×800, sáng/tối.
       Việc ghi `data-sync-exclude` từ `page.json` tách thành T5.6.
-- [ ] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`.
+- [x] **T3.2** Middleware 4 mức truy cập + cookie `__Host-dh` + header bảo mật + `access_log`. #35
       Xong khi: ma trận test (4 mức × có/không cookie × cookie sai slug × URL bản deploy cũ) xanh; không có hàng `page_access` thì từ chối (coi là `private`, `cred_version` 1; D-48); cookie mang `cred_version` cũ sau khi trang bị xoá rồi dùng lại slug bị từ chối; `access_log` không chứa query, `ip_hash` là HMAC (D-41); test `_headers` của trang không làm mất header bảo mật, không thay CSP của trang, không lọt `Set-Cookie`/`Access-Control-Allow-*` ở trang không công khai.
-- [ ] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`.
+      Đã kiểm (D-61): `apps/gate/src/server/gate.test.ts` (ma trận trong workerd với D1 và trang do `prepareSite` tạo; bỏ từng phép kiểm slug, hạn, chữ ký thì ma trận đều đỏ), `client-ip.test.ts`, `e2e/gate.spec.ts` qua `wrangler pages dev`. URL bản deploy cũ mới được thử bằng tên host khác, chưa thử với bản deploy thật (T3.6).
+- [x] **T3.3** Vé chủ sở hữu: `hub/go/<slug>` → `/__hub/grant`. #36
       Xong khi: e2e: owner mở trang `private` thành công; dùng lại vé hoặc vé quá 60 s bị từ chối.
       Ghi chú (D-47): `/go/*` không nằm dưới `requireOwner` của `/api/*`; route phải tự kiểm phiên chủ sở hữu, kèm test người chưa đăng nhập không nhận được vé.
-- [ ] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử.
+      Đã kiểm: `apps/hub/worker/gate-flow.test.ts` (hub thật và gate thật trên cùng một D1: từ trang sang hub rồi về đúng đường dẫn; vé dùng lại hoặc quá 60 s bị từ chối; chưa đăng nhập không có vé), `routes/go.test.ts`, `grant.test.ts`, `e2e/gate.spec.ts`.
+- [x] **T3.4** Mật khẩu trang: sinh, đặt, đổi (tăng `cred_version`), form nhập, giới hạn thử. #37
       Xong khi: test: lần sai thứ 6 trong 15 phút bị chặn; đổi mật khẩu thì cookie cũ không còn hiệu lực.
-- [ ] **T3.5** Link chia sẻ có hạn: tạo, liệt kê, thu hồi.
+      Đã kiểm: `gate-flow.test.ts` (mật khẩu đặt ở hub mở được trang; lần thứ 6 bị chặn kể cả khi đúng; đổi mật khẩu thì mật khẩu cũ và cookie cũ bị từ chối), `login.test.ts`, `routes/access.test.ts`, `e2e/access.spec.ts`, `e2e/gate.spec.ts`. CPU của một lần nhập mật khẩu đo ở T3.7 trước khi dùng cho trang thật.
+- [x] **T3.5** Link chia sẻ có hạn: tạo, liệt kê, thu hồi. #38
       Xong khi: e2e: link hết hạn hoặc đã thu hồi bị từ chối; token không xuất hiện trong DB.
-- [ ] **T3.6** Workflow `deploy-pages` trong repo nội dung + `POST /api/deploys`.
+      Đã kiểm: `gate-flow.test.ts` (link tạo ở hub mở được trang tới khi thu hồi hoặc hết hạn), `share-link.test.ts`, `routes/access.test.ts` (D1 chỉ có SHA-256), `e2e/access.spec.ts`, `e2e/gate.spec.ts`.
+- [~] **T3.6** Workflow `deploy-pages` trong repo nội dung + `POST /api/deploys`. #39
       Xong khi: push sửa một trang → bản mới chạy ≤ 3 phút và hub hiện trạng thái `live`; `page.json` sai làm workflow dừng.
       Lưu ý: `sync.js` build bằng `npm run build -w @docs-hub/gate` ra `apps/gate/dist/client/sync.js` (D-45) rồi truyền cho prepare-site.
+      Đã làm: `POST /api/deploys` (`routes/deploys.test.ts`, D-57); workflow nằm ở draft PR của repo nội dung. Còn lại: T1.5, T1.7 và một lần push thật.
 - [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
       Lưu ý: đo cả callback đăng nhập GitHub của hub (11–19 ms trên máy local, D-47) và `GET /api/me`; nếu callback thường gặp lỗi 1102 thì đề xuất cách xử lý.
+      Lưu ý: đo cả thao tác đăng (60 và 500 file), webhook có nhiều trang đổi cùng lúc và sửa thông tin của trang có 500 file. Trên máy local ngày 22/12/2026, khi máy đang chạy chậm hơn bình thường, trung vị của chúng là 10–12 ms JS mỗi thao tác; lượt đo ít nhiễu nhất cùng ngày là 7–11 ms. Vậy các thao tác này sát giới hạn và chỉ số đo trên production mới kết luận được.
+      Lưu ý: kiểm luôn cache của asset server (D-72): mở một file của trang thử, đăng bản không có file đó, file phải trả 404.
       Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
-- [ ] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
+- [x] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
       Xong khi: không còn phát hiện mức cao hoặc nghiêm trọng.
+      Đã kiểm (D-72): không có phát hiện cao hay nghiêm trọng; ba phát hiện mức vừa đã sửa kèm test (`grant.test.ts` và `gate-flow.test.ts`: vé lấy trước khi đăng xuất mọi thiết bị; `gate.test.ts`: file của lần deploy trước, một hàng log mỗi 10 phút; `cron/purge`). Còn lại cho T3.7: xem file đã bỏ khỏi trang có trả 404 trên production không.
 
 ## M4 — Đăng nhanh và phiên bản
 
-- [ ] **T4.1** Màn hình Đăng trang: chọn file/thư mục/.zip, dán HTML, kiểm tra, form thông tin mô tả.
+- [~] **T4.1** Màn hình Đăng trang: chọn file/thư mục/.zip, dán HTML, kiểm tra, form thông tin mô tả. #40
       Xong khi: e2e trên khung iPhone đăng trang mới; đo thủ công trên điện thoại thật từ mở form tới trang chạy ≤ 5 phút.
-- [ ] **T4.2** Chuyển tiếp blob qua hub + tạo commit bằng một tree; xử lý `main` vừa đổi.
+      Đã kiểm phần e2e (D-60): `e2e/publish.spec.ts` trên iPhone 15 và Pixel 7 (dán HTML, một file, nhiều file, thư mục, zip). Còn lại: đo trên điện thoại thật sau T2.9.
+- [x] **T4.2** Chuyển tiếp blob qua hub + tạo commit bằng một tree; xử lý `main` vừa đổi. #41
       Xong khi: test commit 60 file trong một lần đăng mà mỗi request Worker < 50 subrequest; test xung đột HEAD.
-- [ ] **T4.3** Danh sách phiên bản của trang (nguồn, thời gian, trạng thái deploy).
+      Đã kiểm (D-53): `routes/publish.test.ts` (60 file qua `publishPage` thật: mỗi blob 1 lần gọi GitHub, commit 7 lần; `main` đổi giữa chừng; slug vừa bị dùng; mất câu trả lời của GitHub sau khi đã ghi).
+- [x] **T4.3** Danh sách phiên bản của trang (nguồn, thời gian, trạng thái deploy). #42
       Xong khi: e2e hiện đủ phiên bản của trang mẫu có 3 commit.
-- [ ] **T4.4** So sánh hai phiên bản (bỏ data URI, định dạng HTML, diff2html).
+      Đã kiểm: `e2e/versions.spec.ts`, `routes/content.test.ts`.
+- [x] **T4.4** So sánh hai phiên bản (bỏ data URI, định dạng HTML, diff2html). #43
       Xong khi: so sánh file 3,5 MB trên khung iPhone hiển thị trong < 3 s.
-- [ ] **T4.5** Khôi phục phiên bản bằng tree SHA cũ.
+      Đã kiểm (D-54): `e2e/versions.spec.ts` nhóm `large files` (file > 3,5 MB, hơn 5.000 dòng) chặn < 3 s trên khung iPhone 15, không tính thời gian tải qua mạng di động. Khi trang chậm 4 lần, test chỉ chặn < 10 s và Web Worker không bị làm chậm theo, nên chưa kết luận được cho điện thoại yếu (số đo ở D-54).
+- [~] **T4.5** Khôi phục phiên bản bằng tree SHA cũ. #44
       Xong khi: e2e: khôi phục → bản cũ chạy lại, lịch sử có commit `restore`.
-- [ ] **T4.6** Sửa thông tin mô tả, lưu trữ trang, gỡ trang (deploy bản thông báo đã gỡ).
+      Đã kiểm: commit khôi phục có đúng tree cũ (`routes/content.test.ts`), giao diện và trạng thái deploy (`e2e/versions.spec.ts`). Còn lại: bản cũ chạy lại sau một lần deploy thật (T3.6).
+- [~] **T4.6** Sửa thông tin mô tả, lưu trữ trang, gỡ trang (từ D-55 gỡ là một mức truy cập, không deploy bản nào). #45
       Xong khi: trang gỡ trả 410 cho mọi người, kể cả qua URL bản deploy cũ.
-- [ ] **T4.7** Token API (tạo, hiện một lần, thu hồi) + CLI `docs-hub push`.
-      Xong khi: `npx docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối.
+      Đã kiểm: `gate-flow.test.ts` (gỡ ở hub → 410 với mọi người, kể cả chủ sở hữu; đặt trở lại), `gate.test.ts` (mọi loại cookie, mọi đường dẫn, host của bản deploy cũ), `e2e/meta.spec.ts`, `e2e/access.spec.ts`. Còn lại: mở URL bản deploy cũ thật sau T3.6.
+- [~] **T4.7** Token API (tạo, hiện một lần, thu hồi) + CLI `docs-hub push`. #46
+      Xong khi: `npx --no -- docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối. (Lệnh đổi theo D-62: `npx docs-hub` có thể tải nhầm gói trên npm.)
+      Đã kiểm với hub giả (D-58, D-69): `tools/cli/src/bin.test.ts` (tiến trình thật tạo phiên bản mới; token bị từ chối thì không gửi gì), `main.test.ts`, `restore.test.ts`, `routes/tokens.test.ts` và `e2e/settings.spec.ts` (tạo, hiện một lần, thu hồi), `e2e/fullstack.spec.ts` (token đăng được trang tới khi bị thu hồi). Còn lại: hub production và GitHub thật (T2.9).
 
 ## M5 — Dữ liệu ứng dụng
 
 - [x] **T5.1** `sync.js`: ghi nhận localStorage và IndexedDB, tạo snapshot, đẩy khi ẩn trang. #13
       Xong khi: test trên trình duyệt với app mẫu dùng cả hai loại lưu trữ; dữ liệu Blob và Date giữ đúng kiểu.
-- [ ] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản.
+      Đã kiểm (D-45): `e2e/sync-client.spec.ts` (app mẫu dùng cả localStorage và IndexedDB; Blob, Date, typed array, Map, Set giữ đúng kiểu khi giải mã ở trình duyệt khác; đẩy khi ẩn và khi rời trang), `codec.test.ts`, `capture.test.ts`, `collect.test.ts`. E2e này chạy với gate giả `e2e/sync/server.ts`; gate thật ở T5.2.
+- [x] **T5.2** Endpoint gate lưu snapshot dạng chunk, giữ 30 bản. #47
       Xong khi: test snapshot 5 MB ghi và đọc lại đúng checksum; bản thứ 31 đẩy bản cũ nhất ra (cùng chunk của nó); `upload_id` của trang khác bị từ chối (D-41).
       Lưu ý: theo đúng hợp đồng `apps/gate/src/sync-protocol.ts` và ARCHITECTURE §4.6 (D-45); từ chối request thiếu `X-Docs-Hub-Sync` hoặc `Sec-Fetch-Site` khác `same-origin`; chỉ kiểm SHA-256 từng chunk, bỏ trùng theo `checksum`; dùng `upload_id`/`completed_at` của schema v1 cho lượt upload dở dang (D-41); chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi bắt đầu; thay test double `e2e/sync/server.ts` bằng gate thật; `OPTIONS` không trả header `Access-Control-*`, chỉ nhận phiên chủ sở hữu; kiểm `deviceId` là UUID; chốt hạn mức byte mỗi trang để sync không làm đầy D1 của gate, và mã hoá chunk (AES-GCM) hay ghi DECISIONS chấp nhận dữ liệu rõ.
-- [ ] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột.
+      Đã kiểm (D-65): `apps/gate/src/server/sync.test.ts` (5 MB ghi rồi đọc lại đúng từng byte), `sync-upload.test.ts` (bản thứ 31 đẩy bản cũ nhất cùng loại ra, kèm chunk của nó; thứ tự ưu tiên ở D-73; `upload_id` của trang khác bị từ chối; ngân sách, trần mỗi ngày, các lượt chạy cùng lúc), `e2e/gate.spec.ts` (`sync.js` thật đẩy lên gate thật, trên khung Pixel 7). Gate giả `e2e/sync/server.ts` vẫn được giữ cho `sync-client`, `sync-restore` và `sync-double`, vì chúng cần gây lỗi theo ý muốn.
+- [x] **T5.3** Khôi phục trên thiết bị khác và xử lý xung đột. #48
       Xong khi: e2e hai trình duyệt: dữ liệu nhập ở máy A hiện ở máy B; sửa đồng thời thì bản mới hơn thắng, có thông báo, bản thua còn trong lịch sử.
-      Lưu ý: thay chốt chặn `needs-restore` của `sync.js` (T5.1) bằng khôi phục thật (hiện `sync.js` gỡ hết bản vá khi `needs-restore`, cần bật lại sau khi khôi phục); không ghi hay xoá khoá/DB bị loại trừ (`SYNC_DEFAULT_EXCLUDE` + `data-sync-exclude`).
-- [ ] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu.
+      Đã kiểm (D-73): `e2e/gate.spec.ts` "two devices" (hai trình duyệt, gate thật, D1 local) và `e2e/sync-restore.spec.ts` (xung đột, thông báo, khôi phục bị gián đoạn, đồng hồ lệch, trang bị đặt lại, khoá/DB bị loại trừ); bản thua còn tải được: `sync-upload.test.ts` (D1 trong workerd); mô hình nhiều máy `devices.test.ts`. Chưa thử trên điện thoại thật và với bản gần 20 MB (T5.5, T6.3); đồng bộ vẫn tắt ở mọi trang cho tới T5.6.
+- [~] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu. #49
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
+      Đã kiểm (D-66, D-68): `worker/backup/run.test.ts` (repo giả: commit sau khi snapshot đổi, hai bản 20 MB liên tiếp xong dưới 24 giờ), `worker/cron/index.test.ts`, `routes/backup.test.ts`, `e2e/backup.spec.ts` (tải zip, zip thiếu trang). Còn lại: `docs-hub-backup` thật (T1.6) và CPU trên production (T3.7).
 - [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
       Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
-- [ ] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json` (cần chủ duyệt trường mới; ARCHITECTURE §4.6 "Loại trừ"). Phải xong trước khi bật `sync: true` cho bất kỳ trang nào.
+- [ ] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json` (cần chủ duyệt trường mới; ARCHITECTURE §4.6 "Loại trừ"). Đổi danh sách loại trừ thì xoá snapshot cũ của trang, vì chúng còn chứa phần vừa loại trừ. Phải xong trước khi bật `sync: true` cho bất kỳ trang nào.
       Xong khi: unit test `page.json` có và không có trường mới, giá trị được escape trong thuộc tính; e2e `sync.js` bỏ qua đúng khoá/DB được khai báo.
 
 ## M6 — Chuyển 8 trang
@@ -141,6 +161,7 @@
       Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
       Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
 - [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
+      Đã diễn tập trên máy dev (22/12/2026, gate thật, D1 local, Chromium): P2, P4, P5, P6 chạy đúng; P1 và P7 cần sửa service worker và manifest; P3 và P8 còn gọi API của địa chỉ cũ nên cần bạn chọn cách xử lý. Báo cáo nằm trong repo nội dung. Chưa kiểm: Cloudflare thật, iPhone.
       Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.
 - [ ] **T6.4** Đặt mức truy cập cho từng trang.
       Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.
@@ -151,8 +172,9 @@
 
 ## M7 — MCP cho trợ lý AI
 
-- [ ] **T7.1** MCP server stdio `tools/mcp`: `list_pages`, `search_pages`, `get_page`, `publish_page`, `restore_version`, dùng token API.
+- [~] **T7.1** MCP server stdio `tools/mcp`: `list_pages`, `search_pages`, `get_page`, `check_publish`, `publish_page`, `restore_version`, dùng token API. #50
       Xong khi: Claude Code gọi `publish_page` tạo được phiên bản mới của trang thử.
+      Đã kiểm với hub giả (D-58, D-69): `tools/mcp/src/server.test.ts` chạy server thật qua stdio với cả hai kiểu giao thức (đăng, từ chối khi cờ sai, khôi phục), `protocol.test.ts`. Còn lại: gọi từ Claude Code vào hub thật (T2.9).
 
 ## Sau MVP
 

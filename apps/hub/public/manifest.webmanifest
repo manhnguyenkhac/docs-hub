@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "docs-hub – Trang và tài liệu của tôi",
+  "short_name": "docs-hub",
+  "description": "Tìm, mở và quản lý các trang HTML của bạn.",
+  "lang": "vi",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1f2937",
+  "background_color": "#1f2937",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

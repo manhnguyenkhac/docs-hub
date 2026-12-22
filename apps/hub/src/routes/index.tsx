@@ -6,28 +6,31 @@ import {
   PAGE_STATUSES,
   PAGE_TYPES,
   parseCatalogSearch,
+  STATUS_LABELS,
+  TYPE_LABELS,
 } from '@docs-hub/shared'
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
-import { LogOut, Search } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { cn } from 'cn'
+import { LogOut, Search, Settings, Upload } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { PageCard } from '@/components/page-card'
-import { Button } from '@/components/ui/button'
-import { ApiError, meQuery, pagesQuery, signOut } from '@/lib/api'
-import { label, STATUS_LABELS, TYPE_LABELS } from '@/lib/catalog-labels'
+import { SavedCopyNotice } from '@/components/saved-copy-notice'
+import { Screen } from '@/components/screen'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { ApiError, meQuery, pagesQuery, request, signOut } from '@/lib/api'
+import { answerLost, errorText, isOffline, NotSent, OutcomeUnknown } from '@/lib/api-access'
+import { label } from '@/lib/catalog-labels'
+import { rememberCatalogSearch } from '@/lib/catalog-memory'
+import { ensureOwner } from '@/lib/guard'
+import { useOpenGuard } from '@/lib/open-guard'
+import { forgetSavedCatalog } from '@/lib/saved-catalog'
+import { useDocumentTitle } from '@/lib/use-document-title'
 
 export const Route = createFileRoute('/')({
   validateSearch: (search: Record<string, unknown>): CatalogSearch => parseCatalogSearch(search),
-  beforeLoad: async ({ context }) => {
-    try {
-      await context.queryClient.ensureQueryData(meQuery)
-    } catch (error) {
-      // Signed out (401) or sign-in not configured yet (503): the login page explains what to do.
-      if (error instanceof ApiError && (error.status === 401 || error.status === 503)) throw redirect({ to: '/login' })
-      throw error
-    }
-  },
+  beforeLoad: ({ context }) => ensureOwner(context.queryClient),
   component: CatalogScreen,
 })
 
@@ -46,10 +49,13 @@ function filterPages(pages: CatalogPage[], search: CatalogSearch, query: string)
 }
 
 function CatalogScreen() {
+  useDocumentTitle()
   const search = Route.useSearch()
   const navigate = useNavigate({ from: '/' })
   const queryClient = useQueryClient()
   const pages = useQuery(pagesQuery)
+  const open = useOpenGuard()
+  useEffect(() => rememberCatalogSearch(search), [search])
   const [query, setQuery] = useState(search.q ?? '')
   // The staleness clock is read once per visit: a day boundary passing while the screen is open does not matter.
   const [now] = useState(() => Date.now())
@@ -95,9 +101,11 @@ function CatalogScreen() {
   }
   const sessionEnded = pages.error instanceof ApiError && pages.error.status === 401
   const offline = pages.error instanceof TypeError || (pages.isError && !navigator.onLine)
+  /** A refresh failed: the list loaded before stays, marked as possibly old. */
+  const refreshFailed = pages.isError && pages.data !== undefined && !sessionEnded
 
   return (
-    <main className="mx-auto max-w-2xl pt-4 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(2.5rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]">
+    <Screen>
       <CatalogHeader />
       <search className="mt-4 block">
         <SearchBox value={query} onChange={setQuery} />
@@ -138,9 +146,45 @@ function CatalogScreen() {
             {all ? (filtered ? `${visible.length} / ${all.length} trang` : `${all.length} trang`) : ''}
           </p>
         </div>
+        <SavedCopyNotice
+          savedAt={pages.data?.savedAt}
+          onRetry={() => void pages.refetch()}
+          retrying={pages.isFetching}
+          className="mt-1"
+        />
+        <ErrorAlert message={open.message} className="mt-1 empty:mt-0" />
+        {/* Only below a list that was loaded: without one, CatalogBody says what went wrong. */}
+        {pages.data && (
+          <ErrorAlert
+            message={
+              !refreshFailed
+                ? null
+                : offline
+                  ? 'Không có kết nối mạng nên danh mục chưa được làm mới. Danh sách dưới đây có thể đã cũ.'
+                  : 'Không làm mới được danh mục. Danh sách dưới đây có thể đã cũ.'
+            }
+            className="mt-1 empty:mt-0"
+          />
+        )}
+        {refreshFailed && (
+          <Button
+            variant="outline"
+            className="mt-2 min-h-11 px-4"
+            disabled={pages.isFetching}
+            onClick={() => void pages.refetch()}
+          >
+            Thử lại
+          </Button>
+        )}
         <CatalogBody
           state={
-            pages.isPending || sessionEnded ? 'loading' : pages.isError ? (offline ? 'offline' : 'error') : 'ready'
+            pages.isPending || sessionEnded
+              ? 'loading'
+              : pages.isError && !pages.data
+                ? offline
+                  ? 'offline'
+                  : 'error'
+                : 'ready'
           }
           onRetry={() => void pages.refetch()}
           retrying={pages.isFetching}
@@ -149,7 +193,8 @@ function CatalogScreen() {
           filtered={filtered}
           onClear={clearFilters}
         >
-          <ul className="mt-3 flex min-w-0 flex-col gap-3">
+          {/* Each card opens its page through /go/: offline that would end on the browser's error page. */}
+          <ul className="mt-3 flex min-w-0 flex-col gap-3" onClickCapture={open.guard}>
             {visible.map((page) => (
               <li key={page.slug} className="min-w-0">
                 <PageCard page={page} stale={isStale(page.verifiedAt, now)} />
@@ -158,16 +203,36 @@ function CatalogScreen() {
           </ul>
         </CatalogBody>
       </section>
-    </main>
+    </Screen>
   )
 }
 
 function CatalogHeader() {
-  const { data: me } = useSuspenseQuery(meQuery)
+  // No suspense: offline there is no answer, and the header must still show.
+  const { data: me } = useQuery(meQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const leave = useMutation({
-    mutationFn: signOut,
+    mutationFn: async () => {
+      if (isOffline()) {
+        // Nothing can be sent, but the owner asked to leave this device: the saved catalog goes all the same.
+        await forgetSavedCatalog()
+        throw new NotSent()
+      }
+      try {
+        await signOut()
+      } catch (error) {
+        if (!answerLost(error)) throw error
+        // The answer was lost: the sign-out went through when the hub no longer knows this device.
+        const signedIn = await request('/api/me').then(
+          () => true,
+          (failure) => (failure instanceof ApiError && failure.status === 401 ? false : null),
+        )
+        if (signedIn === null) throw new OutcomeUnknown(false, error)
+        // Not signed out: say so, not "no network" (the hub just answered).
+        if (signedIn) throw new Error('Still signed in', { cause: error })
+      }
+    },
     onSuccess: async () => {
       queryClient.removeQueries({ queryKey: meQuery.queryKey })
       queryClient.removeQueries({ queryKey: pagesQuery.queryKey })
@@ -177,21 +242,44 @@ function CatalogHeader() {
 
   return (
     <header>
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">docs-hub</h1>
-        <Button
-          variant="outline"
-          className="h-11 px-4"
-          disabled={leave.isPending}
-          onClick={() => leave.mutate()}
-          title={me.name}
-        >
-          <LogOut aria-hidden="true" />
-          Đăng xuất
-        </Button>
+      {/* One line from 360 px on; on a narrower screen the buttons go under the title. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <h1 className="whitespace-nowrap font-semibold text-xl sm:text-2xl">docs-hub</h1>
+        <nav aria-label="Chính" className="flex flex-wrap items-center sm:gap-1">
+          <Link to="/publish" className={cn(buttonVariants(), 'min-h-11 px-3 sm:px-4')}>
+            <Upload aria-hidden="true" />
+            Đăng trang
+          </Link>
+          <Link
+            to="/settings"
+            aria-label="Cài đặt"
+            className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'size-11')}
+          >
+            <Settings aria-hidden="true" />
+          </Link>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11"
+            aria-label="Đăng xuất"
+            disabled={leave.isPending}
+            onClick={() => leave.mutate()}
+            title={me && `Đăng xuất ${me.name}`}
+          >
+            <LogOut aria-hidden="true" />
+          </Button>
+        </nav>
       </div>
       <ErrorAlert
-        message={leave.isError ? 'Không đăng xuất được. Vui lòng thử lại.' : null}
+        message={
+          !leave.isError
+            ? null
+            : leave.error instanceof NotSent
+              ? 'Không có kết nối mạng, chưa gửi gì nên chưa đăng xuất được. Kiểm tra mạng rồi thử lại.'
+              : leave.error instanceof OutcomeUnknown
+                ? 'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ đã đăng xuất chưa. Đăng xuất lại cũng an toàn.'
+                : errorText(leave.error, 'Không đăng xuất được.')
+        }
         className="mt-4 empty:mt-0"
       />
     </header>
@@ -298,7 +386,7 @@ function CatalogBody({
               : 'Không tải được danh mục. Vui lòng thử lại.'
           }
         />
-        <Button variant="outline" className="mt-3 h-11 px-4" disabled={retrying} onClick={onRetry}>
+        <Button variant="outline" className="mt-3 min-h-11 px-4" disabled={retrying} onClick={onRetry}>
           Thử lại
         </Button>
       </div>
@@ -318,7 +406,7 @@ function CatalogBody({
     return (
       <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
         <p className="font-medium">Không có trang nào khớp.</p>
-        <Button variant="outline" className="mt-3 h-11 px-4" onClick={onClear}>
+        <Button variant="outline" className="mt-3 min-h-11 px-4" onClick={onClear}>
           Xoá bộ lọc
         </Button>
       </div>
@@ -329,7 +417,7 @@ function CatalogBody({
       {children}
       {filtered && (
         <div className="mt-4 flex justify-center">
-          <Button variant="ghost" className="h-11 px-4" onClick={onClear}>
+          <Button variant="ghost" className="min-h-11 px-4" onClick={onClear}>
             Xoá bộ lọc
           </Button>
         </div>

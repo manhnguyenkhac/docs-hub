@@ -5,6 +5,8 @@ import { isRetryableStatus, type SyncState } from './transport'
 
 export interface ConnectDeps {
   fetchState(): Promise<{ status: number; state: SyncState | null }>
+  /** The gate did not answer (network error or 5xx); it is asked again later. */
+  offline(): void
   /** The gate answered 200 with `enabled: true`. */
   enable(state: SyncState): Promise<void>
   /** Any other answer: sync is off for this page session. */
@@ -24,6 +26,7 @@ export async function connect(deps: ConnectDeps): Promise<void> {
   const { status, state } = await deps.fetchState()
   if (deps.stopped()) return
   if (isRetryableStatus(status)) {
+    deps.offline()
     // Network error or 5xx: try again when the browser is back online, or in a minute, whichever comes first.
     let timer: ReturnType<typeof setTimeout> | undefined
     const retry = () => {

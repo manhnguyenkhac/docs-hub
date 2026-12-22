@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { type Browser, chromium, devices, type Route } from '@playwright/test'
+import { type Browser, chromium, devices, type Request, type Route } from '@playwright/test'
 import { isMain, resolveArgPath, resolveOutsideRepo } from './cli.ts'
 import { isApiPath } from './extract.ts'
 import { createStaticServer } from './serve.ts'
@@ -47,6 +47,8 @@ const VIEWPORTS = [
 const PAGE_NAME = /^[A-Za-z0-9_-]{1,40}$/
 /** Chromium gives up after 20 redirects; a longer chain is not walked, it fails. */
 const MAX_REDIRECTS = 20
+/** How much longer than usual a page may take until its requests are decided. A page that polls never gets there. */
+const MAX_SETTLE_MS = 15_000
 /** The statuses Chromium follows; any other 3xx is a final response. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
@@ -102,7 +104,8 @@ async function capture(browser: Browser, url: string, viewport: (typeof VIEWPORT
   }
   // Installed before the first page opens. Routing every request also matters because Playwright answers CORS
   // preflights itself once any route exists: only an abort here keeps a cross-origin write from reaching a server.
-  await context.route('**/*', async (route, request) => {
+  let undecided = 0
+  const decide = async (route: Route, request: Request) => {
     const method = request.method()
     if (isBlockedRequest(method, request.url())) return block(route, method, request.url())
     // Playwright routes only the first URL of a redirect chain and lets the browser follow the later hops itself,
@@ -128,6 +131,14 @@ async function capture(browser: Browser, url: string, viewport: (typeof VIEWPORT
       return route.fulfill({ response: first, headers })
     } catch {
       return route.abort()
+    }
+  }
+  await context.route('**/*', async (route, request) => {
+    undecided++
+    try {
+      await decide(route, request)
+    } finally {
+      undecided--
     }
   })
   // A routed WebSocket that never calls connectToServer() does not reach the server.
@@ -175,6 +186,8 @@ async function capture(browser: Browser, url: string, viewport: (typeof VIEWPORT
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 60_000 })
     await page.waitForTimeout(1500)
+    // On a busy computer a redirect chain can take longer, and its failure would be missing from the report.
+    for (let waited = 0; undecided > 0 && waited < MAX_SETTLE_MS; waited += 100) await page.waitForTimeout(100)
     // biome-ignore lint/performance/useDomNodeTextContent: compare what users see; textContent includes hidden text and scripts
     text = normalizeText(await page.evaluate(() => document.body?.innerText ?? ''))
     await page.screenshot({ path: file })

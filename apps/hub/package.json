@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "node --disable-warning=ExperimentalWarning scripts/demo.mjs",
     "build": "vite build",
     "typecheck": "wrangler types && tsc -b",
     "preview": "npm run build && vite preview",

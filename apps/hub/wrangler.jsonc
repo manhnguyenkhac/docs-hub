@@ -8,6 +8,11 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/go/*"]
   },
+  // Every 15 minutes: reconciles the catalog and purges expired rows. Every 5 minutes: the backup, one chunk per run. The
+  // steps are chosen by these exact expressions (CRON_STEPS in worker/cron, docs/ARCHITECTURE.md §4.4, §4.8).
+  "triggers": {
+    "crons": ["*/15 * * * *", "*/5 * * * *"]
+  },
   // D1 database (docs/ARCHITECTURE.md §5). database_id is a placeholder until task T1.7 creates the real database;
   // local commands (`npm run db:migrate:local`, `npm run dev`, tests) do not need the real id.
   "d1_databases": [
@@ -18,6 +23,8 @@
       "migrations_dir": "../../packages/db/migrations"
     }
   ],
+  // One address only: every uploaded version would otherwise answer on an address of its own, an old one included.
+  "preview_urls": false,
   "observability": {
     "enabled": true
   },

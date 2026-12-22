@@ -1,8 +1,8 @@
 // Allowed values of the enum-like TEXT columns (docs/ARCHITECTURE.md §5). They are checked in TypeScript and with
 // zod at the boundary, never with SQL CHECK constraints (D-41). No drizzle import: drizzle-kit loads this file.
 
-/** Access level of a page (`page_access.visibility`, D-20). */
-export const PAGE_VISIBILITIES = ['private', 'password', 'link', 'public'] as const
+/** Access level of a page (`page_access.visibility`, D-20); `gone` is a page taken down: the gate answers 410 (T4.6). */
+export const PAGE_VISIBILITIES = ['private', 'password', 'link', 'public', 'gone'] as const
 export type PageVisibility = (typeof PAGE_VISIBILITIES)[number]
 
 /** Where a page version came from (`page_versions.source`). */

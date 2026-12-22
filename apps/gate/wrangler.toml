@@ -1,6 +1,23 @@
 # Cloudflare Pages project serving every page as a branch alias (docs/ARCHITECTURE.md §4.3, §4.5).
 # The final project name is chosen in task T1.7 (it must be globally unique on pages.dev).
+#
+# Secrets are not listed here: GRANT_SECRET and PASSWORD_PEPPER (the same values as the hub), COOKIE_SECRET and
+# HUB_URL (the hub's origin). The gate refuses every request while one is missing. Branch aliases are Pages *preview*
+# deployments, so every secret is set for the preview environment too. Set them with `npm run setup -- secrets`
+# (docs/SETUP.md), never by hand: three of them must equal the hub's.
+#
+# Not settable here either: Pages serves the files WITHOUT the gate when the daily Functions quota is used up, unless
+# the project fails closed. The default is open, separately for each environment, so T1.7 must set
+# deployment_configs.preview.fail_open and deployment_configs.production.fail_open to false and read them back.
 name = "docs-hub-pages"
 pages_build_output_dir = "./site"
 compatibility_date = "2026-11-29"
 compatibility_flags = ["nodejs_compat"]
+
+# The hub's database, in production and preview deployments alike. database_id is the same placeholder as in
+# apps/hub/wrangler.jsonc until T1.7; migrations are applied from the hub.
+[[d1_databases]]
+binding = "DB"
+database_name = "docs-hub-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../packages/db/migrations"

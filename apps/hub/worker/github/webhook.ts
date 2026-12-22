@@ -39,7 +39,7 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
   return isolateKey.key
 }
 
-function hexToBytes(hex: string): Uint8Array {
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(hex.length / 2)
   for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
   return bytes
@@ -56,5 +56,5 @@ export async function verifyWebhookSignature(
 ): Promise<boolean> {
   const hex = /^sha256=([0-9a-f]{64})$/i.exec(header ?? '')?.[1]
   if (!hex) return false
-  return crypto.subtle.verify('HMAC', await hmacKey(secret), hexToBytes(hex), body)
+  return crypto.subtle.verify('HMAC', await hmacKey(secret), hexToBytes(hex), body as BufferSource)
 }

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { KvCache } from '../lib/kv-cache.ts'
 import { deriveSealKey, seal, unseal } from '../lib/seal.ts'
 import { createAppJwt, decodeAppPrivateKeyPem, importAppPrivateKey } from './app-jwt.ts'
-import { GitHubApiError } from './errors.ts'
+import { GitHubApiError, gitHubError } from './errors.ts'
 
 // GitHub App client for the hub Worker (D-09, D-44). Installation tokens are looked up in
 // isolate memory, then in the KvCache (D1 kv_cache, sealed with AES-GCM), then minted.
@@ -147,10 +147,7 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
         },
       },
     )
-    if (res.status !== 201) {
-      await res.body?.cancel()
-      throw new GitHubApiError(res.status, `GitHub ${MINT_ENDPOINT} returned ${res.status}`)
-    }
+    if (res.status !== 201) throw await gitHubError(res, MINT_ENDPOINT, now())
     const parsed = MintResponseSchema.safeParse(parseJson(await res.text()))
     if (!parsed.success) {
       throw new GitHubApiError(res.status, `GitHub ${MINT_ENDPOINT} returned an unexpected body`)

@@ -108,13 +108,13 @@ export const pages = sqliteTable('pages', {
   entry: text('entry').notNull().default('index.html'),
   spa: integer('spa', { mode: 'boolean' }).notNull().default(false),
   sync: integer('sync', { mode: 'boolean' }).notNull().default(false),
-  /** `page_versions.id` of the deploy being served (no foreign key, D-41). */
+  /** `page_versions.id` of the newest commit seen on `main` (no foreign key, D-41). */
   currentVersionId: integer('current_version_id'),
   updatedAt: updatedAt(),
 })
 
 /**
- * Access rule of a page (D-20). Never exported to Git.
+ * Access rule of a page (D-20). The daily access.json of the backup has the level, never hashes or tokens (D-68).
  * A page without a row here is private: readers must fail closed and never treat a missing row as open (D-41).
  */
 export const pageAccess = sqliteTable('page_access', {
@@ -171,7 +171,10 @@ export const usedGrants = sqliteTable('used_grants', {
   expiresAt: instant('expires_at').notNull(),
 })
 
-/** Fixed-window counters, e.g. password attempts per (slug, IP hash). */
+/**
+ * Fixed-window counters, e.g. password attempts per (slug, IP hash). `sync:day` counts the chunks stored in a UTC day;
+ * the cron must keep a row for at least a day after `window_start`.
+ */
 export const rateLimits = sqliteTable('rate_limits', {
   key: text('key').primaryKey(),
   windowStart: instant('window_start').notNull(),
@@ -226,13 +229,15 @@ export const syncSnapshots = sqliteTable(
     /** SHA-256 hex of the whole payload, computed by the client (dedup and restore check). */
     checksum: text('checksum').notNull(),
     chunkCount: integer('chunk_count').notNull(),
-    /** When the client took the snapshot (client clock); the newer one wins a conflict. */
+    /** When the owner last changed the data, never later than the gate's clock allows; the newer one wins a conflict. */
     createdAt: instant('created_at').notNull(),
     /** When the gate stored the first chunk (server clock), to drop abandoned uploads. */
     receivedAt: instant('received_at').notNull().default(nowMs),
     /** When the gate stored the last chunk (server clock); NULL while the upload is unfinished. */
     completedAt: instant('completed_at'),
     backedUpAt: instant('backed_up_at'),
+    /** It holds a change the owner made; the others, with only what the app wrote by itself, are pruned first. */
+    edited: integer('edited', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     uniqueIndex('sync_snapshots_slug_upload_uq').on(t.slug, t.uploadId),
@@ -240,7 +245,7 @@ export const syncSnapshots = sqliteTable(
   ],
 )
 
-/** Payload of a snapshot, split on UTF-8 boundaries into chunks of at most 1.9 MB. */
+/** Payload of a snapshot, split on UTF-8 boundaries into chunks of at most 250,000 bytes (one gate request each). */
 export const syncChunks = sqliteTable(
   'sync_chunks',
   {
@@ -253,7 +258,7 @@ export const syncChunks = sqliteTable(
 
 // --- Hub internals ---
 
-/** GitHub webhook deliveries already seen (`X-GitHub-Delivery`), so a redelivery is not processed twice. */
+/** GitHub webhook deliveries already seen, by the signature of their body (D-48): a redelivery is not processed twice. */
 export const webhookDeliveries = sqliteTable('webhook_deliveries', {
   deliveryId: text('delivery_id').primaryKey(),
   event: text('event').notNull(),

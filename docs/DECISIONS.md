@@ -421,7 +421,7 @@
 - **Theo dõi:**
   - `validateUserInfo` là API mới của 1.7 (mã nguồn có TODO đổi tên). Nếu một bản nâng cấp bỏ nó, test "người lạ bị từ chối" sẽ đỏ, và middleware vẫn trả 401 cho phiên không phải chủ.
   - Mất hàng `account` mà còn hàng `user` thì đăng nhập báo `account_not_linked`. Cách sửa: xoá hàng `user` (xoá theo cascade), rồi đăng nhập lại.
-  - Thu hồi phiên khẩn cấp (mất máy, lộ cookie): chưa có nút "đăng xuất mọi nơi". Đổi `BETTER_AUTH_SECRET` làm mọi cookie mất hiệu lực ngay, hoặc xoá các dòng `session` (cần chủ sở hữu đồng ý). Đăng xuất vẫn xoá cookie trên trình duyệt kể cả khi D1 lỗi, nên dòng phiên có thể còn tới khi hết hạn.
+  - (Thay thế bởi D-55) Thu hồi phiên khẩn cấp (mất máy, lộ cookie): chưa có nút "đăng xuất mọi nơi". Đổi `BETTER_AUTH_SECRET` làm mọi cookie mất hiệu lực ngay, hoặc xoá các dòng `session` (cần chủ sở hữu đồng ý). Đăng xuất vẫn xoá cookie trên trình duyệt kể cả khi D1 lỗi, nên dòng phiên có thể còn tới khi hết hạn.
   - `/go/*` đi qua Worker (`run_worker_first`) nhưng không nằm dưới `requireOwner`: T3.3 phải tự kiểm phiên chủ sở hữu, kèm test người chưa đăng nhập không nhận được vé.
   - Header chống nhúng khung (`X-Frame-Options: DENY`, `frame-ancestors 'none'`) cho SPA: thêm trước T2.8. Hiện cookie `SameSite=Lax` không được gửi trong khung khác site.
 - **Lý do:** đúng D-19 và D-41, không thêm thư viện, không cần migration. Danh sách cho phép (endpoint, route công khai) không để lọt endpoint mới khi nâng cấp Better Auth. Bỏ email thật và token nghĩa là D1 bị lộ cũng không lộ gì dùng được.
@@ -500,3 +500,376 @@
 - **Theo dõi:** `minisearch` vẫn nằm trong `apps/hub/package.json` từ T0.2 nhưng không dùng; gỡ cần chủ sở hữu đồng ý. Khi cần tìm mờ hoặc xếp hạng thì dùng lại MiniSearch trên `searchText`.
 - **Đã loại:** MiniSearch ngay từ đầu (thêm độ phức tạp, chưa cần); lọc phía server (tên khách hàng vào URL và log, T2.6).
 - Thay thế phần MiniSearch của D-23; phần diff, diff2html, fflate của D-23 giữ nguyên.
+
+### D-50 · Gom M2–M4 vào một nhánh, một pull request (13/12/2026)
+
+- **Bối cảnh:** 18 task của M2–M4 và T7.1 đụng chung nhiều file (`worker/index.ts`, `lib/api.ts`, đối soát, schema dùng chung). Mỗi task một PR nghĩa là PR sau luôn phải chờ chủ sở hữu merge PR trước, hoặc gặp xung đột sau mỗi lần squash merge (đã xảy ra ở T2.7).
+- **Lựa chọn:** một commit nền chứa hợp đồng dùng chung và khung màn hình, các phần làm song song ở nhánh con, gộp lại thành một nhánh và **một PR** đóng nhiều issue. Chỉ áp dụng cho đợt này; task lẻ sau đó vẫn một PR mỗi task.
+- Hợp đồng nằm ở `packages/shared/src/`:
+  - `gate.ts` (xuất riêng ở `@docs-hub/shared/gate`, không kéo theo zod): vé, mật khẩu, token, chuỗi đường dẫn giữa hub và gate. Vé là JWT HS256 tự viết bằng WebCrypto: chỉ một thuật toán, `alg` cố định, `aud` = slug, sống 60 s, `jti` ngẫu nhiên.
+  - `access.ts`, `tokens.ts`, `deploys.ts`, `versions.ts`, `publish.ts`: schema zod của từng API.
+  - `site-check.ts`, `publish-client.ts`: luật `site/` và cách gửi một lần đăng, dùng chung cho SPA, CLI và MCP.
+- **Lý do:** chủ sở hữu merge một lần; hub, gate, SPA và CLI không thể lệch hợp đồng vì cùng import một file.
+- **Đã loại:** chuỗi PR chồng nhau (squash merge làm PR sau xung đột); thư viện JWT (thêm phụ thuộc cho khoảng 60 dòng mã).
+
+### D-51 · Cron 15 phút (T2.5, 13/12/2026)
+
+- **Trạng thái:** lịch chạy và danh sách bước được thay thế bởi D-68 (hai lịch, `CRON_STEPS`). Thời hạn giữ hàng `denied` ở D-64, việc dọn lượt đồng bộ dở dang ở D-65.
+- **Bối cảnh:** GitHub không gửi lại webhook lỗi; D1 có các bảng chỉ tăng (`webhook_deliveries`, `used_grants`, `rate_limits`, `access_log`, `kv_cache`).
+- **Lựa chọn:**
+  - `triggers.crons: ["*/15 * * * *"]`. Worker xuất `{ fetch, scheduled }`; `scheduled` gọi `runCron` (`worker/cron/index.ts`), chạy lần lượt danh sách `STEPS`. Bước lỗi không chặn bước sau; cuối lượt ném lỗi nêu tên bước hỏng để Cloudflare đánh dấu lượt đó.
+  - Bước đối soát dùng nguyên `reconcileCatalog` của webhook (D-48). GitHub App chưa cấu hình thì bỏ qua, log mức `warn`.
+  - Bước dọn xoá trong một batch, mỗi bảng tối đa 500 hàng mỗi lượt: `webhook_deliveries` > 30 ngày, `kv_cache` hết hạn (NULL được giữ), `used_grants` hết hạn > 1 giờ (phòng đồng hồ lệch), `rate_limits` > 1 ngày, `access_log` > 180 ngày.
+  - Log: lỗi GitHub ghi endpoint và mã trạng thái; lỗi khác chỉ ghi tên, vì thông báo lỗi D1 có thể chứa tham số.
+- **Không đổi phiên bản `pending` lâu thành `failed`** (khác ghi chú cũ ở ARCHITECTURE §4.4): `pending` chỉ có nghĩa là hub chưa nhận được báo cáo; trang có thể vẫn đang chạy. Ghi `failed` là khẳng định điều hub không biết.
+- **Đã loại:** hỏi API Actions để tìm phiên bản kẹt (thêm lần gọi GitHub và CPU mỗi lượt, trong khi workflow tự báo).
+- **Theo dõi:** lượt đủ 10 trang chưa chứng minh được là dưới 10 ms (đo lúc máy quá tải); đo lại ở T3.7.
+
+### D-52 · PWA của hub (T2.8, 13/12/2026)
+
+- **Bối cảnh:** hub phải mở được và xem được danh mục khi mất mạng; D-47 yêu cầu service worker không cache `/api/*`.
+- **Lựa chọn:**
+  - Service worker (`src/sw.ts`, `vite-plugin-pwa` chế độ `injectManifest`) chỉ giữ app shell, không bao giờ trả lời hay lưu `/api/*` và `/go/*`. Điều hướng luôn ưu tiên mạng, shell đã lưu chỉ dùng khi mất mạng, nên không kẹt bản cũ.
+  - Danh mục offline do SPA lưu (`src/lib/saved-catalog.ts`, Cache Storage): chỉ body của `GET /api/pages` trả 200, không kèm header nào của phản hồi (có thể có cookie gia hạn phiên). Xoá khi đăng xuất (kể cả đăng xuất lỗi) và khi bất kỳ lời gọi API nào trả 401.
+  - TanStack Query dùng `networkMode: 'always'`: mất mạng thì thay đổi lỗi ngay, không treo rồi tự gửi muộn (một lần đổi quyền gửi muộn là nguy hiểm).
+  - `public/_headers`: `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: same-origin` và CSP `script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` cho file tĩnh. Màn hình so sánh chèn HTML dựng từ nội dung trang (D-54), nên script lạ phải bị chặn kể cả khi phần escape có lỗi.
+  - Cài shell là tất cả hoặc không; kiểm `Content-Type` vì Cloudflare trả `index.html` với mã 200 cho file không tồn tại.
+- **Đã loại:** service worker giữ danh mục (nó không biết lúc nào đăng xuất); shell ưu tiên cache (nhanh hơn một lượt mạng nhưng có thể kẹt bản cũ); import thẳng workbox (chỉ là phụ thuộc gián tiếp).
+- **Theo dõi:**
+  - Máy mất mạng vẫn xem được bản lưu dù phiên đã hết hạn trên máy chủ; bản lưu bị xoá ở lần có mạng kế tiếp.
+  - Muốn gỡ service worker phải phát hành một `/sw.js` tự huỷ, không chỉ xoá file.
+  - Chưa thử trên điện thoại thật và Safari.
+
+### D-53 · Ghi nội dung từ hub (T4.2 và API của T4.3–T4.6, 13/12/2026)
+
+- **Bối cảnh:** đăng trang, sửa `page.json` và khôi phục đều phải thành commit trên `main` của repo nội dung, trong 10 ms CPU và 50 subrequest, trong khi máy khác có thể push cùng lúc.
+- **Lựa chọn:**
+  - **Một đường ghi duy nhất** `commitPage` (`worker/content/commit-page.ts`): đọc HEAD → kiểm điều kiện trên HEAD đó → tạo tree → tạo commit → đẩy `main` không `force`. `main` vừa đổi thì làm lại trên HEAD mới, tối đa 3 vòng, sau đó 409 `head_moved`. `main` từ chối mà HEAD không đổi (luật bảo vệ nhánh) là 409 `commit_refused`: chưa có gì được ghi và thử lại vô ích.
+  - Điều kiện `baseTree` so tree của riêng thư mục trang, nên push vào trang khác không làm hỏng lượt đăng. `site/` được thay nguyên cây. Nội dung không đổi thì không tạo commit rỗng.
+  - Blob đi thẳng qua Worker (`FixedLengthStream`), mỗi file một request, ≤ 25 MiB; tải về luôn là `application/octet-stream` + `attachment` + `nosniff`, nên không chạy được trong origin của hub.
+  - Mất câu trả lời của GitHub đúng lúc đẩy `main` (lỗi mạng, 5xx): hub đọc lại `main`, thấy commit của mình thì coi là xong, để người đăng không thử lại và gặp "địa chỉ đã được dùng".
+  - Đối soát đọc danh mục **trước** khi đọc HEAD: trang hub vừa đăng xen giữa hai lần đọc không bị coi là trang đã xoá.
+  - Danh mục được ghi ngay sau khi `main` đổi (`recordHubCommit`); ghi hỏng chỉ log, vì commit đã có thật và webhook, cron sẽ ghi bù. Con trỏ `catalog:content-head` bị xoá để lượt đối soát kế tiếp so lại toàn bộ.
+  - Commit của hub có trailer `Docs-Hub-Source: hub`; đối soát đọc trailer để ghi `source`. Lời nhắn bị ép về một dòng và `[skip ci]` được đổi thành `(skip ci)` (nếu không Actions bỏ qua deploy).
+  - Đổi `customer`, hoặc tạo trang mới trên slug còn hàng cũ, đặt quyền về `private` ngay lúc ghi (cùng luật với D-41, D-48). Riêng việc đổi `customer`: từ D-67 hub hỏi trước.
+  - Danh sách phiên bản lấy từ lịch sử commit trên GitHub, D1 chỉ bổ sung trạng thái deploy. Khôi phục chỉ nhận commit là tổ tiên của `main`, và trỏ `pages/<slug>` về tree SHA cũ.
+  - **Tối đa 500 file mỗi lần đăng** từ hub, CLI hoặc MCP (`PUBLISH_MAX_FILES`): kiểm danh sách 1.000 file đã tốn khoảng 2,3 ms CPU, và GitHub giới hạn khoảng 80 lượt tạo nội dung mỗi phút, 500 mỗi giờ. Trang lớn hơn dùng `git push`.
+- **Lý do:** một chỗ duy nhất giữ luật chống ghi đè và đặt lại quyền; Worker không giữ file trong bộ nhớ.
+- **Đã loại:** đẩy `main` bằng `force`; Contents API (mỗi file một commit); để trình duyệt tự dựng tree (phải giao token GitHub cho trình duyệt); nhận commit của hub bằng tên tác giả.
+- **Theo dõi:** chưa ghi lên GitHub thật lần nào; CPU chưa đo được lúc máy rảnh; trang có `page.json` hỏng phải sửa bằng `git push`; slug đã xoá rồi dùng lại thì danh sách phiên bản gồm cả commit của trang cũ (khôi phục một bản của khách hàng khác sẽ đặt quyền về `private`).
+
+### D-54 · So sánh và khôi phục phiên bản trên trình duyệt (T4.3–T4.5, 13/12/2026)
+
+- **Bối cảnh:** D-14 và D-23 đã chọn diff trên trình duyệt. Trang HTML tự chứa có dòng dài hàng trăm nghìn ký tự và ảnh base64; nội dung trang là dữ liệu không tin cậy.
+- **Lựa chọn:**
+  - Mỗi file so trong một Web Worker riêng, dừng sau 20 s hoặc khi rời màn hình.
+  - Không giấu khác biệt: ngắt dòng và thay `data:…;base64,…` bằng `[data:image/png 12,3 KB #hash]` chỉ để hiển thị; mỗi dòng giữ khoảng ký tự gốc. Dòng nhìn giống nhau mà gốc khác nhau được đếm và nói ra.
+  - diff2html nhận dữ liệu có cấu trúc, không nhận chuỗi patch: nội dung trang không thể giả làm header của patch. HTML chỉ được chèn ở một component; ký tự vô hình và ký tự đảo chiều chữ hiện thành `⟨U+202E⟩`.
+  - Giới hạn: file > 12 MB không tải; hiện 600 dòng, mở thêm tới 5.000. SVG so như văn bản, không hiện thành ảnh.
+  - Nhãn "Đang chạy" là phiên bản mới nhất có deploy `live`. Có bản mới hơn mà hub không có kết quả deploy thì không gắn nhãn cho bản nào: thà không nói còn hơn nói sai.
+- **Số đo:** file 3,5 MB trên khung iPhone hiện trong 1,3–2,7 s ở máy phát triển. Ước lượng cho máy chậm 4 lần là 3,0–6,3 s, nên chưa chắc đạt < 3 s trên điện thoại yếu.
+- **Đã loại:** bỏ khoảng trắng khi so (giấu khác biệt); thư viện định dạng HTML (gói mới, đổi nội dung); diff trên luồng chính.
+
+### D-55 · Vé chủ sở hữu, quyền truy cập và gỡ trang ở hub (T3.3–T3.5, T4.6, 13/12/2026)
+
+- **Bối cảnh:** hub cấp quyền, gate thi hành (D-20). Cần chỗ quay lại sau khi đăng nhập, và cách gỡ trang khiến mọi URL của trang trả 410, kể cả bản deploy cũ.
+- **Lựa chọn:**
+  - `/go/<slug>` tự kiểm phiên **trước** khi tra danh mục, nên người lạ không dò được slug nào tồn tại. Chưa đăng nhập → `/login?next=/go/…`; SPA chỉ nhận `next` đúng dạng `/go/<slug hợp lệ>` và dựng lại chuỗi từ các phần đã kiểm (không thành open redirect).
+  - Đặt hoặc đổi mật khẩu chuyển luôn sang mức `password` và tăng `cred_version`. Đổi mức không tăng `cred_version`: gate chỉ nhận cookie đúng loại với mức hiện tại.
+  - Thu hồi một link chỉ ghi `revoked_at`, không ảnh hưởng người dùng link khác.
+  - **Gỡ trang là một mức truy cập** `gone` (cột `visibility` là TEXT, không cần migration), không deploy bản thông báo. Gỡ thì tăng `cred_version`, xoá mật khẩu và thu hồi mọi link; nội dung và lịch sử vẫn trong Git. Đặt trở lại luôn về `private`. Đổi `customer` (D-48) không đưa trang đã gỡ trở lại.
+  - **"Đăng xuất mọi thiết bị khác"** (`POST /api/devices/sign-out`, màn hình Cài đặt): xoá mọi phiên hub khác và tăng `cred_version` của mọi trang. Cookie trang nằm ở origin của từng trang, sống 7–30 ngày và không biết gì về việc đăng xuất hub. Đây là một phần của bước khẩn cấp ở D-47: khi mất máy hoặc lộ secret thì (1) đổi `BETTER_AUTH_SECRET` nếu secret lộ, (2) bấm nút này, (3) thu hồi token API, (4) kiểm tra và thu hồi link chia sẻ lạ: phiên bị lộ có thể đã tạo một link mở được trang cả năm, và nút này không thu hồi link.
+  - Mỗi thay đổi là một batch D1, chỉ ghi khi trang còn trong danh mục.
+- **Lý do:** gate đọc quyền từ D1 ở mọi bản deploy, nên 410 có hiệu lực cho cả URL cũ trong tối đa 30 s (thời gian cache quy tắc), không cần chờ deploy.
+- **Theo dõi:**
+  - Khôi phục D1 bằng Time Travel đưa `revoked_at`, `cred_version` và mật khẩu về giá trị cũ: link và token đã thu hồi sống lại. Sau khi khôi phục phải bấm "Đăng xuất mọi thiết bị khác" (`cred_version` được đặt ít nhất bằng số giây hiện tại nên không trùng số cũ) và thu hồi lại link, token.
+  - Trang đổi khách hàng bằng `git push` chỉ được đặt lại quyền khi một lượt đối soát thấy nó. Webhook bị mất thì tới lượt cron (≤ 15 phút), bản mới có thể chạy dưới mức truy cập cũ.
+- **Đã loại:** deploy bản thông báo "đã gỡ" (URL bản deploy cũ vẫn còn nội dung; tốn một lượt deploy); giữ `next` trong `sessionStorage` (mất khi GitHub mở app khác).
+
+### D-56 · Token API (T4.7, 13/12/2026)
+
+- **Bối cảnh:** CLI, MCP và workflow deploy gọi API hub mà không có phiên trình duyệt.
+- **Lựa chọn:**
+  - Token `dhp_…` (256 bit ngẫu nhiên) hiện một lần, D1 chỉ giữ SHA-256. Màn hình Cài đặt cho tạo hai loại quyền: `pages:write`, `deploys:report`.
+  - Bảng cho phép tường minh `TOKEN_ROUTES` (`worker/auth/api-token.ts`): route không có trong bảng thì mọi token bị 403, nên route mới mặc định nằm ngoài tầm với của token. Quyền truy cập, mật khẩu, link chia sẻ và chính các token không bao giờ vào bảng này.
+  - Request có header `Authorization` chỉ được xét bằng token, không rơi về cookie gửi kèm, và không cần `Origin`. `POST /api/deploys` chỉ nhận token.
+  - `last_used_at` ghi tối đa một lần mỗi giờ.
+- **Theo dõi:** đổi `OWNER_GITHUB_ID` làm mọi phiên mất hiệu lực nhưng token vẫn chạy; phải thu hồi bằng tay.
+- **Đã loại:** kiểm scope ở từng route (quên một route là hở); token có hạn bắt buộc (workflow deploy sẽ chết im lặng).
+
+### D-57 · Deploy trang và báo kết quả (T3.6, 13/12/2026)
+
+- **Bối cảnh:** workflow deploy và webhook cùng bắt đầu từ một push; bên nào xong trước cũng phải ra đúng một phiên bản với đúng trạng thái.
+- **Lựa chọn:**
+  - Báo cáo `POST /api/deploys` mang cả tree SHA của trang. Hub ghi vào (1) phiên bản của đúng commit; (2) phiên bản hiện tại nếu cùng tree; (3) phiên bản mới nếu hub chưa thấy nội dung này. Đối soát sau đó giữ hàng đã có kết quả thay vì thêm hàng `pending`.
+  - Không gắn vào phiên bản **cũ** cùng tree: đó là lần khôi phục nội dung cũ hoặc báo cáo muộn. `failed` của commit khác có cùng nội dung không ghi đè `live`.
+  - Workflow `deploy-pages` ở repo nội dung: mỗi trang một job, tối đa 4 job cùng lúc, mỗi slug một hàng đợi, luôn deploy đầu nhánh `main`. Action ghim theo SHA; secret Cloudflare chỉ có ở bước deploy.
+  - Workflow không chạy cho tới khi đặt biến `PAGES_PROJECT`, và dừng nếu thiếu `.docs-hub/gate-ref`: deploy với gate cũ nghĩa là trang không được bảo vệ.
+  - `.docs-hub/gate-ref` chỉ nhận tag dạng `gate-vX.Y.Z`, không nhận tên nhánh hay SHA. Workflow dừng nếu bản ở tag đó chưa gọi `createGate`: gate tạm trước T3.2 cho mọi request đi qua.
+  - Gate mới được thử ở một trang trước: xoá biến `PAGES_PROJECT`, merge thay đổi `gate-ref`, đặt lại biến, deploy riêng trang thử, kiểm tra, rồi mới chạy với `all`.
+- **Đã loại:** chỉ khớp theo commit (kẹt `pending` khi HEAD đã sang commit khác); khớp mọi phiên bản cùng tree (khôi phục nội dung cũ sẽ báo `live` trước khi deploy).
+
+### D-58 · CLI `docs-hub` và MCP server (T4.7, T7.1, 13/12/2026)
+
+- **Bối cảnh:** trợ lý AI và máy tính cần đăng trang bằng đúng luật của hub, không thêm thư viện.
+- **Lựa chọn:**
+  - CLI (`tools/cli`) và MCP (`tools/mcp`) dùng chung `publishPage`, `checkSiteFiles` và client hub; không đổi gì thì không tạo phiên bản. `page.json` đi kèm thay toàn bộ thông tin trang, giống `git push`; tham số thay từng mục.
+  - Giao thức MCP viết tay (`protocol.ts`, `stdio.ts`), phục vụ bản `2026-07-28` (không phiên) và `2025-11-25`, `2025-06-18` (qua `initialize`).
+  - Rào cho trợ lý AI ở `publish_page`: bắt buộc `mode: create | update`; danh sách `files` thiếu file của bản hiện tại bị từ chối trừ khi `allowRemovingFiles: true`; `directory` phải là đường dẫn tuyệt đối, không phải đường dẫn mạng; hai công cụ ghi khai `destructiveHint` để client hỏi người dùng.
+  - Token chỉ đọc từ `DOCS_HUB_TOKEN`, bị từ chối trên dòng lệnh, luôn được che trong output; không đi theo chuyển hướng; chỉ https (trừ localhost).
+- **Theo dõi:** (Thay thế bởi D-62) `npx docs-hub` chạy ngoài repo này sẽ tìm gói `docs-hub` trên npm, không phải của dự án. README chỉ cách gọi bằng `node …/bin/docs-hub.js`.
+- **Đã loại:** SDK MCP chính thức (cần chủ sở hữu duyệt thêm gói; có thể thay sau, `tools.ts` giữ nguyên); chỉ làm bản giao thức cũ.
+
+### D-59 · Slug tối đa 28 ký tự (13/12/2026)
+
+- **Bối cảnh:** địa chỉ trang là branch alias `<slug>.<pages-project>.pages.dev`. Cloudflare Pages cắt tên nhánh còn 28 ký tự khi tạo alias; tài liệu chính thức không nêu, nhưng nhiều dự án độc lập đã đo được. Slug tới 40 ký tự sẽ khiến hub dẫn tới địa chỉ không tồn tại, và hai slug dài giống nhau 28 ký tự đầu tranh nhau một địa chỉ.
+- **Lựa chọn:** `SLUG_PATTERN` tối đa 28 ký tự (`MAX_SLUG_LENGTH`), ở cả hub, CLI, MCP, `prepare-site` và kiểm tra của repo nội dung (ở đó có hiệu lực khi nhánh `feat/deploy-pages` được merge).
+- **Lý do:** đổi lúc này không ảnh hưởng trang nào (slug dài nhất đang dùng có 19 ký tự) và không cần bảng ánh xạ slug → alias.
+- **Đã loại:** lưu riêng alias thật sau mỗi lần deploy (thêm cột và trạng thái cho một nhu cầu chưa có); giữ 40 ký tự và chờ đo ở T3.7 (lỗi chỉ lộ ra sau khi đã đăng trang thật).
+- **Theo dõi:** kiểm lại bằng một nhánh thử dài đúng 28 ký tự khi có Pages project (T1.7).
+- Thay phần độ dài slug của quy tắc cũ ở ARCHITECTURE §3.
+
+### D-60 · Màn hình Đăng trang và form thông tin mô tả (T4.1, T4.6, 13/12/2026)
+
+- **Bối cảnh:** đăng trang từ điện thoại với file HTML, thư mục, zip hoặc HTML dán từ trợ lý AI; nội dung là dữ liệu không tin cậy.
+- **Lựa chọn:**
+  - Giải nén zip bằng fflate trong Web Worker riêng. Đọc mục lục trước, kiểm giới hạn rồi mới giải nén: zip ≤ 100 MiB, giải nén ra ≤ 200 MiB, mỗi file ≤ 25 MiB, tối đa 500 file dùng được (D-53). Mỗi file được giải nén vào vùng nhớ đúng bằng kích thước đã khai, nên zip khai gian không chiếm thêm bộ nhớ. So CRC-32 từng file với mục lục, lệch thì từ chối cả zip: fflate không kiểm CRC và cắt cụt trong im lặng.
+  - Dọn đường dẫn (`\` thành `/`, Unicode NFC, bỏ một thư mục gốc chung) và chỉ bỏ qua file rác của hệ điều hành, `.git`; luôn báo cho chủ sở hữu. File bí mật hay tên dành riêng là lỗi, không tự bỏ.
+  - Dán cả câu trả lời của AI thì chỉ lấy khối mã HTML. Không có xem trước: HTML đã chọn không bao giờ được render trong origin của hub.
+  - Cảnh báo nội dung nhạy cảm chạy trên máy (khoá riêng, token có tiền tố cố định, IPv4 nội bộ), không chặn và không hiện lại token.
+  - Nháp giữ trong `sessionStorage` theo tab, không lưu file hay HTML đã dán.
+  - Phiên bản gốc đã đổi (`page_changed`): gộp theo từng trường, trường đã gõ giữ nguyên, nêu tên trường bị sửa ở cả hai phía.
+- **Đã loại:** API `Unzip` dạng luồng của fflate (đọc theo header từng file, không theo mục lục); `unzip` bất đồng bộ (mở một worker cho mỗi file lớn).
+- **Theo dõi:** đăng một file HTML cho trang đang có nhiều file sẽ bỏ các file còn lại (màn hình cảnh báo); chưa thử trên Safari iOS thật.
+
+### D-61 · Gate: một chỗ quyết định, cookie, giới hạn thử mật khẩu (T3.2–T3.5, 13/12/2026)
+
+- **Bối cảnh:** mọi trang đứng sau gate; các trang khác origin nhưng cùng site `pages.dev`, nên trang anh em có thể gửi request kèm cookie và đặt cookie cho cả `<pages-project>.pages.dev`.
+- **Lựa chọn:**
+  - Toàn bộ gate nằm trong một middleware (`functions/_middleware.ts` gọi `createGate()` ở `src/server/gate.ts`), kể cả `/__hub/*`. Không handler nào chạy được mà chưa qua bước kiểm quyền; `gone`, lỗi cấu hình và lỗi D1 chặn luôn các endpoint.
+  - Cookie `__Host-dh`: `1.<kind>.<cred_version>.<hạn>.<id link hoặc 0>.<HMAC>`. Slug được ký nhưng không nằm trong cookie. Hai cookie trùng tên trong một request → coi như không có. `COOKIE_SECRET` cũng là khoá của `ip_hash`, tách bằng tiền tố.
+  - Giới hạn thử mật khẩu: 5 lần/15 phút mỗi mạng (IPv4, hoặc /64 của IPv6) và 50 lần/giờ mỗi trang; trừ lượt **trước** khi băm, bằng một câu lệnh nguyên tử. Mật khẩu đúng thì xoá bộ đếm của mạng đó, vì cả văn phòng thường chung một IP. Mạng đã bị chặn không ăn vào 50 lượt của trang.
+  - Header thêm cho trang không công khai: `Cross-Origin-Resource-Policy: same-origin`; bỏ `Link`, `ETag`, `Last-Modified`, `Expires`.
+  - Form mật khẩu dùng `Referrer-Policy: same-origin`, vì với `no-referrer` trình duyệt gửi `Origin: null` và gate không kiểm được cùng nguồn.
+  - E2e chạy `wrangler pages dev` qua `http://127.0.0.1`; gate không phải nới gì cho test.
+- **Chấp nhận:** từ 10 mạng trở lên có thể khoá form mật khẩu của một trang tối đa 1 giờ. Chỉ ảnh hưởng người xem mới: ai đã nhập đúng còn cookie 30 ngày, chủ sở hữu vào bằng vé từ hub.
+- **Đã loại:** một file function cho mỗi endpoint (dễ hở khi thêm endpoint); chỉ đếm lần sai sau khi băm (nhiều request song song vượt giới hạn); bỏ giới hạn theo trang (mật khẩu tự đặt có thể yếu).
+- **Theo dõi:**
+  - T1.7: `fail_open` của Pages mặc định là `true`, phải đặt `false` cho cả preview lẫn production.
+  - T3.7: đo CPU một lần nhập mật khẩu trên production trước khi dùng mức `password` cho trang thật. Trên máy local một lần băm tốn 15–19 ms trong workerd và 5–7 ms trong Node, nên chưa kết luận được là vừa 10 ms. Số vòng nằm trong từng hash, giảm được mà không cần migration.
+  - Bản deploy cũ giữ secret và mã gate cũ: sau khi lộ `COOKIE_SECRET` hoặc vá gate, phải deploy lại mọi trang rồi xoá bản deploy cũ. Suy ra từ tài liệu, chưa thử trên production.
+
+### D-62 · Rào an toàn khi trợ lý AI và CLI đăng trang (T4.7, T7.1, 13/12/2026)
+
+- **Trạng thái:** phần "Lựa chọn" được thay thế bởi D-69. Bối cảnh, đánh đổi, đã loại và theo dõi vẫn đúng.
+
+- **Bối cảnh:** kiểm tra bảo mật D-58: hộp duyệt của trợ lý AI chỉ hiện tham số, không hiện hậu quả. Một lần đăng nhầm thư mục có thể đưa khoá bí mật hoặc cả dự án lên trang mà người khác đang xem.
+- **Lựa chọn:**
+  - Trang người khác xem được (`password`, `link`, `public`) chỉ đổi khi có `sharedPage: true`. Mức truy cập đọc từ `GET /api/pages` ngay trước khi gửi; trang chưa có trong danh mục coi như đang chia sẻ. CLI in mức truy cập trước khi gửi, không hỏi lại.
+  - `check_publish` là công cụ chỉ đọc riêng, thay tham số `dryRun`: người dùng cho phép sẵn lần kiểm tra mà không phải cho phép sẵn lần đăng.
+  - File `*.pem`, `*.key`, `*.pfx`, `*.p12` là file bí mật ở mọi nơi (prepare-site, API, màn hình Đăng trang, CLI, MCP).
+  - CLI và MCP từ chối thư mục có `.git` ở gốc và tên bắt đầu bằng dấu chấm (trừ `.well-known`, `.nojekyll`). `checkSiteFiles` không cấm tên ẩn, vì trang đăng bằng `git push` được có `.gitignore`.
+  - MCP từ chối thư mục đi qua symlink, junction hoặc ổ đĩa ánh xạ, và nêu thư mục thật để gọi lại.
+  - Gọi CLI bằng `npx --no -- docs-hub …`: `--no` chặn npm tải gói cùng tên khi máy chưa cài. Rủi ro có cả trong repo này trước khi chạy `npm ci`.
+- **Đánh đổi:** chặn cả chứng chỉ công khai `.pem` và file Keynote `.key`; cần thì nén lại hoặc đổi đuôi.
+- **Đã loại:** cấm tên ẩn trong `checkSiteFiles` (trang có `.gitignore` sẽ không sửa được thông tin); CLI hỏi lại trước khi gửi (người gõ lệnh là chủ sở hữu).
+- **Theo dõi:** tên `docs-hub` trên npm chưa ai đăng ký; giữ chỗ là miễn phí, chủ sở hữu quyết định.
+
+### D-63 · Bản dùng thử trên máy và e2e xuyên suốt (13/12/2026)
+
+- **Bối cảnh:** SPA, hub và gate mới chỉ được kiểm riêng: e2e của SPA giả API, test Worker không có trình duyệt, e2e của gate không có hub. Chưa deploy production được nên chủ sở hữu cũng chưa có chỗ bấm thử.
+- **Lựa chọn:**
+  - `npm run demo` chạy SPA đã build, hub thật (`createApp`) và gate thật (`createGate()`) trên một D1 local, trong một Worker `apps/hub/worker/demo/index.ts` dưới `wrangler dev`. Chỉ GitHub (repo nội dung, OAuth) và workflow deploy là giả.
+  - Một cổng duy nhất: hub ở `http://localhost:<cổng>`, trang ở `http://<slug>.localhost:<cổng>`. Mỗi trang vẫn là một origin riêng như trên production; Chrome và Edge nhận cookie `__Host-` qua http ở đó, nên hub và gate không phải nới gì.
+  - Sau mỗi commit, bản dùng thử gửi webhook `push` có chữ ký vào route thật, chờ 5 giây rồi gọi `POST /api/deploys` thật bằng token chỉ có quyền `deploys:report`.
+  - Không lọt ra production: config riêng `apps/hub/worker/demo/wrangler.jsonc`, secret là chuỗi giả, host khác `localhost` bị 403, process không ra được mạng. Có test kiểm rằng mã production không import `demo/`, `measure/`, `test/`.
+  - `e2e/fullstack.spec.ts` chạy trên đúng bản này, không giả API nào trong trình duyệt.
+- **Đã loại:** nhiều process như `e2e/gate` (trang đăng mới không có process sẵn); trang ở các cổng khác nhau của `127.0.0.1` (cookie không phân biệt cổng); biến `DEMO=1` trong entry production (có thể bật nhầm); bỏ qua bước đăng nhập (đó là phần cần kiểm).
+- **Chấp nhận:** repo nội dung giả nằm trong bộ nhớ, tắt bản dùng thử là mất những gì đã đăng. `_headers` của trang không được áp dụng.
+- **Theo dõi:** chỉ dùng được trên Chrome hoặc Edge của chính máy đang chạy, chưa mở được từ điện thoại. Cookie của `localhost` không phân biệt cổng, nên đăng nhập ở bản dùng thử có thể làm mất phiên đăng nhập của `npm run dev` và ngược lại; không ảnh hưởng dữ liệu.
+- Cổng e2e của PWA đổi từ 5183 sang 5181, vì `E2E_GATE_PORT` dùng liền 5 cổng từ 5182.
+
+### D-64 · Trần ghi log cho lượt bị từ chối (T3.2, T2.5, 13/12/2026)
+
+- **Bối cảnh:** gate dùng chung hạn mức 100.000 lượt ghi D1 mỗi ngày với hub. Người lạ gọi liên tục vào trang riêng tư có thể dùng hết hạn mức; khi đó gate không đốt được vé và chủ sở hữu cũng không vào được trang.
+- **Lựa chọn:**
+  - Lượt bị từ chối (`denied`): trong một isolate, mỗi trang và mạng chỉ ghi 1 hàng mỗi phút.
+  - Lượt mở (chủ sở hữu, mật khẩu, link): mỗi trang, mạng và loại chỉ ghi 1 hàng trong 10 phút, tính trên mọi isolate. Một tab tự tải lại mỗi phút tạo 144 hàng một ngày thay vì 1.440.
+  - Mọi trang cộng lại tối đa 3 hàng `denied` mỗi phút. Trần này nằm ngay trong câu `INSERT`, vì mỗi trang chạy trong isolate riêng nên đếm trong bộ nhớ không chặn được.
+  - Lượt mở trang chỉ ghi khi `Sec-Fetch-Dest` là `document` hoặc không có: trang nạp `<iframe>` liên tục không tốn lượt ghi. `empty` kèm `Sec-Fetch-Mode: navigate` cũng được ghi, vì đó là lượt mở đi qua service worker của trang (22/12/2026). `<iframe>` nạp qua chính service worker đó trông giống hệt nên cũng được xét ghi, nhưng vẫn chỉ 1 hàng trong 10 phút như trên. Nhập sai mật khẩu và vé bị từ chối luôn được xét ghi, vì script tự chọn được header này.
+  - Một hàng tốn tới 6 lượt ghi (hàng và hai chỉ mục, lúc ghi và lúc cron xoá). Một ngày xấu nhất:
+
+    | Việc | Lượt ghi |
+    | --- | --- |
+    | Log từ chối: 3 × 1.440 × 6 | 25.920 |
+    | Nhập sai mật khẩu ở 3 trang: 3 × 50 × 24 × 5 | 18.000 |
+    | Đồng bộ (D-65): 2.900 chunk × 14 | 40.600 |
+    | Còn lại cho vé, lượt mở và hub | 15.480 |
+
+  - Đường dẫn của hàng `denied` cắt còn 100 ký tự, của lượt mở 200 ký tự. Trang đang khoá form mật khẩu thì mạng mới không ghi gì thêm.
+  - Cron xoá hàng `denied` sau 14 ngày, các loại khác vẫn 180 ngày. Lượt xoá hàng `denied` chỉ đọc các hàng từ 14 đến 16 ngày tuổi: đọc lại mọi hàng cũ 96 lần một ngày sẽ dùng hết 5 triệu lượt đọc của D1 (D-72).
+- **Chấp nhận:** khi đang bị dội, lượt từ chối của người khác có thể không có hàng log. Nhập sai mật khẩu ngay sau khi mở form cũng không có hàng riêng; số lần sai vẫn nằm trong `rate_limits`. Mở nhiều đường dẫn của cùng một trang trong 10 phút chỉ có hàng của đường dẫn đầu.
+- **Đã loại:** chỉ đặt trần theo isolate (nhân lên theo số trang); bỏ hẳn log lượt từ chối (mất dấu vết khi có người dò).
+- **Theo dõi:** người biết mật khẩu hoặc có link không có trần tổng: khoảng 2.600 lần đăng nhập đúng là dùng hết phần còn lại của ngày. Cách tính lượt ghi lấy từ D1 local và tài liệu, chưa đối chiếu trên production (T3.7).
+
+### D-65 · Lưu snapshot của trang có đồng bộ (T5.2, 13/12/2026)
+
+- **Trạng thái:** đồng bộ vẫn tắt ở mọi trang cho tới T5.6.
+- **Bối cảnh:** 30 bản × 20 MB lớn hơn 500 MB của một database D1. Database đầy thì gate không ghi được vé đã dùng và từ chối mọi trang riêng tư.
+- **Lựa chọn:**
+  - Dùng chung database với gate, có ngân sách cứng: 60 MB mỗi trang, 300 MB mọi trang, tính cả lượt tải lên dở dang. Trang vượt ngân sách thì bỏ lượt dở dang trước, rồi tới bản app tự ghi, rồi tới bản cũ nhất. Tổng vượt thì trả `507` và không xoá dữ liệu của trang nào.
+  - Giữ 30 bản hoàn chỉnh, cộng bản đang dùng và bản hub đang chép sang repo sao lưu nếu chúng không nằm trong số đó. Thứ tự ưu tiên ở D-73. Tỉa theo `created_at` sẽ xoá bản thua xung đột ngay khi vừa lưu.
+  - Chunk cuối là một transaction: ghi chunk, so với bản mới nhất, đánh dấu xong, tỉa. Nhiều nhất 10 lượt dở dang mỗi trang; cron xoá lượt dở dang quá 1 giờ, tính từ chunk đầu. Chấp nhận: mạng chậm tới mức 20 MB không gửi xong trong 1 giờ (dưới khoảng 6 KB/giây) thì không đồng bộ được, dữ liệu vẫn ở trên máy.
+  - Gate kiểm SHA-256 của từng chunk và tổng số byte, không băm lại cả payload. Máy tải về phải tự kiểm checksum.
+  - Chunk gửi lại vì mất câu trả lời không ghi gì: giống bản đã lưu thì trả `202` như lần đầu, khác thì `409 other_chunk`.
+  - Chunk tối đa 250.000 byte (trước là 1.900.000, D-45). Đo trên máy local đang bận: 9,4 ms CPU cho chunk 250 KB, 25 ms cho chunk 500 KB. Payload 20 MB cần tối đa 81 request.
+  - Nhiều nhất 2.900 chunk mỗi ngày UTC cho mọi trang, để đồng bộ không dùng hết lượt ghi D1 của gate (bảng ở D-64). Cả lượt tải lên được tính ngay khi bắt đầu, nên lượt đã bắt đầu luôn gửi tiếp được. 290 chunk cuối chỉ dành cho lượt có tối đa 4 chunk. Lượt tải lên trùng với bản đang dùng mà có thay đổi của chủ sở hữu tính là một chunk, vì nó vẫn ghi vào D1. Hết lượt thì trả `429` kèm `Retry-After` tới 00:00 UTC; dữ liệu vẫn ở trên máy.
+  - Lưu dạng chữ thường, không mã hoá: mã hoá cộng băm không vừa 10 ms CPU, và mất khoá là mất mọi bản sao lưu. Ai đọc được D1 thì đọc được dữ liệu của trang.
+- **Đã loại:** database D1 riêng cho đồng bộ (thêm một binding và một lần cấu hình Pages, trong khi trần cứng đã đủ bảo vệ gate); khoá upload theo thiết bị (bản mới đẩy mất bản đang gửi dở của cùng máy); chunk dạng BLOB (binding D1 đổi thành mảng số, tốn CPU hơn).
+- **Chấp nhận:** một trang chạy script xấu dưới phiên chủ sở hữu có thể dùng hết số chunk trong ngày của mọi trang. Các trang khác đồng bộ lại sau 00:00 UTC, không mất dữ liệu.
+- **Theo dõi:** đo CPU một chunk trên production (T3.7, T5.5) trước khi bật đồng bộ; số đo trên máy local chưa chứng minh được là vừa 10 ms.
+
+### D-66 · Snapshot sao lưu không mã hoá (T5.4, 14/12/2026)
+
+- **Bối cảnh:** D-22 chọn chép snapshot dữ liệu ứng dụng sang repo riêng tư `docs-hub-backup`, còn quy tắc cho agent về database lại cấm snapshot vào Git. Dữ liệu trong D1 và trong repo sao lưu đều là chữ thường (D-65).
+- **Lựa chọn (chủ sở hữu chốt):** giữ D-22, chép không mã hoá. Hub kiểm repo sao lưu là private trước mỗi lần ghi, không phải thì dừng và báo lỗi. Mật khẩu trang, token và phiên đăng nhập vẫn không bao giờ vào Git.
+- **Lý do:** lấy lại dữ liệu bằng tay được ngay, không có khoá để mất. Repo nội dung cùng tài khoản GitHub đã chứa tài liệu của khách nên rủi ro không khác loại.
+- **Chấp nhận:** ai vào được tài khoản GitHub thì đọc được dữ liệu. Bản cũ, kể cả của trang đã gỡ, còn trong lịch sử Git cho tới khi xoá bằng tay.
+- **Điều kiện đi kèm:** bật xác thực hai lớp cho GitHub; không nhập mật khẩu của khách vào trang ứng dụng.
+- **Đã loại:** mã hoá bằng khoá riêng (mất khoá là mất mọi bản sao lưu, tốn thêm CPU của cron); chỉ giữ trong D1 và tải tay (D1 hỏng mà chưa tải thì mất).
+
+### D-67 · Hỏi khi đổi khách hàng của trang (T4.6, 14/12/2026)
+
+- **Bối cảnh:** theo D-41 và D-48, trang đổi `customer` được coi là giao cho khách khác: về `private`, xoá mật khẩu, thu hồi link, xoá snapshot. Sửa một lỗi gõ trong tên khách cũng bị như vậy.
+- **Lựa chọn (chủ sở hữu chốt):** khi khách hàng của phiên bản mới khác bản hiện tại, hub hỏi. "Chỉ sửa tên khách" giữ nguyên quyền xem, link và dữ liệu đã lưu. "Giao cho khách khác" đặt lại như D-41. Không chọn sẵn câu nào.
+- Thay đổi vào bằng `git push` không có chỗ để hỏi nên vẫn đặt lại, kể cả khi chủ sở hữu lưu tiếp từ hub trước khi danh mục thấy lần push đó; hub nói việc đặt lại trong câu trả lời.
+- **Bổ sung sau kiểm tra bảo mật (22/12/2026):**
+  - Ngay khi `main` dời (hai trường hợp ở mục sau: trước khi dời), trước mọi lần đọc GitHub, một batch D1 ghi khách mới và đặt lại quyền nếu giao cho khách khác. Thử 2 lần. Không ghi được thì hub nói rõ là chưa đặt lại và bảo đặt trang về Riêng tư ngay; webhook hoặc lượt đối soát đặt lại sau.
+  - Trang tạo lại trên slug còn hàng cũ, và trang đã ở đúng khách mới mà chủ sở hữu vẫn chọn giao khách khác, được đặt lại trước khi dời `main`, vì sau đó không lượt đối soát nào thấy việc đổi chủ. Đặt lại không được thì dừng, chưa ghi gì lên GitHub. Lỗi sau bước này thì câu trả lời lỗi vẫn nói quyền đã đóng; riêng trang tạo lại thì không, vì chỉ những gì trang đã xoá để lại bị đặt lại.
+  - Câu trả lời chỉ đúng cho hai tên đã hiện trên màn hình. Hub thấy tên khác (có người vừa sửa trang) thì hỏi lại. Đã trả lời "Giao cho khách khác" mà trang vừa được máy khác đổi sang đúng khách đó thì hub vẫn đặt lại.
+  - Trang tạo lại trên một slug mà danh mục còn hàng cũ được đặt lại như giao cho khách khác.
+  - "Chỉ sửa tên khách" vẫn đặt lại khi danh mục đang ghi một khách khác mà không lần sửa tên nào giải thích: một lần `git push` trước đó đã giao trang cho người khác.
+- **Đã loại:** luôn đặt lại (sửa lỗi gõ làm mất dữ liệu); không bao giờ đặt lại (người của khách cũ vẫn vào được trang của khách mới).
+
+### D-68 · Cách chép snapshot sang `docs-hub-backup` (T5.4, 14/12/2026)
+
+- **Bối cảnh:** một snapshot tới 20 MB, nằm trong tối đa 81 hàng `sync_chunks`; mỗi lượt cron chỉ có 10 ms CPU.
+- **Lựa chọn:**
+  - Trigger riêng `*/5 * * * *` chỉ để sao lưu. Mỗi lượt chép đúng một hàng thành một git blob và ghi tiến độ vào `kv_cache`; lượt chép hàng cuối mới tạo commit. Biểu thức cron lạ thì báo lỗi và không chạy bước nào.
+  - Chỉ chép bản mới nhất của từng trang, hai lần bắt đầu cách nhau ít nhất 6 giờ. Trang có lần chép bắt đầu lâu nhất được chép trước. Bản đang chép dở được làm tới xong dù đã có bản mới hơn.
+  - Không qua được cùng một hàng sau 12 lượt thì bỏ, nhường trang khác.
+  - Mỗi lượt có việc đều hỏi GitHub repo có private không. Không private thì không ghi gì và lượt cron báo lỗi. `GITHUB_BACKUP_REPO` trùng repo nội dung thì bị từ chối.
+  - `access.json` mỗi ngày một lần (lượt 03:00 giờ VN): mức truy cập, có mật khẩu hay không, nhãn và hạn của các link chưa bị thu hồi (kể cả link đã hết hạn). Không có hash, salt, token hay `cred_version`.
+  - Nút "Tải bản sao lưu" ở Cài đặt: trình duyệt tải từng hàng, kiểm SHA-256 rồi nén. Thiếu dữ liệu của trang nào thì màn hình nêu tên trang đó, tên file có đuôi `-chua-day-du` và trong zip có `CHUA-DAY-DU.txt`.
+- **Sức chứa:** 287 hàng một ngày, khoảng 71 MB. Một bản 20 MB cần tối đa 6 giờ 45 phút; thay đổi đến ngay sau khi bắt đầu chép bản trước vào repo sau tối đa 13 giờ 35 phút. Nhiều trang cùng 20 MB và cùng đổi trong ngày thì vượt 24 giờ.
+- **Đã loại:** lấy lần sao lưu cuối từ `sync_snapshots` (gate chỉ giữ 30 bản nên mất mốc, trang đó chiếm hết lượt); bỏ bản đang chép khi có bản mới (trang dùng liên tục không bao giờ xong); chép lại ngay mỗi khi có thay đổi (tới 287 commit một ngày cho một trang nhỏ).
+- **Theo dõi:** CPU của trigger `*/5` chưa có số đo tin được, xem trên production ở T3.7. Lượt bị dừng không làm hỏng gì nhưng trang đó không tiến được. Chưa chạy với GitHub thật (T1.6).
+
+### D-69 · Cờ của trợ lý AI phải nói đúng điều người dùng đồng ý (T4.7, T7.1, 14/12/2026)
+
+- **Bối cảnh:** kiểm tra bảo mật D-62: cờ `sharedPage: true` chỉ nói "đồng ý" mà không nói đồng ý điều gì, nên trợ lý AI có thể truyền nó sẵn. Khôi phục bản cũ không được kiểm tra gì, và phần quét nội dung bỏ sót nhiều dạng khoá.
+- **Lựa chọn:** thay toàn bộ "Lựa chọn" của D-62.
+  - Giữ: `check_publish` là công cụ chỉ đọc riêng; CLI và MCP từ chối thư mục có `.git` ở gốc và tên bắt đầu bằng dấu chấm (trừ `.well-known`, `.nojekyll`); MCP từ chối thư mục đi qua symlink, junction hoặc ổ đĩa ánh xạ; gọi CLI bằng `npx --no -- docs-hub …`. File bí mật theo tên có thêm `*.ppk`.
+  - Bốn cờ của MCP mang giá trị cụ thể:
+
+    | Cờ | Giá trị | Cần khi |
+    | --- | --- | --- |
+    | `sharedPage` | `"password"`, `"link"`, `"public"`, `"unknown"` | Trang không ở mức Riêng tư hay Đã gỡ |
+    | `allowRemovingFiles` | Số file sẽ mất, hoặc `"unknown"` | `files` thiếu file của bản hiện tại; thư mục hoặc bản cũ làm mất một file HTML hay hơn nửa số file |
+    | `allowSecrets` | Đúng danh sách đường dẫn bị nêu | File có khoá riêng, token, hoặc chưa kiểm tra được |
+    | `changeCustomer` | `{from, to, as}`: hai tên khách (`null` là không có) và `"rename"` hoặc `"transfer"` | Khách hàng của bản mới khác bản hiện tại, kể cả thêm hay xoá (D-67) |
+
+  - Giá trị thiếu, thừa hoặc khác với trang lúc đó thì từ chối khi chưa ghi gì, nêu giá trị đúng và mọi điểm còn thiếu. Cờ truyền vào khi không có gì cần hỏi cũng bị từ chối. Mức truy cập được đọc lại ngay trước khi ghi.
+  - Đổi khách hàng: `check_publish` trả hai tên khách nhưng không có `as`, vì chỉ người dùng trả lời được. CLI dùng `--customer-change rename|transfer` cho `push` và `restore`; thiếu thì dừng trước khi gửi file. Client lấy hai tên như hub (`page.json` của phiên bản mới nhất, danh mục chỉ khi `page.json` đó hỏng) và gửi chúng kèm câu trả lời (`customer`). Hub thấy tên khác thì trả 409 `customer_change_required` với hai tên của nó, chưa ghi gì: CLI nêu hai tên và thoát với mã 1, MCP hỏi lại người dùng. Không công cụ nào tự gửi lại.
+  - Kết quả của `push`, `restore`, `publish_page`, `restore_version` nói điều hub đã làm (`accessReset`, có trong `--json` và `structuredContent`), không phải điều đã chọn. `pending` nghĩa là khách cũ có thể vẫn mở được trang cho tới khi hub xử lý xong, nên công cụ bảo mở trang trên hub và đặt về Riêng tư ngay.
+  - MCP bỏ ký tự ẩn khỏi mọi chữ và danh sách chữ của `page.json` và danh mục trước khi trả cho model, kể cả trường thêm sau này. Chỉ slug, dự án, khách hàng và `entry` giữ nguyên, vì lời gọi sau phải lặp lại đúng.
+  - Quét nội dung (`packages/shared/src/content-scan.ts`, dùng chung cho hub, CLI, MCP) tìm thêm token của chính hub, khoá PGP, khoá PuTTY và khoá PEM nằm trong base64; đọc UTF-16; quét tới 25 MiB. File nén, Office, PDF và file đọc lỗi được báo là "chưa kiểm tra được" thay vì im lặng.
+  - File mang đuôi ảnh, phông chữ hay media mà 1024 byte đầu là văn bản cũng được quét, để khoá đổi tên thành `.png` không lọt.
+  - Khôi phục được kiểm tra như đăng: so với commit mới nhất của trang (không theo danh mục), quét file mà site hiện tại không có, cùng bốn cờ, và đọc lại commit mới nhất ngay trước khi gửi.
+  - File đổi nội dung giữa lúc kiểm tra và lúc gửi thì dừng.
+  - `page.json` của thư mục không ghi `customer` trong khi trang có: giữ khách hàng hiện tại và nói rõ. Đây là ngoại lệ duy nhất của quy tắc "`page.json` thay toàn bộ thông tin".
+- **Đánh đổi:** trang có PDF hay file nén phải nêu các file đó ở mỗi lần đăng qua trợ lý. Site nhỏ build bằng Vite bị hỏi về file mất ở mỗi bản build, vì tên file đổi.
+- **Đã loại:** cờ boolean (không cho người duyệt biết hậu quả); chặn hẳn file có khoá (có trang cần mẫu cấu hình).
+- **Theo dõi:** giữa lần đọc lại mức truy cập và lúc commit còn vài giây, chỉ hub mới bịt được. `POST /restore` không nhận `baseTree`: khe hở khi khôi phục còn khoảng một request.
+
+### D-70 · Xem lại và dùng lại dữ liệu cũ của trang (T5.3, 14/12/2026)
+
+- **Bối cảnh:** hai thiết bị cùng sửa thì bản sửa sau thắng, bản thua chỉ còn trong lịch sử (D-65). Chủ sở hữu cần chỗ để xem, tải và lấy lại bản đó.
+- **Lựa chọn:**
+  - Mục "Dữ liệu đã lưu" ở màn hình trang, hiện khi trang bật đồng bộ hoặc còn bản đã lưu.
+  - "Dùng lại" là đổi thứ tự, không chép dữ liệu: `created_at = max(giờ của hub, bản đang dùng + 1)`, `backed_up_at = NULL`. Gate, `sync.js` và cron sao lưu đều chọn bản mới nhất theo `created_at` rồi `id`, nên cùng thấy bản này.
+  - Dùng lại được coi như một lần sửa vào lúc đó: thiết bị sửa sau lúc đó vẫn thắng.
+  - Chỉ phiên của chủ sở hữu, không có trong `TOKEN_ROUTES`. Danh sách ở màn hình trang chỉ nhận 8 ký tự đầu của `deviceId`; bản sao lưu có đủ.
+  - File tải về là dữ liệu nguyên gốc, đã kiểm SHA-256, kiểu `application/octet-stream` để trình duyệt không mở nó trên origin của hub.
+- **Đã loại:** chép bản cũ thành snapshot mới (tốn ngân sách 60 MB của trang, không chép nổi 20 MB trong 10 ms CPU); thêm cột đánh dấu bản đang dùng (gate, `sync.js`, cron đều phải đổi theo).
+- **Chấp nhận:** sau khi dùng lại, giờ sửa gốc của bản đó không còn.
+
+### D-71 · Công cụ cài đặt production trên máy (T1.6, T1.7, T2.9, 14/12/2026, sửa 22/12/2026)
+
+- **Bối cảnh:** đưa hub lên chạy cần 16 giá trị ở 4 nơi: Worker, Pages production, Pages preview và GitHub App. Ba secret phải giống nhau ở nhiều nơi. Sai một chỗ thì lỗi chỉ hiện khi mở trang; quên Fail closed thì không có lỗi nào báo.
+- **Lựa chọn:**
+  - `npm run setup -- <lệnh>`: `app-url`, `check` (chỉ đọc), `secrets`, `rotate <TÊN…>`, `pages-fail-closed` (chỉ đọc). Hướng dẫn từng bước ở `docs/SETUP.md`.
+  - Công cụ không deploy, không chạy migration, không ghi file. Nó hỏi một lần trước khi gọi ra ngoài và một lần trước khi ghi. `secrets` và `rotate` chỉ chạy khi stdin là terminal: câu "y" từ pipe, script hay trợ lý AI không thay được secret.
+  - Secret đi qua stdin của wrangler, không bao giờ là tham số dòng lệnh; mọi chữ in ra đi qua bộ lọc che secret. Sau một câu trả lời ẩn, phần còn lại của đoạn dán trong 200 ms bị bỏ, không tới shell. Chủ sở hữu chỉ dán client secret của App và một API token Cloudflare (Pages) để đọc Fail closed; wrangler luôn ghi bằng lần `wrangler login`, không bằng token đó.
+  - Chạy lại `secrets` không thay secret đang dùng; chỉ `rotate` mới thay, và `rotate` từ chối khi nơi dùng secret (Worker, hoặc preview với `COOKIE_SECRET`) chưa có nó: Worker chưa tồn tại, hay wrangler đăng nhập nhầm tài khoản, thì không ghi gì. Nơi bắt đầu dùng secret được ghi sau cùng, nên dừng giữa chừng không làm hỏng gì đang chạy.
+  - `pages secret bulk` của wrangler PATCH đúng `deployment_configs` có `fail_open`, nên sau mỗi lần ghi vào Pages công cụ tự đọc lại Fail closed của cả hai môi trường.
+  - Giá trị được chính các hàm đọc cấu hình của hub và gate kiểm trước khi gửi. Client secret chỉ được coi là đúng khi GitHub trả lời đúng mã chứng minh điều đó (404); mã khác là "chưa kiểm được".
+- **Secret nào kéo theo việc gì:**
+  - Lộ `GRANT_SECRET` thì thay cả `COOKIE_SECRET`: người có nó tự ký được vé và đổi lấy cookie chủ sở hữu 7 ngày.
+  - Lộ `BETTER_AUTH_SECRET`: thay nó rồi làm các bước khẩn cấp của D-55 (đăng xuất mọi thiết bị khác, thu hồi mọi token API, kiểm tra mức truy cập và link chia sẻ lạ của từng trang).
+  - Lộ `CLOUDFLARE_API_TOKEN` (Pages: Edit): token đó deploy được code có binding D1, tức đọc và ghi được toàn bộ D1 của hub (token API, link chia sẻ, mức truy cập), đọc được ba secret của gate, đổi được `HUB_URL` và tắt được Fail closed. Phải thay cả ba secret của gate, chạy lại `secrets` để ghi lại `HUB_URL`, làm các bước khẩn cấp của D-55 hoặc khôi phục D1 về trước lúc lộ, deploy lại mọi trang, xoá mọi bản deploy cũ và lạ, rồi đọc lại Fail closed.
+  - Lộ khoá riêng của App: người có khoá ghi được repo nội dung, nên sửa được `.docs-hub/gate-ref` và `scripts/` mà workflow deploy chạy cùng token Cloudflare. Token cài đặt đã cấp sống tới 1 giờ. Thấy commit hay lượt Actions lạ thì xử lý như lộ `CLOUDFLARE_API_TOKEN` và thay `HUB_DEPLOY_TOKEN`.
+  - Khôi phục D1 bằng Time Travel làm sống lại phiên, token, link và mật khẩu đã thu hồi hay đã đổi sau mốc đó: làm lại các bước khẩn cấp của D-55 và đặt lại các mật khẩu đã đổi.
+  - `wrangler rollback` đưa secret cũ trở lại, và chạy không qua terminal thì nó tự trả lời "có" cho mọi câu hỏi. Rollback và xoá bản deploy cũ do chủ sở hữu tự chạy trong terminal; không rollback về trước một lần thay secret vì bị lộ.
+- **Gate mới:** đổi `.docs-hub/gate-ref` deploy mọi trang cùng lúc. Quy trình: xoá biến `PAGES_PROJECT`, merge `gate-ref`, đặt lại biến, deploy riêng `trang-thu`, kiểm tra, rồi mới `all`. Tag phải chứa gate thật (`apps/gate/functions/_middleware.ts` gọi `createGate`); bản trên `main` trước T3.2 cho mọi request đi qua.
+- **Đã loại:** GitHub App manifest flow (cần một server nhận mã ở localhost); tự bật Fail closed và tự xoá bản deploy cũ (chủ sở hữu bấm, công cụ chỉ đọc lại); ghi `.dev.vars`.
+- **Chấp nhận:** Cloudflare không cho đọc giá trị secret, nên `secrets` chỉ so được tên. `rotate` dừng giữa chừng thì phải chạy lại.
+- **Theo dõi:** chưa chạy với tài khoản GitHub và Cloudflare thật; chưa xác nhận `pages secret bulk` có giữ `fail_open` không (công cụ đọc lại nên sẽ thấy); chưa xác nhận một token chỉ có Pages: Edit có deploy được binding D1 không (hướng dẫn coi như được).
+
+### D-72 · Kiểm tra bảo mật cuối M2–M3 (T3.8, 22/12/2026)
+
+- **Bối cảnh:** `security-auditor` đọc lại toàn bộ hub và gate trước lần deploy đầu tiên, ở năm vị trí: người lạ, người có link hoặc mật khẩu, trang có script xấu, phiên hub bị lộ, token bị lộ. Không có lỗi nghiêm trọng hay cao.
+- **Đã sửa:**
+  - Vé lấy trước khi bấm "Đăng xuất mọi thiết bị khác" vẫn đổi được cookie chủ sở hữu 7 ngày sau đó. Gate nay từ chối vé có `iat` ≤ `cred_version` của trang. Vé ký đúng giây đăng xuất cũng bị từ chối; mở lại từ hub là được.
+  - Asset server của Pages giữ mỗi file đã phục vụ một tuần, khoá theo cả URL, và dùng bản đó trước khi trả 404. File đã bỏ khỏi trang, hay file của trang cũ cùng slug, vì vậy vẫn đọc được. Gate nay thêm `__hub_deploy=<commit>` vào request gửi cho asset server, nên mỗi lần deploy có khoá riêng, rồi bỏ phần này khỏi `Location` khi chuyển hướng.
+  - Log lượt mở có thể dùng hết lượt đọc D1 mỗi ngày: xem D-64.
+  - Bước khẩn cấp ở D-55 có thêm việc kiểm tra link chia sẻ lạ. Worker hub tắt `preview_urls` để bản cũ không còn chạy với D1 production.
+- **Chấp nhận:**
+  - Service worker của một trang thấy được vé chủ sở hữu của **chính trang đó**. Trang có script xấu có thể gửi vé ra ngoài và giữ quyền chủ sở hữu của trang đó 7 ngày; trang khác và hub không bị ảnh hưởng. Ba trang hiện có dùng service worker riêng nên không chặn hẳn. Gặp trường hợp này: gỡ trang rồi đặt trở lại (tăng `cred_version`), sau đó xoá dữ liệu trang web trên các máy đã mở.
+  - Một trang có script xấu đặt được nhiều cookie lớn cho cả `<pages-project>.pages.dev`, làm trình duyệt đó không mở được trang nào. Hub và dữ liệu không bị ảnh hưởng. Cách sửa: xoá cookie của `pages.dev` trong trình duyệt.
+  - Ai gửi đủ 100.000 request trong một ngày thì hub và mọi trang ngừng tới 07:00 sáng giờ Việt Nam. Gói Free không có cách chặn; nhờ fail closed, lúc đó không trang nào bị lộ.
+- **Đã loại:** chặn mọi service worker (hỏng ba trang hiện có); thêm trường trong `page.json` để cho phép service worker từng trang (chưa làm, chủ sở hữu quyết định).
+- **Theo dõi:** cache của asset server chỉ có trên production; test dùng bản giả dựng theo mã của nó. Kiểm lại ở T3.7: đăng bản bỏ một file, file đó phải trả 404.
+
+### D-73 · Khôi phục dữ liệu trên thiết bị khác và xử lý xung đột (T5.3, 22/12/2026)
+
+- **Trạng thái:** đồng bộ vẫn tắt ở mọi trang cho tới T5.6.
+- **Bối cảnh:** `sync.js` phải thay localStorage và IndexedDB của một app đang chạy mà không biết gì về app đó. App có thể ghi lại dữ liệu cũ đang giữ trong bộ nhớ, tab có thể bị đóng giữa chừng, đồng hồ hai máy có thể lệch.
+- **Nguyên tắc:** thay đổi mà chủ sở hữu thật sự làm không thua, và không bị đẩy khỏi lịch sử, vì những lần app tự ghi.
+- **Lựa chọn:**
+  - **Ghi dữ liệu trong một lượt tải trang riêng, trước khi app chạy.** Lượt 1 quyết định, tải bản mới, kiểm checksum và lưu quyết định. Lượt 2 chặn app, so lại dữ liệu rồi ghi. Lượt 3 app chạy với dữ liệu mới.
+  - **Lưu quyết định trước, ghi sau.** Bản ghi `restore` giữ cả dữ liệu mới lẫn dữ liệu cũ của máy. Dấu `phase` được lưu trước lần ghi đầu tiên: chưa có dấu nghĩa là chưa ghi dở gì, nên bỏ được.
+  - **So lại ngay trước khi ghi.** Dữ liệu đã khác lúc quyết định thì bỏ lần khôi phục này, lần mở sau quyết định lại. Sau 3 lần liên tiếp, trang chạy với dữ liệu của máy và có thông báo.
+  - **Bản mới hơn thắng, theo lúc chủ sở hữu sửa.** Một lần ghi là của chủ khi có thao tác thật (chạm, gõ, thả, dán, hoặc trả lời một hộp thoại `alert`/`confirm`/`prompt` mà trình duyệt thật sự hiện, tức lệnh gọi chặn từ 200 ms) trong 10 giây trước đó. Dữ liệu app tự ghi mang thời điểm "bản gốc + 1 ms". Hai bản cách nhau dưới 1 giây thì coi như giữa chúng không có thay đổi nào của chủ.
+  - **Xoá hết và quay lại cũng là sửa.** Dữ liệu rỗng có thời điểm sửa là việc của chủ; trình duyệt tự xoá dữ liệu thì xoá luôn thời điểm đó. Dữ liệu trùng với một bản **cũ hơn bản gốc**, hoặc với bản của **máy khác** có trước lúc sửa, là một thay đổi chưa ai có. Trùng với chính bản gốc, với bản máy này gửi sau bản gốc, hoặc với một bản có từ lúc sửa trở đi thì không phải thay đổi. Lúc sửa luôn được tính là sau bản gốc, kể cả khi đồng hồ máy bị lùi.
+  - **Bản thua được tải lên lịch sử trước**, kể cả khi một bản cũ trong lịch sử có cùng nội dung: bản cũ đó có thể sắp bị tỉa. Tải lên không được thì không ghi đè gì.
+  - **Cột `edited`** ở `sync_snapshots`: bản có thay đổi của chủ, và mọi bản thua vừa tải lên (có thể là bản duy nhất). Khi tỉa còn 30 bản: bản vừa lưu, 3 bản mới nhất không `edited`, các bản `edited`, rồi `id` lớn. Nhờ vậy app tự lưu bao nhiêu lần cũng chỉ chiếm 3 chỗ.
+  - **Trang bị đặt lại** (gỡ, hoặc giao cho khách khác): hub ghi dấu `sync:reset:<slug>` trong cùng batch xoá snapshot. Máy còn dữ liệu từ trước đó không gửi và không khôi phục gì, mà hỏi chủ: giữ cho trang hiện tại, hay xoá khỏi máy. Máy trống, hoặc có đúng dữ liệu mới nhất, thì không hỏi. Thay đổi làm khi máy chưa biết lần đặt lại, kể cả xoá hết, là của trang cũ: không được gửi như một lần sửa. Máy quên bản gốc của trang cũ, nên sau đó tính như máy chưa từng đồng bộ (bảng dưới). Gate từ chối bản tải lên chưa biết dấu mới (`409 page_reset`).
+  - **Dùng lại bản cũ trên hub (D-70)** tính như một lần sửa vào lúc đó, kể cả khi đó là bản gốc của máy. Chỉ thay đổi sau lúc đó mới thắng. Gate lưu `created_at = min(giờ máy gửi, max(giờ gate, bản đang dùng + 1))`, không bao giờ nâng cao hơn giờ máy gửi.
+  - **Dữ liệu chưa từng đồng bộ:**
+
+    | Dữ liệu trên máy | Kết quả |
+    | --- | --- |
+    | Trống, hoặc app tự tạo và chưa ai dùng | Thua mọi dữ liệu thật |
+    | Máy bắt đầu trống, chủ đã sửa, gate đã có dữ liệu thật | Vào lịch sử, có thông báo |
+    | Có từ trước khi bật đồng bộ, gate chưa có dữ liệu thật | Thắng |
+    | Có từ trước khi bật đồng bộ, gate đã có dữ liệu thật | Vào lịch sử, có thông báo |
+
+  - **Không tải lại trang đang dùng.** Trang đã mở quá 10 giây và đã có thao tác thì chỉ hiện thông báo kèm nút "Tải lại trang".
+  - **Lỗi lặp lại:** từ lần thứ hai có nút "Mở trang, không đồng bộ lần này". Sau đó không bao giờ ghi bản khôi phục dở dang đè lên máy; dữ liệu trên máy vào lịch sử, và nếu trang đã bị đặt lại thì hỏi chủ.
+- **Đã loại:** ghi dữ liệu ngay trong trang đang mở (app ghi đè lại khi rời trang); `navigator.userActivation` (giữ mãi sau cú chạm đầu, trình duyệt cũ không có); đoán `edited` từ thời điểm (sai khi hub dùng lại bản cũ); gate tự nâng bản tải lên lên trên bản đang dùng (làm thay đổi cũ thắng bản chủ vừa dùng lại, trái D-70); hỏi người dùng chọn bản nào khi xung đột (PRD muốn tự quyết và giữ bản thua).
+- **Chấp nhận:**
+  - App lưu chậm hơn 10 giây sau thao tác cuối thì lần ghi đó bị coi là app tự ghi: vẫn được đẩy, nhưng có thể thua và bị tỉa trước.
+  - Trình duyệt bị tắt trong khoảng 2 giây sau khi sửa: dữ liệu còn trên máy nhưng mất thời điểm sửa, nên có thể thua một bản cũ hơn. Nó vẫn vào lịch sử.
+  - Khôi phục để lại bản sao đầy đủ của dữ liệu trên mọi máy mà chủ mở trang. Đăng xuất không xoá bản sao đó.
+- **Theo dõi:** chưa thử trên iPhone và Android thật, và với snapshot gần 20 MB (T5.5, T6.3).

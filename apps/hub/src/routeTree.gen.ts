@@ -11,6 +11,10 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PublishRouteImport } from './routes/publish'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as PagesSlugRouteImport } from './routes/pages.$slug'
+import { Route as PagesSlugCompareRouteImport } from './routes/pages.$slug_.compare'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +26,86 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PublishRoute = PublishRouteImport.update({
+  id: '/publish',
+  path: '/publish',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PagesSlugRoute = PagesSlugRouteImport.update({
+  id: '/pages/$slug',
+  path: '/pages/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PagesSlugCompareRoute = PagesSlugCompareRouteImport.update({
+  id: '/pages/$slug_/compare',
+  path: '/pages/$slug/compare',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/publish': typeof PublishRoute
+  '/settings': typeof SettingsRoute
+  '/pages/$slug': typeof PagesSlugRoute
+  '/pages/$slug/compare': typeof PagesSlugCompareRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/publish': typeof PublishRoute
+  '/settings': typeof SettingsRoute
+  '/pages/$slug': typeof PagesSlugRoute
+  '/pages/$slug/compare': typeof PagesSlugCompareRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/publish': typeof PublishRoute
+  '/settings': typeof SettingsRoute
+  '/pages/$slug': typeof PagesSlugRoute
+  '/pages/$slug_/compare': typeof PagesSlugCompareRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/login'
+  fullPaths:
+    | '/'
+    | '/login'
+    | '/publish'
+    | '/settings'
+    | '/pages/$slug'
+    | '/pages/$slug/compare'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/login'
-  id: '__root__' | '/' | '/login'
+  to:
+    | '/'
+    | '/login'
+    | '/publish'
+    | '/settings'
+    | '/pages/$slug'
+    | '/pages/$slug/compare'
+  id:
+    | '__root__'
+    | '/'
+    | '/login'
+    | '/publish'
+    | '/settings'
+    | '/pages/$slug'
+    | '/pages/$slug_/compare'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
+  PublishRoute: typeof PublishRoute
+  SettingsRoute: typeof SettingsRoute
+  PagesSlugRoute: typeof PagesSlugRoute
+  PagesSlugCompareRoute: typeof PagesSlugCompareRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +124,44 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/publish': {
+      id: '/publish'
+      path: '/publish'
+      fullPath: '/publish'
+      preLoaderRoute: typeof PublishRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pages/$slug': {
+      id: '/pages/$slug'
+      path: '/pages/$slug'
+      fullPath: '/pages/$slug'
+      preLoaderRoute: typeof PagesSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pages/$slug_/compare': {
+      id: '/pages/$slug_/compare'
+      path: '/pages/$slug/compare'
+      fullPath: '/pages/$slug/compare'
+      preLoaderRoute: typeof PagesSlugCompareRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
+  PublishRoute: PublishRoute,
+  SettingsRoute: SettingsRoute,
+  PagesSlugRoute: PagesSlugRoute,
+  PagesSlugCompareRoute: PagesSlugCompareRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

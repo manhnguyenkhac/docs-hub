@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { createRootRouteWithContext, Outlet } from '@tanstack/react-router'
+import { LeaveGuard } from '@/components/leave-guard'
 
 export interface RouterContext {
   queryClient: QueryClient
@@ -13,6 +14,7 @@ function RootLayout() {
   return (
     <div className="min-h-dvh bg-background text-foreground">
       <Outlet />
+      <LeaveGuard />
     </div>
   )
 }

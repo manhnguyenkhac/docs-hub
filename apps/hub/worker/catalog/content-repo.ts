@@ -1,7 +1,8 @@
 import { isValidSlug } from '@docs-hub/shared'
 import { z } from 'zod'
-import { GitHubApiError, GitHubAppConfigError } from '../github/errors.ts'
+import { GitHubAppConfigError } from '../github/errors.ts'
 import type { GitHubApp } from '../github/index.ts'
+import { type ContentRepoName, createRepoClient } from '../github/repo-client.ts'
 import { readBytesCapped } from '../lib/read-capped.ts'
 
 // Read access to docs-hub-content (D-07) for the catalog: the tip of `main`, the page folders with their git tree SHA,
@@ -42,24 +43,26 @@ export class ContentRepoError extends Error {
   }
 }
 
-export interface ContentRepoName {
-  owner: string
-  name: string
-}
+export type { ContentRepoName } from '../github/repo-client.ts'
 
-const ContentRepoEnvSchema = z.object({
-  GITHUB_CONTENT_REPO: z
-    .string()
-    .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/)
-    .refine((value) => !['.', '..'].includes(value.split('/')[1] ?? '')),
-})
+const RepoNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/)
+  .refine((value) => !['.', '..'].includes(value.split('/')[1] ?? ''))
+
+/** Reads a setting that holds `owner/name`; null when it is missing or malformed. */
+export function readRepoName(env: unknown, setting: string): ContentRepoName | null {
+  const parsed = z.object({ [setting]: RepoNameSchema }).safeParse(env)
+  if (!parsed.success) return null
+  const [owner = '', name = ''] = parsed.data[setting]?.split('/') ?? []
+  return { owner, name }
+}
 
 /** Reads `GITHUB_CONTENT_REPO` (`owner/name`); the error names the variable, never its value. */
 export function parseContentRepoEnv(env: unknown): ContentRepoName {
-  const parsed = ContentRepoEnvSchema.safeParse(env)
-  if (!parsed.success) throw new GitHubAppConfigError('Content repo is not configured: GITHUB_CONTENT_REPO')
-  const [owner = '', name = ''] = parsed.data.GITHUB_CONTENT_REPO.split('/')
-  return { owner, name }
+  const repo = readRepoName(env, 'GITHUB_CONTENT_REPO')
+  if (!repo) throw new GitHubAppConfigError('Content repo is not configured: GITHUB_CONTENT_REPO')
+  return repo
 }
 
 const ShaSchema = z.string().regex(/^[0-9a-f]{40}$/)
@@ -68,51 +71,23 @@ const BranchSchema = z.object({
 })
 const ListingSchema = z.array(z.object({ type: z.string(), name: z.string(), sha: ShaSchema }))
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
-
 function assertSha(sha: string): void {
   if (!ShaSchema.safeParse(sha).success) throw new TypeError('commit SHA must be 40 lowercase hex characters')
 }
 
 export function createGitHubContentRepo(app: Pick<GitHubApp, 'request'>, repo: ContentRepoName): ContentRepo {
-  const base = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`
-
-  /** GETs `path` and parses the JSON answer with `schema`; `endpoint` names the call in errors (no data in it). */
-  async function getJson<T>(path: string, endpoint: string, schema: z.ZodType<T>): Promise<T> {
-    const res = await app.request(path)
-    if (res.status !== 200) {
-      await res.body?.cancel()
-      throw new GitHubApiError(res.status, `GitHub GET ${endpoint} returned ${res.status}`)
-    }
-    const parsed = schema.safeParse(parseJson(await res.text()))
-    if (!parsed.success) throw new GitHubApiError(res.status, `GitHub GET ${endpoint} returned an unexpected body`)
-    return parsed.data
-  }
+  const github = createRepoClient(app, repo)
 
   return {
     async head() {
-      const branch = await getJson(
-        `${base}/branches/${encodeURIComponent(CONTENT_BRANCH)}`,
-        '/repos/{owner}/{repo}/branches/{branch}',
-        BranchSchema,
-      )
+      const branch = await github.json('GET /branches/{branch}', `/branches/${CONTENT_BRANCH}`, BranchSchema)
       return { sha: branch.commit.sha, message: branch.commit.commit.message }
     },
 
     async listPageDirs(commitSha) {
       assertSha(commitSha)
       // A missing pages/ folder (404) is an error, never "no pages": treating it as empty would delete the catalog.
-      const entries = await getJson(
-        `${base}/contents/pages?ref=${commitSha}`,
-        '/repos/{owner}/{repo}/contents/pages',
-        ListingSchema,
-      )
+      const entries = await github.json('GET /contents/pages', `/contents/pages?ref=${commitSha}`, ListingSchema)
       if (entries.length >= MAX_PAGE_DIRS) throw new ContentRepoError('pages/ listing may be truncated')
       return entries
         .filter((entry) => entry.type === 'dir' && isValidSlug(entry.name))
@@ -122,17 +97,9 @@ export function createGitHubContentRepo(app: Pick<GitHubApp, 'request'>, repo: C
     async readPageJson(commitSha, slug) {
       assertSha(commitSha)
       if (!isValidSlug(slug)) throw new TypeError('invalid page slug')
-      const res = await app.request(`${base}/contents/pages/${encodeURIComponent(slug)}/page.json?ref=${commitSha}`, {
-        headers: { accept: 'application/vnd.github.raw+json' },
-      })
-      if (res.status === 404) {
-        await res.body?.cancel()
-        return null
-      }
-      if (res.status !== 200) {
-        await res.body?.cancel()
-        throw new GitHubApiError(res.status, `GitHub GET /repos/{owner}/{repo}/contents/{path} returned ${res.status}`)
-      }
+      const path = `/contents/pages/${encodeURIComponent(slug)}/page.json?ref=${commitSha}`
+      const res = await github.find('GET /contents/{path}', path, { accept: 'application/vnd.github.raw+json' })
+      if (!res) return null
       const bytes = await readBytesCapped(res.body, MAX_PAGE_JSON_BYTES)
       // TextDecoder drops a leading UTF-8 BOM, like prepare-site does before parsing page.json.
       return bytes === null ? null : new TextDecoder().decode(bytes)

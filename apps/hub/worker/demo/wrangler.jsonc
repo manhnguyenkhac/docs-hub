@@ -1,0 +1,31 @@
+// LOCAL DEMO ONLY: never deploy this config. Used by `npm run demo` and e2e/fullstack.spec.ts (scripts/demo.mjs) to run
+// the real hub and the real gate with a fake GitHub under `wrangler dev`.
+// It has a folder of its own because wrangler reads `.dev.vars` from the folder of its config: the demo must never see
+// the secrets next to apps/hub/wrangler.jsonc. Every setting the hub and the gate need is a fake value in index.ts.
+{
+  "$schema": "../../../../node_modules/wrangler/config-schema.json",
+  "name": "docs-hub-demo",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  // The built SPA; scripts/demo.mjs passes the copy it serves (--assets). The Worker runs first: one address serves the
+  // hub and every page.
+  "assets": {
+    "directory": "../../dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  // Local D1 only (--persist-to .wrangler/demo/<port>/state), empty at every start.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "docs-hub-demo",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../../../packages/db/migrations"
+    }
+  ],
+  // How long a fake deploy takes; scripts/demo.mjs may pass another value.
+  "vars": { "DEPLOY_DELAY_MS": "5000" }
+}

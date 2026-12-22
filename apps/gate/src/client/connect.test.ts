@@ -15,6 +15,7 @@ function setup(answers: Answer[]) {
       calls.push(`fetch:${answer.status}`)
       return answer
     }),
+    offline: vi.fn(),
     enable: vi.fn(async () => {
       calls.push('enable')
     }),
@@ -36,7 +37,8 @@ function setup(answers: Answer[]) {
   }
 }
 
-const enabled: Answer = { status: 200, state: { enabled: true, latest: null } }
+const state: SyncState = { enabled: true, skew: 0, hubPage: null, reset: 0, latest: null, history: [] }
+const enabled: Answer = { status: 200, state }
 
 describe('connect', () => {
   beforeEach(() => {
@@ -50,6 +52,7 @@ describe('connect', () => {
     const t = setup([enabled])
     await connect(t.deps)
     expect(t.calls).toEqual(['fetch:200', 'enable'])
+    expect(t.deps.offline).not.toHaveBeenCalled()
   })
 
   for (const status of [401, 403, 404, 405, 408, 410, 429]) {
@@ -64,7 +67,7 @@ describe('connect', () => {
   it('turns sync off on 200 with an invalid body or enabled: false', async () => {
     const t = setup([{ status: 200, state: null }])
     await connect(t.deps)
-    const u = setup([{ status: 200, state: { enabled: false, latest: null } }])
+    const u = setup([{ status: 200, state: { ...state, enabled: false } }])
     await connect(u.deps)
     expect([...t.calls, ...u.calls]).toEqual(['fetch:200', 'disable:200', 'fetch:200', 'disable:200'])
   })
@@ -95,6 +98,7 @@ describe('connect', () => {
     await connect(t.deps)
     await vi.advanceTimersByTimeAsync(STATE_RETRY_MS * 2)
     expect(t.calls).toEqual(['fetch:0', 'fetch:500', 'fetch:200', 'enable'])
+    expect(t.deps.offline).toHaveBeenCalledTimes(2)
   })
 
   it('a pending retry does nothing once sync was torn down', async () => {

@@ -1,0 +1,18 @@
+{
+  "name": "@docs-hub/mcp",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "docs-hub MCP server (stdio): lets an AI assistant list, read, publish and restore pages",
+  "bin": {
+    "docs-hub-mcp": "bin/docs-hub-mcp.js"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docs-hub/cli": "*",
+    "@docs-hub/shared": "*",
+    "zod": "^4.6.7"
+  }
+}

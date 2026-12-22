@@ -29,21 +29,9 @@ export interface EncodeContext {
 
 type EncodedObject = { [key: string]: EncodedValue }
 
-const BINARY_VIEWS = [
-  'Int8Array',
-  'Uint8Array',
-  'Uint8ClampedArray',
-  'Int16Array',
-  'Uint16Array',
-  'Int32Array',
-  'Uint32Array',
-  'Float16Array',
-  'Float32Array',
-  'Float64Array',
-  'BigInt64Array',
-  'BigUint64Array',
-  'DataView',
-]
+/** Typed arrays and DataView; new kinds only when the browser knows them. */
+const BINARY_VIEW = /^(?:(?:Big)?(?:Ui|I)nt\d+(?:Clamped)?Array|Float\d+Array|DataView)$/
+const SPECIAL_NUMBER = /^(?:NaN|-?Infinity|-0)$/
 
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/
 // A multiple of 3, so each slice encodes to base64 without padding in the middle.
@@ -83,11 +71,13 @@ export function jsonStringBytes(value: string): number {
 }
 
 function encodeNumber(value: number): EncodedValue {
-  if (Number.isNaN(value)) return { $t: 'number', v: 'NaN' }
-  if (value === Number.POSITIVE_INFINITY) return { $t: 'number', v: 'Infinity' }
-  if (value === Number.NEGATIVE_INFINITY) return { $t: 'number', v: '-Infinity' }
   if (Object.is(value, -0)) return { $t: 'number', v: '-0' }
-  return value
+  return Number.isFinite(value) ? value : { $t: 'number', v: String(value) }
+}
+
+/** Not an assignment: '__proto__' must become an own key instead of changing the prototype. */
+function setOwn(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
 function encodeBlob(blob: Blob, out: EncodedObject, ctx: EncodeContext): void {
@@ -107,6 +97,8 @@ function encodeBlob(blob: Blob, out: EncodedObject, ctx: EncodeContext): void {
 export function encodeValue(value: unknown, ctx: EncodeContext): EncodedValue {
   return encodeInner(value, ctx, new Set())
 }
+
+const notEncodable = (what: string) => new SyncCodecError(`cannot encode type ${what}`)
 
 function encodeInner(value: unknown, ctx: EncodeContext, ancestors: Set<object>): EncodedValue {
   switch (typeof value) {
@@ -128,13 +120,13 @@ function encodeInner(value: unknown, ctx: EncodeContext, ancestors: Set<object>)
     case 'object':
       break
     default:
-      throw new SyncCodecError(`cannot encode a value of type ${typeof value}`)
+      throw notEncodable(typeof value)
   }
   if (value === null) {
     grow(ctx, 4)
     return null
   }
-  if (ancestors.has(value)) throw new SyncCodecError('cannot encode a cyclic value')
+  if (ancestors.has(value)) throw notEncodable('cycle')
   ancestors.add(value)
   try {
     return encodeObject(value, ctx, ancestors)
@@ -156,12 +148,7 @@ function encodeObject(value: object, ctx: EncodeContext, ancestors: Set<object>)
       const out: EncodedObject = {}
       for (const key of Object.keys(value)) {
         grow(ctx, jsonStringBytes(key) + 2)
-        Object.defineProperty(out, key, {
-          value: encodeInner((value as Record<string, unknown>)[key], ctx, ancestors),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
+        setOwn(out, key, encodeInner((value as Record<string, unknown>)[key], ctx, ancestors))
       }
       return Object.hasOwn(out, '$t') ? { $t: 'Object', v: out } : out
     }
@@ -210,13 +197,13 @@ function encodeObject(value: object, ctx: EncodeContext, ancestors: Set<object>)
       return out
     }
   }
-  if (BINARY_VIEWS.includes(tag) && ArrayBuffer.isView(value)) {
+  if (BINARY_VIEW.test(tag) && ArrayBuffer.isView(value)) {
     const view = value as ArrayBufferView
     const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
     grow(ctx, Math.ceil(bytes.byteLength / 3) * 4)
     return { $t: tag, b64: bytesToBase64(bytes) }
   }
-  throw new SyncCodecError(`cannot encode a value of type ${tag}`)
+  throw notEncodable(tag)
 }
 
 /** Waits for every Blob read started by encodeValue (and any started while waiting). */
@@ -234,22 +221,22 @@ export async function encodeValueAsync(value: unknown, maxSize = Number.POSITIVE
   return encoded
 }
 
-function fail(message: string): never {
-  throw new SyncCodecError(message)
+function fail(tag: unknown): never {
+  throw new SyncCodecError(`cannot decode ${tag}`)
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function field(obj: Record<string, unknown>, key: string, type: 'string' | 'number'): string | number {
   const value = obj[key]
-  if (typeof value !== type) fail(`${String(obj.$t)}: field ${key} must be a ${type}`)
+  if (typeof value !== type) fail(obj.$t)
   return value as string | number
 }
 
 function decodeBinary(tag: string, b64: unknown): unknown {
-  if (typeof b64 !== 'string') fail(`${tag}: field b64 must be a string`)
+  if (typeof b64 !== 'string') fail(tag)
   const bytes = base64ToBytes(b64)
   if (tag === 'ArrayBuffer') return bytes.buffer
   if (tag === 'DataView') return new DataView(bytes.buffer)
@@ -258,9 +245,9 @@ function decodeBinary(tag: string, b64: unknown): unknown {
         buffer: ArrayBuffer,
       ) => ArrayBufferView)
     | undefined
-  if (typeof Ctor !== 'function') fail(`${tag} is not available in this browser`)
+  if (typeof Ctor !== 'function') fail(tag)
   const unit = (Ctor as unknown as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT
-  if (bytes.byteLength % unit !== 0) fail(`${tag}: byte length ${bytes.byteLength} is not a multiple of ${unit}`)
+  if (bytes.byteLength % unit !== 0) fail(tag)
   return new Ctor(bytes.buffer)
 }
 
@@ -270,16 +257,12 @@ function decodeTagged(obj: Record<string, unknown>): unknown {
     case 'undefined':
       return undefined
     case 'number': {
-      const special = obj.v
-      if (special === 'NaN') return Number.NaN
-      if (special === 'Infinity') return Number.POSITIVE_INFINITY
-      if (special === '-Infinity') return Number.NEGATIVE_INFINITY
-      if (special === '-0') return -0
-      return fail('number: unknown special value')
+      const special = field(obj, 'v', 'string') as string
+      return SPECIAL_NUMBER.test(special) ? Number(special) : fail(tag)
     }
     case 'bigint': {
       const text = field(obj, 'v', 'string') as string
-      if (!/^-?\d+$/.test(text)) fail('bigint: not an integer')
+      if (!/^-?\d+$/.test(text)) fail(tag)
       return BigInt(text)
     }
     case 'Date': {
@@ -289,25 +272,24 @@ function decodeTagged(obj: Record<string, unknown>): unknown {
     case 'RegExp':
       try {
         return new RegExp(field(obj, 'source', 'string') as string, field(obj, 'flags', 'string') as string)
-      } catch (error) {
-        if (error instanceof SyncCodecError) throw error
-        return fail('RegExp: invalid source or flags')
+      } catch {
+        return fail(tag)
       }
     case 'Object': {
-      if (!isRecord(obj.v)) fail('Object: field v must be an object')
+      if (!isRecord(obj.v)) fail(tag)
       return decodePlainObject(obj.v)
     }
     case 'Map': {
-      if (!Array.isArray(obj.v)) fail('Map: field v must be an array')
+      if (!Array.isArray(obj.v)) fail(tag)
       const map = new Map<unknown, unknown>()
       for (const entry of obj.v) {
-        if (!Array.isArray(entry) || entry.length !== 2) fail('Map: each entry must be a [key, value] pair')
+        if (!Array.isArray(entry) || entry.length !== 2) fail(tag)
         map.set(decodeValue(entry[0]), decodeValue(entry[1]))
       }
       return map
     }
     case 'Set': {
-      if (!Array.isArray(obj.v)) fail('Set: field v must be an array')
+      if (!Array.isArray(obj.v)) fail(tag)
       return new Set(obj.v.map((item) => decodeValue(item)))
     }
     case 'Blob':
@@ -320,21 +302,14 @@ function decodeTagged(obj: Record<string, unknown>): unknown {
         lastModified: field(obj, 'lastModified', 'number') as number,
       })
   }
-  if (typeof tag === 'string' && (tag === 'ArrayBuffer' || BINARY_VIEWS.includes(tag)))
-    return decodeBinary(tag, obj.b64)
-  return fail(`unknown tag ${JSON.stringify(tag)}`)
+  if (typeof tag === 'string' && (tag === 'ArrayBuffer' || BINARY_VIEW.test(tag))) return decodeBinary(tag, obj.b64)
+  return fail(tag)
 }
 
 function decodePlainObject(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(obj)) {
-    // defineProperty keeps '__proto__' an own key instead of changing the prototype.
-    Object.defineProperty(out, key, {
-      value: decodeValue(obj[key]),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    })
+    setOwn(out, key, decodeValue(obj[key]))
   }
   return out
 }
@@ -343,7 +318,7 @@ function decodePlainObject(obj: Record<string, unknown>): Record<string, unknown
 export function decodeValue(value: unknown): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) fail('a plain number must be finite')
+    if (!Number.isFinite(value)) fail(value)
     return value
   }
   if (Array.isArray(value)) return value.map((item) => decodeValue(item))
@@ -351,7 +326,7 @@ export function decodeValue(value: unknown): unknown {
     if (Object.hasOwn(value, '$t')) return decodeTagged(value)
     return decodePlainObject(value)
   }
-  return fail(`cannot decode a value of type ${typeof value}`)
+  return fail(typeof value)
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -364,12 +339,12 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-  if (b64.length % 4 !== 0 || !B64_RE.test(b64)) fail('invalid base64')
+  if (b64.length % 4 !== 0 || !B64_RE.test(b64)) fail('base64')
   let binary: string
   try {
     binary = atob(b64)
   } catch {
-    return fail('invalid base64')
+    return fail('base64')
   }
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)

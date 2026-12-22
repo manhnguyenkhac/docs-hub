@@ -74,13 +74,32 @@ describe('collect', () => {
         ['app', 'firebaseLocalStorageDb', SYNC_META_DB, 'cache-v1', 'other'].map((name) => ({ name, version: 1 })),
       open(name: string) {
         opened.push(name)
+        // As a browser answers for a database that was deleted after databases() listed it.
         const request: Partial<IDBOpenDBRequest> = {}
-        queueMicrotask(() => request.onerror?.call(request as IDBOpenDBRequest, new Event('error')))
+        queueMicrotask(() => {
+          request.onupgradeneeded?.call(
+            request as IDBOpenDBRequest,
+            new Event('upgradeneeded') as IDBVersionChangeEvent,
+          )
+          request.onerror?.call(request as IDBOpenDBRequest, new Event('error'))
+        })
         return request
       },
     } as unknown as IDBFactory
     const exclude = createExcludeMatcher({ localStorage: [], indexedDB: ['cache-*'] })
     expect(await readIndexedDB(factory, createEncodeContext(Number.POSITIVE_INFINITY), exclude)).toEqual([])
     expect(opened).toEqual(['app', 'other'])
+  })
+
+  it('readIndexedDB fails when a database cannot be opened, instead of leaving it out', async () => {
+    const factory = {
+      databases: async () => [{ name: 'app', version: 1 }],
+      open() {
+        const request = { error: new Error('UnknownError') } as unknown as IDBOpenDBRequest
+        queueMicrotask(() => request.onerror?.call(request, new Event('error')))
+        return request
+      },
+    } as unknown as IDBFactory
+    await expect(readIndexedDB(factory, createEncodeContext(1_000))).rejects.toThrow('UnknownError')
   })
 })

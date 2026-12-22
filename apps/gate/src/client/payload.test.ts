@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SnapshotPayload } from '../sync-protocol'
 import { PayloadTooLargeError } from './codec'
-import { preparePayload, serializePayload, sha256Hex, splitUtf8 } from './payload'
+import { joinChunks, NOTHING, parsePayload, preparePayload, serializePayload, sha256Hex, splitUtf8 } from './payload'
 
 const sample: SnapshotPayload = {
   v: 1,
@@ -13,6 +13,52 @@ const sample: SnapshotPayload = {
 }
 
 const fatal = new TextDecoder('utf-8', { fatal: true })
+
+describe('parsePayload', () => {
+  const store = {
+    name: 'anh',
+    keyPath: 'id',
+    autoIncrement: false,
+    indexes: [{ name: 'theo-ngay', keyPath: ['nam', 'thang'], unique: false, multiEntry: false }],
+    records: [[{ $t: 'Date', v: 5 }, { luc: { $t: 'Date', v: 5 } }]],
+  }
+  const full = { ...sample, indexedDB: [{ name: 'mau', version: 2, stores: [store] }] }
+  const bytesOf = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const withStore = (change: object) => ({
+    ...full,
+    indexedDB: [{ ...full.indexedDB[0], stores: [{ ...store, ...change }] }],
+  })
+
+  it('gives back what was serialized, from the joined chunks', () => {
+    const chunks = splitUtf8(bytesOf(full), 7)
+    expect(chunks.length).toBeGreaterThan(5)
+    expect(parsePayload(joinChunks(chunks))).toEqual(full)
+  })
+
+  it('rejects anything that could not be written back completely', () => {
+    for (const bad of [
+      null,
+      { ...full, v: 2 },
+      { ...full, localStorage: {} },
+      { ...full, localStorage: [['a', 1]] },
+      { ...full, localStorage: [['a']] },
+      { ...full, indexedDB: undefined },
+      { ...full, indexedDB: [{ ...full.indexedDB[0], version: 0 }] },
+      { ...full, indexedDB: [{ ...full.indexedDB[0], stores: null }] },
+      withStore({ name: 1 }),
+      withStore({ keyPath: 5 }),
+      withStore({ autoIncrement: undefined }),
+      withStore({ indexes: [{ name: 'x', keyPath: null, unique: false, multiEntry: false }] }),
+      withStore({ records: [['only-a-key']] }),
+      withStore({ records: [['k', { $t: 'KieuLa' }]] }),
+      withStore({ records: [['k', { $t: 'Blob', type: 'image/png' }]] }),
+    ]) {
+      expect(() => parsePayload(bytesOf(bad)), JSON.stringify(bad)).toThrow()
+    }
+    expect(() => parsePayload(bytesOf(full).subarray(1))).toThrow()
+    expect(() => parsePayload(new Uint8Array([0x22, 0xff, 0x22]))).toThrow()
+  })
+})
 
 describe('payload', () => {
   it('serializePayload is deterministic for the same input', () => {
@@ -67,5 +113,19 @@ describe('payload', () => {
     await expect(preparePayload(sample, 1, 0, { maxBytes: 10, chunkBytes: 4 })).rejects.toBeInstanceOf(
       PayloadTooLargeError,
     )
+  })
+
+  it('a snapshot without a key or record is empty, whatever databases the app has opened', async () => {
+    const withRecords = (records: [number, number][]): SnapshotPayload => ({
+      ...NOTHING,
+      indexedDB: [
+        { name: 'app', version: 1, stores: [{ name: 's', keyPath: null, autoIncrement: false, indexes: [], records }] },
+      ],
+    })
+    const opened = withRecords([])
+    expect((await preparePayload(NOTHING, 0, 0)).empty).toBe(true)
+    expect((await preparePayload(opened, 0, 0)).empty).toBe(true)
+    expect((await preparePayload({ ...opened, localStorage: [['a', '']] }, 0, 0)).empty).toBe(false)
+    expect((await preparePayload(withRecords([[1, 2]]), 0, 0)).empty).toBe(false)
   })
 })

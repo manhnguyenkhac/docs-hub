@@ -24,11 +24,15 @@ worker-configuration.d.ts
 .env*
 !.env.example
 
+# Private keys, such as the one GitHub lets the owner download for the App
+*.pem
+
 # Playwright
 test-results/
 playwright-report/
 blob-report/
 playwright/.cache/
+.playwright-mcp/
 
 # Claude Code personal config
 CLAUDE.local.md

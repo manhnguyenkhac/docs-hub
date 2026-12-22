@@ -1,0 +1,21 @@
+{
+  "name": "@docs-hub/cli",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "docs-hub command line: publish a folder, list pages, show and restore versions",
+  "bin": {
+    "docs-hub": "bin/docs-hub.js"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/test/fake-hub.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docs-hub/shared": "*",
+    "zod": "^4.6.7"
+  }
+}

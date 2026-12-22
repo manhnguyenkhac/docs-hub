@@ -22,7 +22,8 @@ describe('measurement Worker', () => {
     expect((await app.request('/scenario/jwt-warm?repeat=201', { method: 'POST' })).status).toBe(400)
   })
 
-  it('runs every scenario with repeat=2 after setup', async () => {
+  // Thirty scenarios, some with megabytes of app data: over 5 s on a busy machine.
+  it('runs every scenario with repeat=2 after setup', { timeout: 30_000 }, async () => {
     const names = (await (await app.request('/scenarios')).json()) as string[]
     expect(names).toEqual([
       'jwt-cold',
@@ -42,13 +43,25 @@ describe('measurement Worker', () => {
       'webhook-noop-max-body',
       'webhook-1-page',
       'webhook-max-pages',
+      'backup-idle',
+      'backup-chunk-plain',
+      'backup-chunk-vietnamese',
+      'backup-last-chunk',
+      'cron-idle',
+      'backup-download-plain',
+      'backup-download-vietnamese',
+      'publish-commit-60',
+      'publish-commit-250',
+      'publish-commit-500',
+      'versions-30',
+      'meta-sync-500',
     ])
     for (const name of names) {
       const prepared = await app.request(`/prepare/${name}?repeat=2`, { method: 'POST' })
       expect(prepared.status, name).toBe(200)
       expect(await prepared.json()).toStrictEqual({
         scenario: name,
-        prepared: name === 'auth-callback' || name.startsWith('webhook-'),
+        prepared: name === 'auth-callback' || /^(webhook|backup|cron)-/.test(name),
       })
       const res = await app.request(`/scenario/${name}?repeat=2`, { method: 'POST' })
       expect(res.status, name).toBe(200)

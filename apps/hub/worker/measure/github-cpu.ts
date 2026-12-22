@@ -12,6 +12,8 @@ import { createMemoryKvCache, type KvCache } from '../lib/kv-cache.ts'
 import { createD1KvCache } from '../lib/kv-cache-d1.ts'
 import { createFakeGitHubApi, type FakeGitHubApi, generateTestAppKey } from '../test/fake-github-api.ts'
 import { AUTH_PREPARE, AUTH_SCENARIOS, type AuthSetup, setupAuth } from './auth-scenarios.ts'
+import { BACKUP_PREPARE, BACKUP_SCENARIOS, type BackupSetup, setupBackup } from './backup-scenarios.ts'
+import { PUBLISH_SCENARIOS, type PublishSetup, setupPublish } from './publish-scenarios.ts'
 import { setupWebhook, WEBHOOK_PREPARE, WEBHOOK_SCENARIOS, type WebhookSetup } from './webhook-scenarios.ts'
 
 const APP_ID = '1'
@@ -27,6 +29,8 @@ interface Setup {
   app: GitHubApp
   auth: AuthSetup
   webhook: WebhookSetup
+  publish: PublishSetup
+  backup: BackupSetup
 }
 
 let setup: Setup | undefined
@@ -56,6 +60,8 @@ const SCENARIOS: Record<string, (s: Setup) => Promise<unknown>> = {
   },
   ...Object.fromEntries(Object.entries(AUTH_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.auth)])),
   ...Object.fromEntries(Object.entries(WEBHOOK_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.webhook)])),
+  ...Object.fromEntries(Object.entries(BACKUP_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.backup)])),
+  ...Object.fromEntries(Object.entries(PUBLISH_SCENARIOS).map(([name, run]) => [name, (s: Setup) => run(s.publish)])),
 }
 
 const RepeatSchema = z.coerce.number().int().min(1).max(200)
@@ -85,11 +91,14 @@ app.post('/setup', async (c) => {
     importedKey: await importAppPrivateKey(key.privateKeyPem),
   }
   // The persistent client keeps its memory token across scenario requests, like getGitHubApp does.
+  const auth = await setupAuth(db)
   const s: Setup = {
     ...base,
     app: newApp(base, sharedCache),
-    auth: await setupAuth(db),
+    auth,
     webhook: await setupWebhook(db),
+    publish: setupPublish(auth),
+    backup: setupBackup(db, auth),
   }
   await s.app.installationToken()
   await newApp(base, createD1KvCache(db)).installationToken()
@@ -105,6 +114,9 @@ const PREPARE: Record<string, (s: Setup, repeat: number) => Promise<void>> = {
   ),
   ...Object.fromEntries(
     Object.entries(WEBHOOK_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.webhook, repeat)]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(BACKUP_PREPARE).map(([name, run]) => [name, (s: Setup, repeat: number) => run(s.backup, repeat)]),
   ),
 }
 

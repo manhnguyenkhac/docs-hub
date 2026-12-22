@@ -1,6 +1,11 @@
 # Local secrets for `wrangler pages dev` of the gate. Copy to `.dev.vars` (gitignored).
-# Production values are set on the Pages project (docs/ARCHITECTURE.md §6).
+# Production values are set on the Pages project, preview environment included (docs/ARCHITECTURE.md §6).
+# Create each secret with `openssl rand -hex 32`; under 32 characters the gate refuses every request.
+# GRANT_SECRET: the same value as the hub; it signs the 60-second owner grants.
 GRANT_SECRET=
+# COOKIE_SECRET: only the gate has it. Signs the access cookies and keys the IP hashes in D1.
 COOKIE_SECRET=
+# PASSWORD_PEPPER: the same value as the hub. Changing it invalidates every page password.
 PASSWORD_PEPPER=
+# HUB_URL: origin of the hub, https (http only for localhost).
 HUB_URL=http://localhost:5173

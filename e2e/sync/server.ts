@@ -1,5 +1,6 @@
 // Test double of a synced page and the gate's /__hub/sync/* endpoints, following the contract in
-// apps/gate/src/sync-protocol.ts (docs/ARCHITECTURE.md §4.6) until T5.2 builds the real gate side.
+// apps/gate/src/sync-protocol.ts (docs/ARCHITECTURE.md §4.6). Here every test has an empty history of its own and can
+// see each request; e2e/gate.spec.ts runs the main cases on the real gate.
 // Run directly with Node's type stripping: node e2e/sync/server.ts [port]. Loopback only, no dependencies.
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -10,6 +11,8 @@ import {
   SYNC_CHUNK_MAX_BYTES,
   SYNC_DEVICE_ID_PATTERN,
   SYNC_EXCLUDE_ATTRIBUTE,
+  SYNC_KEEP_SNAPSHOTS,
+  SYNC_KEEP_UNEDITED,
   SYNC_MARKER_HEADER,
   SYNC_MAX_CHUNKS,
   SYNC_MAX_PAYLOAD_BYTES,
@@ -18,10 +21,20 @@ import {
   SYNC_SCRIPT_PATH,
   SYNC_SNAPSHOT_PATH,
   SYNC_STATE_PATH,
+  type SyncSnapshotInfo,
   type SyncStateResponse,
   type SyncUploadMeta,
+  type SyncUploadResponse,
 } from '../../apps/gate/src/sync-protocol.ts'
-import { E2E_PAGE_EXCLUDE, SYNC_E2E_PORT, TEST_COOKIE, TEST_ROLES, type TestRole } from './constants.ts'
+import {
+  E2E_HUB_URL,
+  E2E_PAGE_EXCLUDE,
+  E2E_SLUG,
+  SYNC_E2E_PORT,
+  TEST_COOKIE,
+  TEST_ROLES,
+  type TestRole,
+} from './constants.ts'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
 const FILES = {
@@ -42,6 +55,9 @@ interface LoggedRequest {
 
 interface StoredSnapshot {
   id: number
+  /** `created_at` as the gate stores it: the client's value, capped as sync-protocol.ts says. */
+  createdAt: number
+  edited: boolean
   meta: SyncUploadMeta
   chunks: Buffer[]
 }
@@ -49,7 +65,10 @@ interface StoredSnapshot {
 interface Namespace {
   requests: LoggedRequest[]
   uploads: Map<string, { meta: SyncUploadMeta; chunks: Buffer[] }>
+  /** Completed snapshots, oldest upload (lowest id) first. */
   snapshots: StoredSnapshot[]
+  /** The page's reset marker (SyncStateResponse.reset). */
+  reset: number
 }
 
 const namespaces = new Map<string, Namespace>()
@@ -58,7 +77,7 @@ let nextId = 1
 function namespaceOf(testId: string): Namespace {
   let ns = namespaces.get(testId)
   if (!ns) {
-    ns = { requests: [], uploads: new Map(), snapshots: [] }
+    ns = { requests: [], uploads: new Map(), snapshots: [], reset: 0 }
     namespaces.set(testId, ns)
   }
   return ns
@@ -105,6 +124,8 @@ function parseMeta(header: string | string[] | undefined): SyncUploadMeta | null
     SYNC_DEVICE_ID_PATTERN.test(meta.deviceId) &&
     (meta.baseVersion === null || isCount(meta.baseVersion, 1, Number.MAX_SAFE_INTEGER)) &&
     isCount(meta.createdAt, 0, Number.MAX_SAFE_INTEGER) &&
+    typeof meta.edited === 'boolean' &&
+    isCount(meta.reset, 0, Number.MAX_SAFE_INTEGER) &&
     SYNC_PUSH_REASONS.includes(meta.reason as SyncUploadMeta['reason'])
   return ok ? (meta as unknown as SyncUploadMeta) : null
 }
@@ -145,24 +166,44 @@ function utf8Ok(chunk: Buffer): boolean {
   }
 }
 
+/** ORDER BY created_at DESC, id DESC: the first one is the latest (sync-protocol.ts). */
+const inOrder = (ns: Namespace) => ns.snapshots.toSorted((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+
+const infoOf = ({ id, createdAt, meta, chunks }: StoredSnapshot): SyncSnapshotInfo => ({
+  id,
+  createdAt,
+  checksum: meta.checksum,
+  size: meta.size,
+  chunks: chunks.length,
+  deviceId: meta.deviceId,
+  baseVersion: meta.baseVersion,
+})
+
 function handleState(res: ServerResponse, role: TestRole, ns: Namespace): number {
   if (role === 'viewer') return json(res, 403, { v: 1, enabled: false })
   if (role === 'missing') return send(res, 404, 'Not found', 'text/plain; charset=utf-8')
-  const last = ns.snapshots.at(-1)
+  const history = inOrder(ns).map(infoOf)
   const body: SyncStateResponse = {
     v: 1,
     enabled: true,
-    latest: last
-      ? {
-          id: last.id,
-          createdAt: last.meta.createdAt,
-          checksum: last.meta.checksum,
-          size: last.meta.size,
-          deviceId: last.meta.deviceId,
-        }
-      : null,
+    now: Date.now(),
+    slug: E2E_SLUG,
+    hubUrl: E2E_HUB_URL,
+    reset: ns.reset,
+    latest: history[0] ?? null,
+    history,
   }
   return json(res, 200, body)
+}
+
+function handleDownload(res: ServerResponse, role: TestRole, ns: Namespace, query: URLSearchParams): number {
+  if (role === 'viewer') return json(res, 403, { v: 1 })
+  if (role === 'missing') return send(res, 404, 'Not found', 'text/plain; charset=utf-8')
+  const [id, idx] = [query.get('id') ?? '', query.get('idx') ?? '']
+  if (!/^[1-9]\d{0,14}$/.test(id) || !/^\d{1,3}$/.test(idx)) return json(res, 400, { v: 1, error: 'bad query' })
+  const chunk = ns.snapshots.find((s) => s.id === Number(id))?.chunks[Number(idx)]
+  if (!chunk) return json(res, 404, { v: 1, error: 'unknown snapshot or chunk' })
+  return send(res, 200, chunk, 'text/plain;charset=UTF-8')
 }
 
 // Checks only what the real gate can check within 10 ms CPU: each chunk's size, SHA-256 and UTF-8, the order and
@@ -183,6 +224,7 @@ async function handleSnapshot(
   if (body.byteLength !== meta.chunkSize || sha256(body) !== meta.chunkChecksum || !utf8Ok(body)) {
     return json(res, 400, { v: 1, error: 'bad chunk' })
   }
+  if (meta.reset < ns.reset) return json(res, 409, { v: 1, error: 'page_reset' })
   let upload = ns.uploads.get(meta.upload)
   if (meta.idx === 0) {
     upload = { meta, chunks: [] }
@@ -202,21 +244,71 @@ async function handleSnapshot(
   ns.uploads.delete(meta.upload)
   const total = upload.chunks.reduce((n, c) => n + c.byteLength, 0)
   if (total !== meta.size) return json(res, 400, { v: 1, error: 'size mismatch' })
-  const last = ns.snapshots.at(-1)
-  if (last && last.meta.checksum === meta.checksum) return json(res, 200, { v: 1, id: last.id, duplicate: true })
+  const { edited } = upload.meta
+  const previous = inOrder(ns)[0]
+  const above = (previous?.createdAt ?? 0) + 1
+  const cap = Math.max(Date.now(), above)
+  if (previous?.meta.checksum === meta.checksum) {
+    if (edited) {
+      previous.edited = true
+      previous.createdAt = Math.max(previous.createdAt, Math.min(upload.meta.createdAt, cap))
+    }
+    return json(res, 200, { v: 1, id: previous.id, duplicate: true } satisfies SyncUploadResponse)
+  }
   const id = nextId++
-  ns.snapshots.push({ id, meta: upload.meta, chunks: upload.chunks })
-  return json(res, 201, { v: 1, id })
+  const stored: StoredSnapshot = {
+    id,
+    createdAt: Math.min(upload.meta.createdAt, cap),
+    edited,
+    meta: upload.meta,
+    chunks: upload.chunks,
+  }
+  const before = previous ? infoOf(previous) : null
+  ns.snapshots.push(stored)
+  // Kept: the one just stored, the newest few without a change by the owner, those with one, then the newest uploads;
+  // and always the latest one. No backup runs here, so there is no third snapshot to keep, and `history` has at most
+  // SYNC_KEEP_SNAPSHOTS + 1 entries.
+  const latest = inOrder(ns)[0]
+  const reserved = ns.snapshots
+    .filter((s) => !s.edited)
+    .toSorted((a, b) => b.id - a.id)
+    .slice(0, SYNC_KEEP_UNEDITED)
+  const rank = (s: StoredSnapshot) => [Number(s === stored), reserved.includes(s) ? 2 : Number(s.edited), s.id] as const
+  const kept = ns.snapshots
+    .toSorted((a, b) => {
+      const [x, y] = [rank(a), rank(b)]
+      return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]
+    })
+    .slice(0, SYNC_KEEP_SNAPSHOTS)
+  ns.snapshots = ns.snapshots.filter((s) => kept.includes(s) || s === latest)
+  return json(res, 201, { v: 1, id, previous: before } satisfies SyncUploadResponse)
+}
+
+/** What the owner does in the hub: makes an older snapshot the latest again, or changes the page so that it is reset. */
+function handleHub(res: ServerResponse, ns: Namespace, action: string, id: number): number {
+  if (action === 'reset') {
+    ns.reset = Math.max(nextId - 1, ns.reset + 1)
+    ns.snapshots = []
+  } else {
+    const chosen = ns.snapshots.find((s) => s.id === id)
+    if (!chosen) return json(res, 404, { error: 'unknown snapshot' })
+    chosen.createdAt = Math.max(Date.now(), (inOrder(ns)[0]?.createdAt ?? 0) + 1)
+  }
+  return json(res, 200, { ok: true })
 }
 
 function testState(res: ServerResponse, testId: string): number {
   const ns = namespaceOf(testId)
+  const latest = inOrder(ns)[0]
   return json(res, 200, {
     requests: ns.requests,
     snapshots: ns.snapshots.map((s) => {
       const whole = Buffer.concat(s.chunks)
       return {
         id: s.id,
+        latest: s === latest,
+        createdAt: s.createdAt,
+        edited: s.edited,
         meta: s.meta,
         payload: whole.toString('utf8'),
         chunkBytes: s.chunks.map((c) => c.byteLength),
@@ -264,6 +356,9 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (method === 'GET' && url.pathname === '/__test/health') status = send(res, 200, 'ok', 'text/plain')
   else if (method === 'GET' && url.pathname.startsWith('/__test/state/')) {
     status = testState(res, decodeURIComponent(url.pathname.slice('/__test/state/'.length)))
+  } else if (method === 'POST' && url.pathname.startsWith('/__test/hub/')) {
+    const [testId = '', action = ''] = url.pathname.slice('/__test/hub/'.length).split('/')
+    status = handleHub(res, namespaceOf(testId), action, Number(url.searchParams.get('id')))
   } else if (method === 'GET' && url.pathname === '/__test/blank') {
     status = send(res, 200, '<!doctype html><html lang="vi"><title>Trống</title></html>', 'text/html; charset=utf-8')
   } else if (method === 'GET' && url.pathname === '/__test/codec.js') status = await codecModule(res)
@@ -277,6 +372,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     status = json(res, 403, { v: 1, error: 'not same-origin' })
   } else if (method === 'GET' && url.pathname === SYNC_STATE_PATH) {
     status = handleState(res, session.role, namespaceOf(session.testId))
+  } else if (method === 'GET' && url.pathname === SYNC_SNAPSHOT_PATH) {
+    status = handleDownload(res, session.role, namespaceOf(session.testId), url.searchParams)
   } else if (method === 'POST' && url.pathname === SYNC_SNAPSHOT_PATH) {
     status = await handleSnapshot(req, res, session.role, namespaceOf(session.testId), meta)
   } else status = send(res, 404, 'Not found', 'text/plain')

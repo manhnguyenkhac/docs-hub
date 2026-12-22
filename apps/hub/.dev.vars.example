@@ -1,5 +1,5 @@
 # Local secrets for `wrangler dev` / `vite dev` of the hub Worker. Copy to `.dev.vars` (gitignored).
-# Production values are set with `npx wrangler secret put <NAME>` (docs/ARCHITECTURE.md §6).
+# Production values are set with `npm run setup -- secrets`, never by hand (docs/SETUP.md, docs/ARCHITECTURE.md §6).
 # Owner sign-in (D-47). Generate the secret with `openssl rand -base64 32`; BETTER_AUTH_URL is the hub origin
 # (production: https://docs-hub.<acct>.workers.dev). The GitHub App lists http://localhost:5173/api/auth/callback/github.
 BETTER_AUTH_SECRET=
@@ -18,7 +18,15 @@ GITHUB_APP_CLIENT_SECRET=
 GITHUB_WEBHOOK_SECRET=
 # The content repo as owner/name (docs-hub-content); not a secret, kept out of the public wrangler.jsonc.
 GITHUB_CONTENT_REPO=
+# The private backup repo as owner/name (docs-hub-backup), also selected in the GitHub App's installation; never the
+# content repo. An empty repo is fine: the first backup makes its first commit. Without it the cron makes no backups.
+GITHUB_BACKUP_REPO=
 # Numeric GitHub user id of the owner (https://api.github.com/users/<login> → "id").
 OWNER_GITHUB_ID=
+# Shared with the gate (the Pages project has the same values): signs owner grants, peppers page passwords. At least 32
+# characters each (`openssl rand -hex 32`). Changing PASSWORD_PEPPER makes every page password stop working.
 GRANT_SECRET=
 PASSWORD_PEPPER=
+# Host of the Pages project without the page slug, e.g. <pages-project>.pages.dev; not a secret, kept out of the public
+# wrangler.jsonc.
+PAGES_HOST=

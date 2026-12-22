@@ -19,7 +19,7 @@ export interface AuthConfig {
 }
 
 /** The origin of `value` when it is a bare https origin (http only for localhost); otherwise null. */
-function originOf(value: string): string | null {
+export function originOf(value: string): string | null {
   let url: URL
   try {
     url = new URL(value)

@@ -1,4 +1,7 @@
-// Invented sample app for e2e/sync-client.spec.ts: keeps data in localStorage and IndexedDB (3 stores, version 2).
+// Invented sample app for the sync specs (e2e/sync-*.spec.ts): keeps data in localStorage and IndexedDB (3 stores,
+// version 2). With ?restless=1 it behaves as badly towards a restore as a real app can: it rewrites its data whenever it
+// starts, and while it is left it empties localStorage and saves the old data it still holds in memory. With ?wipe=1 it
+// deletes every database of the page when it starts, also those it does not know.
 const statusEl = document.getElementById('status')
 const noteEl = document.getElementById('note')
 const saveEl = document.getElementById('save')
@@ -55,6 +58,9 @@ async function seed(db) {
 }
 
 async function main() {
+  if (new URLSearchParams(location.search).has('wipe')) {
+    for (const { name } of await indexedDB.databases()) await request(indexedDB.deleteDatabase(name))
+  }
   const db = await openDb()
   if (localStorage.getItem('sample:init') !== '1') await seed(db)
   noteEl.value = localStorage.getItem('sample:note') ?? ''
@@ -70,6 +76,22 @@ async function main() {
     await done(tx)
     statusEl.textContent = 'Đã lưu'
   })
+  if (new URLSearchParams(location.search).has('restless')) {
+    localStorage.setItem('sample:opened', String(Date.now()))
+    const tx = db.transaction('log', 'readwrite')
+    tx.objectStore('log').add({ at: new Date(), text: 'Mở trang' })
+    await done(tx)
+    const memory = { ...localStorage }
+    const saveAll = () => {
+      localStorage.clear()
+      Object.assign(localStorage, memory)
+    }
+    addEventListener('beforeunload', saveAll)
+    addEventListener('pagehide', saveAll)
+    addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveAll()
+    })
+  }
   statusEl.textContent = 'Sẵn sàng'
 }
 
