@@ -28,16 +28,15 @@ const PageNumber = z.coerce.number().int().min(1).max(10_000).default(1)
 async function siteFiles(repo: PageRepo, siteTree: string | null): Promise<SiteFile[]> {
   if (!siteTree) return []
   const listing = await repo.listTree(siteTree)
-  if (!listing) throw new ContentError('invalid_site', [{ code: 'too_many_files' }])
+  if (!listing) throw new ContentError('invalid_site', { problems: [{ code: 'too_many_files' }] })
   return listing.tree.filter(({ type }) => type === 'blob').map(({ path, size }) => ({ path, size: size ?? 0 }))
 }
 
 /** The rules for `site/` that depend on page.json, checked only when one of the fields they read changes. */
-async function checkSiteRules(repo: PageRepo, slug: string, meta: PageMeta, current: PageFolder, tip: string) {
-  const before = parsePageMeta(await repo.readPageJson(tip, slug))
+async function checkSiteRules(repo: PageRepo, meta: PageMeta, current: PageFolder, before: PageMeta | null) {
   if (before && before.entry === meta.entry && before.spa === meta.spa && before.sync === meta.sync) return
   const problems = checkSiteFiles(await siteFiles(repo, current.siteTree), meta)
-  if (problems.length > 0) throw new ContentError('invalid_site', problems)
+  if (problems.length > 0) throw new ContentError('invalid_site', { problems })
 }
 
 export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
@@ -57,7 +56,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.put('/:slug/meta', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { meta, baseTree } = await jsonBody(c.req.raw, UpdateMetaSchema, MAX_PAGE_JSON_BYTES)
+    const { meta, baseTree, customerChange } = await jsonBody(c.req.raw, UpdateMetaSchema, MAX_PAGE_JSON_BYTES)
     const { db, repo } = openContent(deps, c.env)
     const commit = await commitPage(
       db,
@@ -66,12 +65,13 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         slug,
         meta,
         message: hubCommitMessage('meta', slug, meta.title),
+        customerChange,
         check(current) {
           if (!current) throw new ContentError('page_not_found')
           if (current.tree !== baseTree) throw new ContentError('page_changed')
         },
-        async entries(current, tip) {
-          if (current) await checkSiteRules(repo, slug, meta, current, tip)
+        async entries(current, _tip, before) {
+          if (current) await checkSiteRules(repo, meta, current, before)
           return [pageJsonEntry(slug, meta)]
         },
       },
@@ -102,7 +102,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/:slug/restore', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { commit: version } = await jsonBody(c.req.raw, RestoreSchema, 1024)
+    const { commit: version, customerChange } = await jsonBody(c.req.raw, RestoreSchema, 1024)
     const { db, repo } = openContent(deps, c.env)
     const [old, text] = await Promise.all([repo.pageFolder(version, slug), repo.readPageJson(version, slug)])
     if (!old) throw new ContentError('version_not_found')
@@ -116,6 +116,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         slug,
         meta,
         message: hubCommitMessage('restore', slug, `về bản ${version.slice(0, 7)}`),
+        customerChange,
         check(current) {
           if (current?.tree === old.tree) throw new ContentError('already_current')
         },

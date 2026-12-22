@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { CatalogDeployStatus } from './catalog.ts'
 import { type PageMeta, PageMetaSchema } from './page-meta.ts'
+import { CustomerChangeSchema } from './publish.ts'
 
 // Contract of the page content API (T4.3–T4.6). All of it needs the owner's session or an API token of scope
 // `pages:write`:
@@ -12,7 +13,7 @@ import { type PageMeta, PageMetaSchema } from './page-meta.ts'
 //   POST /api/pages/:slug/restore                  Restore → CommitResponse
 // Writes answer 503 github_not_configured, 502 github_error and 429 github_busy (with Retry-After) when GitHub does.
 // Other errors: 404 page_not_found, version_not_found (also a commit outside `main`), blob_not_found; 409 page_changed,
-// head_moved, commit_refused (as in publish.ts), already_current, invalid_meta and invalid_version (page.json there is
+// head_moved, commit_refused and customer_change_required (as in publish.ts), already_current, invalid_meta and invalid_version (page.json there is
 // missing or broken); 400 bad_request and invalid_site (with `error.problems`, when an edit of `entry`, `spa` or `sync`
 // does not fit the files).
 
@@ -32,7 +33,12 @@ export interface PageMetaResponse {
   tree: string
 }
 
-export const UpdateMetaSchema = z.strictObject({ meta: PageMetaSchema, baseTree: Sha })
+/** `customerChange` as in publish.ts. */
+export const UpdateMetaSchema = z.strictObject({
+  meta: PageMetaSchema,
+  baseTree: Sha,
+  customerChange: CustomerChangeSchema.optional(),
+})
 export type UpdateMeta = z.input<typeof UpdateMetaSchema>
 
 export interface CommitResponse {
@@ -60,7 +66,8 @@ export interface VersionsResponse {
   nextPage: number | null
 }
 
-export const RestoreSchema = z.strictObject({ commit: Sha })
+/** `customerChange` as in publish.ts, about the customer of the version that is restored. */
+export const RestoreSchema = z.strictObject({ commit: Sha, customerChange: CustomerChangeSchema.optional() })
 export type Restore = z.infer<typeof RestoreSchema>
 
 /** GitHub's recursive tree listing, passed through unparsed by the Worker and checked by the client. */

@@ -10,7 +10,8 @@ import { isValidSlug } from './slug.ts'
 // 409 page_changed (update, `baseTree` is stale), 409 head_moved (main kept moving), 409 commit_refused (GitHub does
 // not let the hub move main: a rule of the repo; nothing was written), 422 unknown_blob, and 503 github_not_configured,
 // 502 github_error, 429 github_busy (with Retry-After) as everywhere. `invalid_site` also carries `error.problems`
-// (SiteProblem[]). Errors of a blob: 411 length_required, 413 payload_too_large, 415 unsupported_media_type, and
+// (SiteProblem[]). 409 customer_change_required (the customer changes and `customerChange` is missing; nothing was
+// written) carries `error.customer` (CustomerNames). Errors of a blob: 411 length_required, 413 payload_too_large, 415 unsupported_media_type, and
 // 502 github_error for anything GitHub or the connection refused: send it again.
 
 /** Largest body of one blob request: a 25 MiB file in base64 plus the JSON around it. */
@@ -21,6 +22,24 @@ const Sha = z.string().regex(/^[0-9a-f]{40}$/)
 export interface BlobResponse {
   sha: string
 }
+
+/**
+ * What another customer in page.json means, for every request that makes a version (publish, metadata, restore):
+ * - `rename` corrects the name: the access level, the password, the share links and the saved app data stay.
+ * - `transfer` gives the page to somebody else: it becomes private (a page that is taken down stays so), its password is
+ *   removed, its share links are revoked and its saved app data is deleted from the hub; this cannot be undone.
+ * Needed when the customer of the new version differs from the one the page has now, also when one is added or removed;
+ * without it the hub writes nothing and answers 409 customer_change_required with `error.customer`. Ignored when the
+ * customer stays and for a page that does not exist yet (a slug that is made again always starts afresh). A change that
+ * arrives by `git push` cannot say it, so it counts as a transfer.
+ */
+export const CUSTOMER_CHANGES = ['rename', 'transfer'] as const
+export const CustomerChangeSchema = z.enum(CUSTOMER_CHANGES)
+export type CustomerChange = z.infer<typeof CustomerChangeSchema>
+
+/** The customer a page has now and the one it would get; null when page.json names none. */
+export const CustomerNamesSchema = z.object({ from: z.string().nullable(), to: z.string().nullable() })
+export type CustomerNames = z.infer<typeof CustomerNamesSchema>
 
 export const PublishCommitSchema = z.strictObject({
   slug: z.string().refine(isValidSlug),
@@ -40,5 +59,6 @@ export const PublishCommitSchema = z.strictObject({
   baseTree: Sha.nullable(),
   /** Short note shown in the version list. */
   note: z.string().trim().max(200).optional(),
+  customerChange: CustomerChangeSchema.optional(),
 })
 export type PublishCommit = z.input<typeof PublishCommitSchema>

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { PageMeta } from './page-meta.ts'
+import { type CustomerChange, type CustomerNames, CustomerNamesSchema } from './publish.ts'
 import { SITE_MAX_FILE_BYTES, type SiteProblem } from './site-check.ts'
 import { GitTreeSchema } from './versions.ts'
 
@@ -46,6 +47,8 @@ export interface PublishOptions {
   /** The version being replaced (PageMetaResponse); null creates a new page. */
   base: { commit: string; tree: string } | null
   note?: string
+  /** What another customer than the one the page has now means (publish.ts); the hub refuses such a version without. */
+  customerChange?: CustomerChange | undefined
   onProgress?: (progress: PublishProgress) => void
   /**
    * Runs after the uploads, right before each attempt at the commit: both can take minutes. When it throws, nothing is
@@ -63,13 +66,16 @@ export class PublishError extends Error {
   readonly status: number
   /** What is wrong with the files, for `invalid_site`. */
   readonly problems: readonly SiteProblem[]
+  /** Both names, for `customer_change_required`. */
+  readonly customer: CustomerNames | null
 
-  constructor(code: string, status = 0, problems: readonly SiteProblem[] = []) {
+  constructor(code: string, status = 0, problems: readonly SiteProblem[] = [], customer: CustomerNames | null = null) {
     super(`Publish failed: ${code}${status ? ` (${status})` : ''}`)
     this.name = 'PublishError'
     this.code = code
     this.status = status
     this.problems = problems
+    this.customer = customer
   }
 }
 
@@ -101,6 +107,14 @@ const ProblemsSchema = z.object({
 export function siteProblemsOf(body: unknown): SiteProblem[] {
   const parsed = ProblemsSchema.safeParse(body)
   return parsed.success ? (parsed.data.error.problems as SiteProblem[]) : []
+}
+
+const CustomerSchema = z.object({ error: z.object({ customer: CustomerNamesSchema }) })
+
+/** `error.customer` of a `customer_change_required` answer; null for any other body. */
+export function customerNamesOf(body: unknown): CustomerNames | null {
+  const parsed = CustomerSchema.safeParse(body)
+  return parsed.success ? parsed.data.error.customer : null
 }
 
 const MAX_ATTEMPTS = 6
@@ -145,12 +159,13 @@ async function errorOf(response: HubResponse): Promise<PublishError> {
     typeof code === 'string' ? code : `http_${response.status}`,
     response.status,
     siteProblemsOf(body),
+    customerNamesOf(body),
   )
 }
 
 /** Publishes the page and returns the new commit SHA. Safe to run again after a failure: nothing is half-published. */
 export async function publishPage(options: PublishOptions): Promise<string> {
-  const { hub, slug, meta, files, base, note, onProgress, signal } = options
+  const { hub, slug, meta, files, base, note, customerChange, onProgress, signal } = options
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const total = { filesTotal: files.length, bytesTotal: files.reduce((sum, file) => sum + file.size, 0) }
   const done = { filesDone: 0, bytesDone: 0 }
@@ -248,6 +263,7 @@ export async function publishPage(options: PublishOptions): Promise<string> {
     files: files.map((file) => ({ path: file.path, sha: shas.get(file.path), size: file.size })),
     baseTree: base?.tree ?? null,
     ...(note ? { note } : {}),
+    ...(customerChange ? { customerChange } : {}),
   })
   // A commit whose answer got lost may exist: it is never repeated blindly, only when GitHub said "busy" before it.
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }

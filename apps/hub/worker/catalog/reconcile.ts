@@ -3,6 +3,7 @@ import { type PageMeta, PageMetaSchema, viFold } from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
+import { type CustomerState, compareCustomers, renameKey } from './customer.ts'
 
 // Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
 // runs it now; the 15-minute cron (T2.5) runs the same function. It always reads HEAD instead of trusting a webhook
@@ -34,7 +35,10 @@ export interface ReconcileResult {
   updated: string[]
   /** Pages whose folder is gone: catalog row deleted, access reset (D-41). */
   removed: string[]
-  /** Updated pages whose customer changed: access reset like a removal, the slug now holds another client's page. */
+  /**
+   * Updated pages that went to another customer: access reset like a removal, the slug now holds another client's page.
+   * A name the owner only corrected in the hub (catalog/customer.ts) is not among them.
+   */
   reassigned: string[]
   /** Changed pages whose page.json is missing or invalid; their catalog rows stay as they were. */
   invalid: string[]
@@ -120,7 +124,11 @@ const upsertVersions = (commit: string, message: string, rows: string): Statemen
   params: [commit, message.slice(0, MAX_VERSION_MESSAGE_CHARS), rows],
 })
 
-/** Writes the catalog rows, each pointing at its version (WHERE true: SQLite's upsert-from-select rule). */
+/**
+ * Writes the catalog rows, each pointing at its version. A row with `seen` (the updated_at a run read) is skipped when
+ * the hub has written the page since: the run's HEAD is older than that commit. The WHERE clause is needed anyway by
+ * SQLite's upsert-from-select rule.
+ */
 const upsertPages = (commit: string, at: number, rows: string): Statement => ({
   sql: `INSERT INTO pages (slug, title, type, project, customer, status, summary, tags, applies_to, verified_at,
       search_text, entry, spa, sync, current_version_id, updated_at)
@@ -132,7 +140,9 @@ const upsertPages = (commit: string, at: number, rows: string): Statement => ({
       coalesce((${RECORDED_VERSION}),
         (SELECT v.id FROM page_versions v WHERE v.slug = json_extract(j.value, '$.slug') AND v.commit_sha = ?1)),
       ?2
-    FROM json_each(?3) AS j WHERE true
+    FROM json_each(?3) AS j
+    WHERE json_type(j.value, '$.seen') IS NULL
+      OR (SELECT p.updated_at FROM pages p WHERE p.slug = json_extract(j.value, '$.slug')) IS json_extract(j.value, '$.seen')
     ON CONFLICT (slug) DO UPDATE SET title = excluded.title, type = excluded.type, project = excluded.project,
       customer = excluded.customer, status = excluded.status, summary = excluded.summary, tags = excluded.tags,
       applies_to = excluded.applies_to, verified_at = excluded.verified_at, search_text = excluded.search_text,
@@ -141,9 +151,11 @@ const upsertPages = (commit: string, at: number, rows: string): Statement => ({
   params: [commit, at, rows],
 })
 
-const deletePages = (slugs: string): Statement => ({
-  sql: 'DELETE FROM pages WHERE slug IN (SELECT value FROM json_each(?1))',
-  params: [slugs],
+/** Deletes the rows of `{ slug, seen }`, unless the hub has written them since the run read them. */
+const deletePages = (rows: string): Statement => ({
+  sql: `DELETE FROM pages WHERE EXISTS (SELECT 1 FROM json_each(?1) j
+    WHERE json_extract(j.value, '$.slug') = pages.slug AND json_extract(j.value, '$.seen') IS pages.updated_at)`,
+  params: [rows],
 })
 
 /**
@@ -184,6 +196,11 @@ const saveKey = (key: string, value: string): Statement => ({
   params: [key, value],
 })
 
+const deleteKeys = (keys: string[]): Statement => ({
+  sql: 'DELETE FROM kv_cache WHERE key IN (SELECT value FROM json_each(?1))',
+  params: [JSON.stringify(keys)],
+})
+
 /** Runs the statements as one batch: one D1 transaction, one query against the per-invocation limit. */
 async function runBatch(db: Db, statements: Statement[]): Promise<void> {
   const d1 = db.$client
@@ -199,6 +216,8 @@ export interface HubCommit {
   meta: PageMeta
   /** The commit made the page: whatever the catalog still holds under its slug belongs to an earlier page. */
   created: boolean
+  /** The owner gave the page to another customer: what the one before left goes, whatever the catalog says by now. */
+  transferred?: boolean
 }
 
 /**
@@ -206,20 +225,19 @@ export interface HubCommit {
  * (T4.2). The webhook or cron then finds the same tree and adds nothing; if this write is lost, they do it themselves.
  */
 export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<void> {
-  const { slug, commit, treeSha, message, meta, created } = change
-  const read = db.$client.prepare('SELECT customer FROM pages WHERE slug = ?1').bind(slug)
-  const known = await read.first<{ customer: string | null }>()
+  const { slug, commit, treeSha, message, meta, created, transferred = false } = change
   const row = catalogRow({ slug, treeSha }, meta, 'hub')
   const json = JSON.stringify([row])
   // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it.
-  const reassigned = known !== null && (created || known.customer !== row.customer)
+  const state = (await compareCustomers(db, [row], now)).get(slug)
+  const reset = state === 'reassigned' || (state !== undefined && (created || transferred))
   await runBatch(db, [
     upsertVersions(commit, message, json),
     upsertPages(commit, now, json),
-    ...(reassigned ? resetAccess(now, JSON.stringify([slug])) : []),
+    ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
     // Two requests can finish out of order and leave the older page.json here: without the pointer the next webhook or
-    // cron compares every page with HEAD again and repairs it.
-    { sql: 'DELETE FROM kv_cache WHERE key = ?1', params: [CONTENT_HEAD_KEY] },
+    // cron compares every page with HEAD again and repairs it. The note of a corrected name is good for one commit.
+    deleteKeys([CONTENT_HEAD_KEY, renameKey(slug)]),
   ])
 }
 
@@ -243,9 +261,10 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   const [pointer, invalidTrees, known] = await db.batch([
     db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, CONTENT_HEAD_KEY)),
     db.select({ value: kvCache.value }).from(kvCache).where(eq(kvCache.key, INVALID_TREES_KEY)),
-    // The tree SHA each catalog row was built from; null when the row has no version yet.
+    // The tree SHA each catalog row was built from; null when the row has no version yet. updated_at tells whether the
+    // hub has written a row by the time this run writes it.
     db
-      .select({ slug: pages.slug, customer: pages.customer, treeSha: pageVersions.treeSha })
+      .select({ slug: pages.slug, customer: pages.customer, treeSha: pageVersions.treeSha, updatedAt: pages.updatedAt })
       .from(pages)
       .leftJoin(pageVersions, eq(pageVersions.id, pages.currentVersionId)),
   ])
@@ -258,6 +277,7 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   const dirs = await repo.listPageDirs(head.sha)
   const catalog = new Map(known.map((row) => [row.slug, row.treeSha]))
   const customers = new Map(known.map((row) => [row.slug, row.customer]))
+  const seen = new Map(known.map((row) => [row.slug, row.updatedAt?.getTime() ?? null]))
   // A listing with no page folder (only stray files left in pages/) would wipe the catalog and every page's access:
   // refuse it like a missing pages/ folder. Removing pages one push at a time still works.
   if (dirs.length === 0 && catalog.size > 0) {
@@ -269,10 +289,10 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   const skipped = changed.filter((dir) => knownInvalid[dir.slug] === dir.treeSha)
   const pending = changed.filter((dir) => knownInvalid[dir.slug] !== dir.treeSha)
   const batch = pending.slice(0, maxPages)
-  const removed = [...catalog.keys()].filter((slug) => !present.has(slug)).sort()
+  const gone = [...catalog.keys()].filter((slug) => !present.has(slug)).sort()
 
   const texts = await Promise.all(batch.map((dir) => repo.readPageJson(head.sha, dir.slug)))
-  const rows: ReturnType<typeof catalogRow>[] = []
+  const rows: (ReturnType<typeof catalogRow> & { seen: number | null })[] = []
   const invalid: string[] = []
   // Still-invalid folders stay remembered; a folder that changed, was fixed or is gone drops out.
   const nextInvalid: Record<string, string> = {}
@@ -282,7 +302,7 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   for (const [index, dir] of batch.entries()) {
     const meta = parsePageMeta(texts[index] ?? null)
     if (meta) {
-      rows.push(catalogRow(dir, meta, dir.slug === hubSlug ? 'hub' : 'push'))
+      rows.push({ ...catalogRow(dir, meta, dir.slug === hubSlug ? 'hub' : 'push'), seen: seen.get(dir.slug) ?? null })
     } else {
       invalid.push(dir.slug)
       nextInvalid[dir.slug] = dir.treeSha
@@ -291,21 +311,30 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   }
 
   // A folder deleted and re-created for another client before any run saw the deletion (same push, failed delivery,
-  // desktop git) looks like an edit: a changed customer resets access as a removal would (D-41, D-48).
-  const reassigned = rows
-    .filter((row) => customers.has(row.slug) && customers.get(row.slug) !== row.customer)
-    .map((row) => row.slug)
-
+  // desktop git) looks like an edit: a changed customer resets access as a removal would (D-41, D-48), unless the owner
+  // only corrected the name in the hub. That is read again just before the write (catalog/customer.ts), together with
+  // whether the hub has written a page meanwhile: then its commit is newer than this run's HEAD and the run leaves it.
   const at = now()
+  const otherCustomer = rows.filter((row) => customers.has(row.slug) && customers.get(row.slug) !== row.customer)
+  const goneRows = gone.map((slug) => ({ slug, customer: null, seen: seen.get(slug) ?? null }))
+  const states = await compareCustomers(db, [...otherCustomer, ...goneRows], at)
+  const slugsThat = (state: CustomerState) =>
+    otherCustomer.map((row) => row.slug).filter((slug) => states.get(slug) === state)
+  const reassigned = slugsThat('reassigned')
+  const renamed = slugsThat('renamed')
+  const removed = gone.filter((slug) => states.get(slug) !== 'written')
+
   const remaining = pending.length - batch.length
   const statements: Statement[] = []
   if (rows.length > 0) {
     const json = JSON.stringify(rows)
     statements.push(upsertVersions(head.sha, head.message, json), upsertPages(head.sha, at, json))
   }
-  if (removed.length > 0) statements.push(deletePages(JSON.stringify(removed)))
+  if (removed.length > 0) statements.push(deletePages(JSON.stringify(goneRows)))
   const reset = [...removed, ...reassigned]
   if (reset.length > 0) statements.push(...resetAccess(at, JSON.stringify(reset)))
+  // A note is good for one change.
+  if (renamed.length > 0) statements.push(deleteKeys(renamed.map(renameKey)))
   const invalidJson = JSON.stringify(nextInvalid)
   if (invalidJson !== JSON.stringify(knownInvalid)) statements.push(saveKey(INVALID_TREES_KEY, invalidJson))
   if (remaining === 0) statements.push(saveKey(CONTENT_HEAD_KEY, head.sha))

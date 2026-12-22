@@ -99,7 +99,12 @@ describe('PUT /api/pages/:slug/meta', () => {
       { slug: 'cai-dat', visibility: 'public', credVersion: 1 },
       { slug: 'so-tay', visibility: 'public', credVersion: 1 },
     ])
-    await json(await put({ ...META, customer: 'Khách hàng B' }))
+    const body = {
+      meta: { ...META, customer: 'Khách hàng B' },
+      baseTree: treeOf('cai-dat'),
+      customerChange: 'transfer',
+    }
+    await json(await app.send('PUT', '/api/pages/cai-dat/meta', body))
     const access = await db.select().from(pageAccess).orderBy(pageAccess.slug)
     expect(access.map((row) => [row.slug, row.visibility, row.credVersion])).toEqual([
       ['cai-dat', 'private', 2],

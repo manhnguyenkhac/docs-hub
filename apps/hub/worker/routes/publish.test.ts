@@ -503,8 +503,8 @@ describe('POST /api/publish/commit', () => {
 
     it('is reset when the page goes to another customer', async () => {
       const meta = { ...META, customer: 'Khách hàng B' }
-      const baseTree = content.shaAt('pages/cai-dat')
-      await committed(await postCommit(await commitBody({ 'index.html': 'mới' }, { meta, baseTree })))
+      const answer = { baseTree: content.shaAt('pages/cai-dat'), customerChange: 'transfer' }
+      await committed(await postCommit(await commitBody({ 'index.html': 'mới' }, { meta, ...answer })))
       expect(await access()).toMatchObject({ visibility: 'private', credVersion: 4 })
       expect((await db.select().from(shareLinks))[0]?.revokedAt).not.toBeNull()
     })

@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { PageMetaSchema } from './page-meta.ts'
 import {
+  customerNamesOf,
   gitBlobSha,
   type HubFetch,
   mayHaveCommitted,
@@ -172,6 +173,22 @@ describe('publishPage', () => {
     expect(count('/api/publish/blobs')).toBe(1)
   })
 
+  it('sends what another customer means, and carries both names when the hub asks for it', async () => {
+    const files = [textFile('index.html', 'a')]
+    const base = { commit: COMMIT, tree: TREE }
+    const sent = fakeHub()
+    await publishPage({ hub: sent.hub, slug: 'thu', meta: META, files, base, customerChange: 'rename' })
+    expect(sent.calls.at(-1)?.body).toMatchObject({ baseTree: TREE, customerChange: 'rename' })
+
+    const customer = { from: 'Khách hàng A', to: null }
+    const { hub } = fakeHub({ commitStatus: 409, commitError: { code: 'customer_change_required', customer } })
+    await expect(publishPage({ hub, slug: 'thu', meta: META, files, base })).rejects.toMatchObject({
+      code: 'customer_change_required',
+      status: 409,
+      customer,
+    })
+  })
+
   it('carries the problems of refused files', async () => {
     const problems = [{ code: 'entry_missing', path: 'index.html' }]
     const { hub } = fakeHub({ commitStatus: 400, commitError: { code: 'invalid_site', problems } })
@@ -242,6 +259,14 @@ describe('publishPage', () => {
   })
 })
 
+it('customerNamesOf reads only the names of a customer_change_required answer', () => {
+  const customer = { from: null, to: 'Khách hàng B' }
+  expect(customerNamesOf({ error: { code: 'customer_change_required', customer } })).toEqual(customer)
+  for (const body of [null, {}, { error: { customer: { from: 1, to: 'x' } } }, { error: { customer: {} } }]) {
+    expect(customerNamesOf(body)).toBeNull()
+  }
+})
+
 it('siteProblemsOf reads only what an invalid_site answer carries', () => {
   const problems = [{ code: 'entry_missing', path: 'a.html' }, { code: 'no_files' }]
   expect(siteProblemsOf({ error: { code: 'invalid_site', problems } })).toEqual(problems)
@@ -254,7 +279,7 @@ describe('mayHaveCommitted', () => {
   // Every code of publish.ts and versions.ts, of the hub's sign-in check, and those the clients make themselves.
   const open = 'network bad_response github_error internal_error http_500 http_502 http_503 http_524'
   const settled =
-    'aborted blob_mismatch file_too_large bad_request invalid_site page_not_found version_not_found blob_not_found slug_taken page_changed head_moved commit_refused already_current invalid_version invalid_meta length_required payload_too_large unsupported_media_type unknown_blob github_busy github_not_configured unauthorized forbidden not_found http_400 http_404 http_429'
+    'aborted blob_mismatch file_too_large bad_request invalid_site page_not_found version_not_found blob_not_found slug_taken page_changed head_moved commit_refused customer_change_required already_current invalid_version invalid_meta length_required payload_too_large unsupported_media_type unknown_blob github_busy github_not_configured unauthorized forbidden not_found http_400 http_404 http_429'
 
   it.each(open.split(' '))('%s leaves open whether the commit was made', (code) => {
     expect(mayHaveCommitted(new PublishError(code))).toBe(true)

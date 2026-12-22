@@ -1,6 +1,7 @@
 import type { Db } from '@docs-hub/db'
-import type { PageMeta } from '@docs-hub/shared'
-import { recordHubCommit } from '../catalog/reconcile.ts'
+import type { CustomerChange, CustomerNames, PageMeta } from '@docs-hub/shared'
+import { catalogCustomer, forgetRename, saveRename } from '../catalog/customer.ts'
+import { parsePageMeta, recordHubCommit } from '../catalog/reconcile.ts'
 import { GitHubApiError, GitHubBusyError } from '../github/errors.ts'
 import { ContentError } from './errors.ts'
 import type { PageFolder, PageRepo, TreeEntry } from './page-repo.ts'
@@ -19,10 +20,15 @@ export interface PageChange {
   message: string
   /** Metadata of the page after the commit, for the catalog. */
   meta: PageMeta
+  /** What another customer in `meta` means; undefined when the request does not say. */
+  customerChange: CustomerChange | undefined
   /** Throws when the page must not be changed as it is now; runs again on every new HEAD. */
   check(current: PageFolder | null): void
-  /** The tree entries to put over the root tree, all under `pages/<slug>`; built once, after the first check. */
-  entries(current: PageFolder | null, tip: string): Promise<TreeEntry[]>
+  /**
+   * The tree entries to put over the root tree, all under `pages/<slug>`; built once, after the first check. `before` is
+   * the page.json of now, null when there is none that can be read.
+   */
+  entries(current: PageFolder | null, tip: string, before: PageMeta | null): Promise<TreeEntry[]>
 }
 
 /** page.json as the content repo writes it: 2 spaces, a final newline and only the fields that are set. */
@@ -51,19 +57,58 @@ export async function commitPage(db: Db, repo: PageRepo, change: PageChange, now
     heads.add(tip.commit)
     const current = await repo.pageFolder(tip.commit, slug)
     change.check(current)
-    entries ??= await change.entries(current, tip.commit)
+    const before = current && parsePageMeta(await repo.readPageJson(tip.commit, slug))
+    // A page that is made now keeps nothing: recordHubCommit resets whatever an earlier one left (D-41).
+    const customer = current && (await customerNames(db, change, before))
+    if (customer && !change.customerChange) throw new ContentError('customer_change_required', { customer })
+    entries ??= await change.entries(current, tip.commit, before)
     const tree = await repo.createTree(entries, tip.tree)
     // Nothing to change: an empty commit would never be deployed, so the answer is the version that is already there.
     if (tree === tip.tree) return (await repo.lastPageCommit(slug, tip.commit)) ?? tip.commit
     const commit = await repo.createCommit(message, tree, tip.commit)
-    if (await moveMain(repo, commit)) {
-      await showInCatalog(db, repo, change, commit, current === null, now)
+    if (customer ? await moveMainNoted(db, repo, commit, change, customer, now) : await moveMain(repo, commit)) {
+      await showInCatalog(db, repo, change, commit, current === null, customer !== null, now)
       return commit
     }
   }
   // Refused although `main` never moved: a rule of the repo, not another push.
   if (heads.size === 1) throw refused(422)
   throw new ContentError('head_moved')
+}
+
+/** The customer before and after the change; null when it stays the same. */
+async function customerNames(
+  db: Db,
+  { slug, meta }: PageChange,
+  before: PageMeta | null,
+): Promise<CustomerNames | null> {
+  const to = meta.customer ?? null
+  // When page.json is broken, the catalog still holds the last one that was not.
+  const from = before ? (before.customer ?? null) : await catalogCustomer(db, slug)
+  return from === undefined || from === to ? null : { from, to }
+}
+
+/** Moves `main` for another customer, with the note of a corrected name (catalog/customer.ts) in place before. */
+async function moveMainNoted(
+  db: Db,
+  repo: PageRepo,
+  commit: string,
+  { slug, customerChange }: PageChange,
+  customer: CustomerNames,
+  now: number,
+): Promise<boolean> {
+  if (customerChange === 'rename') await saveRename(db, slug, customer, now)
+  // An earlier try with the same names may have left one.
+  else await forgetRename(db, slug)
+  try {
+    const moved = await moveMain(repo, commit)
+    if (!moved) await forgetRename(db, slug)
+    return moved
+  } catch (error) {
+    // After any other error `main` may have moved all the same: the note stays until it expires.
+    if (error instanceof ContentError || error instanceof GitHubBusyError) await forgetRename(db, slug)
+    throw error
+  }
 }
 
 /**
@@ -94,15 +139,17 @@ const isOnMain = async (repo: PageRepo, commit: string) => repo.isAncestor(commi
 async function showInCatalog(
   db: Db,
   repo: PageRepo,
-  { slug, message, meta }: PageChange,
+  { slug, message, meta, customerChange }: PageChange,
   commit: string,
   created: boolean,
+  otherCustomer: boolean,
   now: number,
 ): Promise<void> {
   try {
     const folder = await repo.pageFolder(commit, slug)
     if (!folder) throw new GitHubApiError(404, 'The new commit is not readable yet')
-    await recordHubCommit(db, { slug, commit, treeSha: folder.tree, message, meta, created }, now)
+    const transferred = otherCustomer && customerChange === 'transfer'
+    await recordHubCommit(db, { slug, commit, treeSha: folder.tree, message, meta, created, transferred }, now)
   } catch (error) {
     console.error(`Catalog: ${slug} at ${commit.slice(0, 7)} was not recorded: ${(error as Error).name}`)
   }

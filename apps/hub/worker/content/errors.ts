@@ -1,4 +1,4 @@
-import type { SiteProblem } from '@docs-hub/shared'
+import type { CustomerNames, SiteProblem } from '@docs-hub/shared'
 import type { ErrorHandler } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { AppEnv } from '../auth/middleware.ts'
@@ -15,6 +15,7 @@ const REFUSALS = {
   page_changed: [409, 'The page changed since it was read'],
   head_moved: [409, 'The content repo kept changing'],
   commit_refused: [409, 'GitHub does not let the hub update main of the content repo'],
+  customer_change_required: [409, 'The customer changed: send customerChange to say what that means'],
   already_current: [409, 'This version is already the current one'],
   invalid_version: [409, 'page.json of this version is missing or invalid'],
   invalid_meta: [409, 'page.json is missing or invalid'],
@@ -27,14 +28,14 @@ const REFUSALS = {
 /** A content request the hub refuses; nothing was changed in the repo. */
 export class ContentError extends Error {
   readonly code: keyof typeof REFUSALS
-  /** Only for `invalid_site`. */
-  readonly problems: SiteProblem[] | undefined
+  /** More fields of the error body: `problems` of invalid_site, `customer` of customer_change_required. */
+  readonly details: { problems?: SiteProblem[]; customer?: CustomerNames }
 
-  constructor(code: keyof typeof REFUSALS, problems?: SiteProblem[]) {
+  constructor(code: keyof typeof REFUSALS, details: ContentError['details'] = {}) {
     super(code)
     this.name = 'ContentError'
     this.code = code
-    this.problems = problems
+    this.details = details
   }
 }
 
@@ -42,8 +43,7 @@ export class ContentError extends Error {
 export const contentErrorHandler: ErrorHandler<AppEnv> = (error, c) => {
   if (error instanceof ContentError) {
     const [status, message] = REFUSALS[error.code]
-    if (!error.problems) return apiError(c, status, error.code, message)
-    return c.json({ error: { code: error.code, message, problems: error.problems } }, status)
+    return c.json({ error: { code: error.code, message, ...error.details } }, status)
   }
   if (error instanceof GitHubAppConfigError) {
     console.error(error.message)
