@@ -88,7 +88,8 @@ const resetOf = (slug: string) =>
   `COALESCE((SELECT CAST(value AS INTEGER) FROM kv_cache WHERE key = '${SYNC_RESET_PREFIX}' || ${slug}), 0)`
 /**
  * PageSnapshots.exclude. '?' equals no fingerprint, so the page does not sync: the hub has written no row that can be
- * read. It writes one for every page that syncs, and again within minutes when the row is gone.
+ * read. It writes one for every page that syncs, and a lost one again in the next run that compares the pages: when
+ * `main` has moved, or when the pointer to HEAD is gone with the row, as in an emptied kv_cache.
  */
 const excludeOf = (slug: string) =>
   `COALESCE((SELECT CASE WHEN json_valid(value) THEN value ->> '$.fingerprint' END

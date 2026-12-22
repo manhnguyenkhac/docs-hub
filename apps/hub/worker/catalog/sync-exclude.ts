@@ -17,7 +17,7 @@ import type { Statement } from './customer.ts'
 //
 // Every page that syncs has a row, also with an empty list: the gate syncs no page without one (excludeOf in sync-store.ts
 // of @docs-hub/gate), so an emptied kv_cache never lets an old page upload what has been excluded since. The next run of
-// the catalog writes the rows again (reconcile.ts).
+// the catalog that finds a new HEAD, or no pointer to the last one, writes the rows again (reconcile.ts).
 
 export interface HeldExclusions {
   /** excludedNames() of the list in force; null without a note that can be read (ExclusionChange.held). */
@@ -90,8 +90,9 @@ const GREW = `SELECT p.slug FROM ${SHOWN} WHERE json_extract(j.value, '$.isRepai
 /**
  * Statements for the batch that writes the catalog rows of these pages, to run after them. `held` is read after the
  * `updated_at` that guards the rows (`seen`): when somebody changes a list in between, the row is skipped, and its list
- * with it. A snapshot goes even while the cron is copying it to the backup repo: the copy then finds nothing and stops
- * before its commit (backup/run.ts).
+ * with it. SHOWN looks at the tree only, so one case is left: a removed page that is made anew in the hub in that moment
+ * gets the list of the removed one back, and does not sync until its names are written. A snapshot goes even while the
+ * cron is copying it to the backup repo: the copy then finds nothing and stops before its commit (backup/run.ts).
  */
 export async function takeOverExclusions(
   pages: CatalogExclusions[],
