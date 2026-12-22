@@ -7,10 +7,12 @@ import { Button } from '@/components/ui/button'
 import { RestoreDialog } from '@/components/versions/restore-dialog'
 import { VersionItem } from '@/components/versions/version-item'
 import { restoreKey } from '@/lib/api-versions'
+import { accessResetText } from '@/lib/customer-outcome'
 import { loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useFollowedVersions } from '@/lib/versions/use-followed-versions'
+import { useLeftRestore } from '@/lib/versions/use-left-restore'
 
 /** The history of a page (T4.3): every version, which one visitors get, and the way to compare and restore. */
 export function VersionsSection({ page }: { page: CatalogPage }) {
@@ -22,8 +24,8 @@ export function VersionsSection({ page }: { page: CatalogPage }) {
 }
 
 /** What became of the version a restore made, in words. */
-function restoredMessage(source: PageVersion, progress: DeployProgress | 'gone', note: string | null): string {
-  const name = `bản ${formatDateTime(source.createdAt)}`
+function restoredMessage(source: PageVersion | null, progress: DeployProgress | 'gone', note: string | null): string {
+  const name = source ? `bản ${formatDateTime(source.createdAt)}` : 'bản đã chọn'
   // What became of the access when the restore gave the page to another customer.
   const after = note ? ` ${note}` : ''
   if (progress === 'live') return `Đã khôi phục: trang đang chạy nội dung của ${name}.${after}`
@@ -35,11 +37,16 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   const { slug } = page
   // The version stays set while the dialog closes, so that its text does not disappear before the dialog does.
   const [restoring, setRestoring] = useState<{ version: PageVersion; open: boolean } | null>(null)
-  const [restored, setRestored] = useState<{ source: PageVersion; commit: string; note: string | null } | null>(null)
+  const [answered, setAnswered] = useState<{ source: PageVersion; commit: string; note: string | null } | null>(null)
   // A page that was taken down answers 410 to everyone, whatever was deployed.
   const gone = page.visibility === 'gone'
   // The dialog of a running restore may be closed: no other one opens before it ends.
   const restoreRunning = useIsMutating({ mutationKey: restoreKey(slug) }) > 0
+  // One that was started before this screen was left has no dialog here. The next restore takes its place.
+  const earlier = useLeftRestore(slug)
+  const left = restoring ? null : earlier
+  const leftNote = left?.status === 'done' && left.accessReset ? accessResetText(left.accessReset, gone) : null
+  const restored = left?.status === 'done' ? { source: null, commit: left.commit, note: leftNote } : answered
   const { list, versions, stopped } = useFollowedVersions(slug, (loaded) =>
     unsettledCommits(loaded, Date.now(), gone ? undefined : restored?.commit),
   )
@@ -79,6 +86,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   }
 
   let message = stopped ? PROGRESS_TEXT.stopped : null
+  if (left?.status === 'running') message = 'Đang khôi phục một phiên bản. Kết quả sẽ hiện ở đây.'
   if (restored) {
     const state = deployState(versions, restored.commit)
     const progress = gone ? 'gone' : stopped && state === 'waiting' ? 'stopped' : state
@@ -112,6 +120,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
         }
         className="mt-3 empty:mt-0"
       />
+      <ErrorAlert message={left?.status === 'failed' ? left.message : null} className="mt-3 empty:mt-0" />
       {list.hasNextPage && (
         <Button
           variant="outline"
@@ -130,7 +139,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
           gone={gone}
           open={restoring.open}
           onClose={() => setRestoring({ ...restoring, open: false })}
-          onRestored={(commit, note) => setRestored({ source: restoring.version, commit, note })}
+          onRestored={(commit, note) => setAnswered({ source: restoring.version, commit, note })}
         />
       )}
     </>

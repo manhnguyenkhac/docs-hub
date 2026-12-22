@@ -766,6 +766,66 @@ test.describe('restore', () => {
     await expect(restoreButton(page, 2)).toBeEnabled()
   })
 
+  test('says that it needs an answer when the hub asks after the dialog was closed', async ({ page }) => {
+    await mockApi(page)
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    let answer: (() => Promise<void>) | undefined
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const refusal = { code: 'customer_change_required', message: 'x', customer }
+      answer = () => route.fulfill({ status: 409, json: { error: refusal } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await confirm(page).getByRole('button', { name: 'Đóng' }).click()
+    await expect(confirm(page)).toBeHidden()
+    await expect.poll(() => answer !== undefined).toBe(true)
+    await answer?.()
+    await expect(history(page).getByRole('alert').filter({ hasText: 'Chưa khôi phục' })).toHaveText(
+      'Chưa khôi phục: bản này ghi một khách hàng khác. Bấm Khôi phục ở bản đó để chọn sửa tên hay giao cho khách khác.',
+    )
+    // The question waits in the dialog.
+    await restoreButton(page, 1).click()
+    await expect(confirm(page).getByRole('radiogroup')).toBeVisible()
+    await expect(confirm(page).getByRole('alert')).toBeEmpty()
+  })
+
+  test('says how a restore ended when the screen was left and opened again meanwhile', async ({ page }) => {
+    const api = await mockApi(page)
+    const answers: ((response: object) => Promise<void>)[] = []
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      answers.push((response) => route.fulfill(response))
+    })
+    /** Starts a restore, leaves for the catalog and comes back, all without loading the hub again. */
+    const leave = async (index: number, count: number) => {
+      await restoreButton(page, index).click()
+      await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+      await confirm(page).getByRole('button', { name: 'Đóng' }).click()
+      await expect.poll(() => answers.length).toBe(count)
+      await page.getByRole('link', { name: 'Danh mục' }).first().click()
+      // The page screen is gone only once the catalog shows.
+      await expect(page.getByRole('searchbox')).toBeVisible()
+      await page.goBack()
+      await expect(history(page).getByRole('status')).toHaveText('Đang khôi phục một phiên bản. Kết quả sẽ hiện ở đây.')
+      await expect(restoreButton(page, 2)).toBeDisabled()
+    }
+    await page.goto(`/pages/${SLUG}`)
+    await leave(1, 1)
+    await answers[0]?.({ status: 409, json: { error: { code: 'head_moved', message: 'x' } } })
+    await expect(history(page).getByRole('alert').filter({ hasText: 'chưa khôi phục' })).toBeVisible()
+    await expect(history(page).getByRole('status')).toBeEmpty()
+    await expect(restoreButton(page, 2)).toBeEnabled()
+
+    await leave(1, 2)
+    const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+    api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
+    await answers[1]?.({ json: { commit: V4, accessReset: 'pending' } })
+    await expect(history(page).getByRole('status')).toContainText(
+      'Đã khôi phục: trang đang chạy nội dung của bản đã chọn.',
+    )
+    await expect(history(page).getByRole('status')).toContainText('Hub chưa đặt lại được quyền truy cập')
+  })
+
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {
     await mockApi(page)
     let called = false

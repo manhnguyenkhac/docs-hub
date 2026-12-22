@@ -30,6 +30,7 @@ const MESSAGES: Record<string, string> = {
   commit_unknown:
     'Mất kết nối hoặc GitHub gặp lỗi đúng lúc tạo phiên bản nên chưa rõ đã đăng xong hay chưa. Xem lại danh mục trước khi thử lại.',
   not_sent: NOT_SENT_TEXT,
+  not_committed: 'Mất mạng sau khi gửi file nên chưa đăng gì. Kiểm tra mạng rồi thử lại.',
 }
 
 /** The API error code of a failed call; `network` when there was no answer. */

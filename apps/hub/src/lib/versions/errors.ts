@@ -35,6 +35,9 @@ export function restoreErrorMessage(error: unknown): string {
     if (error.code === 'invalid_version') {
       return 'Thông tin mô tả trong phiên bản này bị thiếu hoặc sai nên không khôi phục được ở đây. Hãy khôi phục bằng git trên máy tính.'
     }
+    if (error.code === 'customer_change_required') {
+      return 'Chưa khôi phục: bản này ghi một khách hàng khác. Bấm Khôi phục ở bản đó để chọn sửa tên hay giao cho khách khác.'
+    }
     if (error.code === 'head_moved') {
       return 'Repo nội dung vừa có thay đổi khác nên chưa khôi phục. Xem lại danh sách phiên bản rồi thử lại.'
     }

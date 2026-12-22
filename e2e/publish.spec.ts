@@ -1008,8 +1008,10 @@ test('sends nothing without a network and says so, also when it goes away after 
 
   await context.setOffline(false)
   await page.getByRole('button', { name: 'Thử lại' }).click()
-  await expect.poll(() => sent.blobs.length).toBe(1)
-  await expect(alert).toHaveText('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  await expect(page.getByRole('alert').filter({ hasText: 'chưa đăng gì' })).toHaveText(
+    'Mất mạng sau khi gửi file nên chưa đăng gì. Kiểm tra mạng rồi thử lại.',
+  )
+  expect(sent.blobs).toHaveLength(1)
   expect(sent.commits).toEqual([])
 })
 

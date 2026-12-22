@@ -56,3 +56,9 @@ it('says that nothing was sent when the device had no network, in every phase', 
   expect(restoreUnclear(offline)).toBe(false)
   expect(restoreUnclear(new TypeError('Failed to fetch'))).toBe(true)
 })
+
+it('does not say that nothing was sent when the network went away after the files', () => {
+  const stopped = new PublishError('not_committed')
+  expect(publishErrorCode(stopped, 'commit')).toBe('not_committed')
+  expect(failureMessage(stopped)).toBe('Mất mạng sau khi gửi file nên chưa đăng gì. Kiểm tra mạng rồi thử lại.')
+})

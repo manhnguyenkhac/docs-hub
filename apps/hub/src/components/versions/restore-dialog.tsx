@@ -71,7 +71,7 @@ export function RestoreDialog({
     },
   })
   useSessionEnd(restore.error)
-  /** The question replaces the hub's refusal: it is what the owner has to answer. */
+  /** In the dialog the question replaces the hub's refusal: it is what the owner has to answer. */
   const asking = customer !== null
   useEffect(() => {
     if (asking) choice.current?.focus()
@@ -105,8 +105,7 @@ export function RestoreDialog({
     (restoreUnclear(restore.error) || (restore.error instanceof ApiError && restore.error.code === 'already_current'))
       ? unclearChangeText(unclear, answer, gone, false)
       : ''
-  const failure =
-    restore.isError && !(asked && asking) ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}` : null
+  const failure = restore.isError ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}` : null
   /** A failure that came after the dialog was closed, shown below the list and focused like a success. */
   const failedLater = open ? null : failure
   const failed = useRef<HTMLDivElement>(null)
@@ -161,7 +160,7 @@ export function RestoreDialog({
                 />
               </div>
             )}
-            <ErrorAlert message={failure} className="mt-3 empty:mt-0" />
+            <ErrorAlert message={asked && asking ? null : failure} className="mt-3 empty:mt-0" />
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <AlertDialog.Close render={<Button variant="outline" className="min-h-11 px-5" />}>
                 {restore.isPending ? 'Đóng' : 'Huỷ'}

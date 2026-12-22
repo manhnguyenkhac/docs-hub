@@ -1,12 +1,13 @@
 import {
   type AccessReset,
   type CustomerChange,
+  PublishError,
   type PublishOptions,
   type PublishProgress,
   publishPage,
 } from '@docs-hub/shared'
 import { useEffect, useRef, useState } from 'react'
-import { isOffline, NotSent, whenOnline } from '@/lib/api-access'
+import { isOffline, whenOnline } from '@/lib/api-access'
 import { hubFetch } from '@/lib/api-publish'
 import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
 
@@ -86,7 +87,7 @@ export function usePublish(onDone: (job: PublishJob, commit: string, accessReset
           onProgress: report,
           // The files went up, then the network went away: the commit is not sent either.
           beforeCommit: async () => {
-            if (isOffline()) throw new NotSent()
+            if (isOffline()) throw new PublishError('not_committed')
           },
           onCommitted: (answer) => {
             accessReset = answer.accessReset
