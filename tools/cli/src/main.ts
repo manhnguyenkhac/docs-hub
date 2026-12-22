@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util'
 import {
+  COMMIT_SHA_PATTERN,
   type CommitResponse,
   CustomerChangeSchema,
   formatDateTime,
@@ -12,8 +13,15 @@ import {
   VISIBILITY_LABELS,
   versionDeployLabel,
 } from '@docs-hub/shared'
-import { customerChangeResult, describePlan, describeRestore, itemLines, keptExclusionsResult } from './describe.ts'
-import { COPIES_DELETION_TEXT, customerChangeText, HubToolError, UsageError } from './errors.ts'
+import {
+  customerChangeResult,
+  describeAppBuild,
+  describePlan,
+  describeRestore,
+  itemLines,
+  keptExclusionsResult,
+} from './describe.ts'
+import { appBuildRefusal, COPIES_DELETION_TEXT, customerChangeText, HubToolError, UsageError } from './errors.ts'
 import { formatBytes, plain, SOURCE_LABELS, safeJson, table } from './format.ts'
 import { HubClient, hubConfigFrom, TOKEN_VARIABLE, tokenHider } from './hub.ts'
 import { checkSlug, executePublish, planPublish } from './publish.ts'
@@ -54,6 +62,10 @@ Tuỳ chọn của push:
   --entry <file>        file mở đầu tiên (mặc định index.html)
   --spa, --no-spa       bật, tắt chế độ ứng dụng một trang
   --note <ghi chú>      hiện trong danh sách phiên bản
+  --app-commit <commit> bản build từ repo ứng dụng, tạo từ commit này (đủ 40 ký tự): hub ghi nguồn là repo ứng dụng.
+                        Chỉ cập nhật trang đã có, dừng khi có file chứa khoá riêng hoặc token; thông báo không nêu
+                        tiêu đề và khách hàng của trang
+  --allow-secrets       chỉ dùng cùng --app-commit: vẫn đăng khi có file như vậy, ví dụ khoá API web vốn công khai
   --customer-change <cách>
                         bắt buộc khi khách hàng của trang đổi, cả với restore: rename (chỉ sửa tên
                         khách, giữ quyền xem, link và dữ liệu đã lưu) hoặc transfer (giao cho khách
@@ -96,7 +108,10 @@ const text = (values: Values, name: string) => values[name] as string | undefine
 const flag = (values: Values, name: string) => values[name] as boolean | undefined
 
 const COMMON = { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } as const
-const PUSH_TEXT_OPTIONS = ['slug', 'title', 'type', 'project', 'customer', 'status', 'summary', 'entry', 'note']
+const PUSH_TEXT_OPTIONS = [
+  ...['slug', 'title', 'type', 'project', 'customer', 'status', 'summary', 'entry', 'note'],
+  'app-commit',
+]
 
 /** What the owner has to say when a new version has such a consequence. */
 const ANSWER_OPTIONS = { 'customer-change': { type: 'string' }, 'delete-copies': { type: 'boolean' } } as const
@@ -108,6 +123,7 @@ const COMMANDS: Record<string, Command> = {
       tag: { type: 'string', multiple: true },
       spa: { type: 'boolean' },
       ...ANSWER_OPTIONS,
+      'allow-secrets': { type: 'boolean' },
       'dry-run': { type: 'boolean' },
     },
     args: ['thư-mục'],
@@ -199,7 +215,23 @@ function parse(args: string[], command: Command): { values: Values; positionals:
   return parsed
 }
 
-async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): Promise<Output> {
+async function push(context: Parameters<Command['run']>[0]): Promise<Output> {
+  const appCommit = text(context.values, 'app-commit')
+  if (appCommit === undefined) {
+    if (flag(context.values, 'allow-secrets')) throw new UsageError('--allow-secrets chỉ dùng cùng --app-commit.')
+    return publishFolder(context)
+  }
+  if (!COMMIT_SHA_PATTERN.test(appCommit)) throw new UsageError('--app-commit phải là mã commit đủ 40 ký tự.')
+  return publishFolder(context, appCommit).catch((error: unknown) => {
+    throw appBuildRefusal(error)
+  })
+}
+
+/** `appCommit`: an app repository publishes its build, unattended. */
+async function publishFolder(
+  { hub, io, args, values }: Parameters<Command['run']>[0],
+  appCommit?: string,
+): Promise<Output> {
   const slug = text(values, 'slug')
   if (slug === undefined) throw new UsageError('Thiếu --slug: địa chỉ của trang, ví dụ --slug huong-dan-cai-dat.')
   checkSlug(slug)
@@ -222,11 +254,19 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
       spa: flag(values, 'spa'),
     },
     note: text(values, 'note'),
+    // The owner makes the page: only they can say what it is and who may open it.
+    ...(appCommit !== undefined && { mode: 'update', appCommit }),
   })
+  const describe = (limit: number) =>
+    (appCommit === undefined
+      ? describePlan(plan, folder, limit, answers.customerChange)
+      : describeAppBuild(plan, limit)
+    ).join('\n')
   const dryRun = flag(values, 'dry-run') === true
-  if (!dryRun) io.stderr.write(`${describePlan(plan, folder, MAX_LINES, answers.customerChange).join('\n')}\n`)
+  if (!dryRun) io.stderr.write(`${describe(MAX_LINES)}\n`)
   const skip = dryRun || plan.upToDate
   if (!skip) requireAnswers(plan, answers)
+  if (!skip && appCommit !== undefined && !flag(values, 'allow-secrets')) refuseSecrets(plan)
   const progress = progressLine(io)
   const done = skip ? null : await executePublish(hub, plan, { ...progress, ...answers }).finally(progress.clear)
   const { changes } = plan
@@ -237,9 +277,7 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
       ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
       : `Đã ghi phiên bản ${done.commit}.\nTrang được deploy sau ít phút: ${url}${resultLines(plan, answers, done)}`
   return {
-    text: dryRun
-      ? [...describePlan(plan, folder, Number.POSITIVE_INFINITY, answers.customerChange), '', result].join('\n')
-      : result,
+    text: dryRun ? `${describe(Number.POSITIVE_INFINITY)}\n\n${result}` : result,
     json: {
       slug,
       commit: done?.commit ?? null,
@@ -358,6 +396,17 @@ function answersFrom(values: Values): Answers {
   const parsed = CustomerChangeSchema.safeParse(answer)
   if (parsed.success) return { customerChange: parsed.data, deleteCopies }
   throw new UsageError('--customer-change phải là rename (chỉ sửa tên khách) hoặc transfer (giao cho khách khác).')
+}
+
+/** For an unattended run: nobody reads the warnings in the log of a run that succeeded. */
+function refuseSecrets({ warnings }: VersionPlan): void {
+  const secrets = warnings.filter(({ kind }) => kind === 'private_key' || kind === 'token')
+  if (secrets.length === 0) return
+  throw new HubToolError(
+    'secrets_found',
+    'Chưa ghi gì: bản build có file chứa khoá riêng hoặc chuỗi giống token. Bỏ chúng khỏi bản build; nếu chúng vốn được công khai (ví dụ khoá API web) thì chạy lại với --allow-secrets, trong workflow là allow-secrets: true. Các file đó:',
+    [...new Set(secrets.map(({ path }) => path))],
+  )
 }
 
 /** Asked here, before anything is sent: the plan on stderr has just said what each answer does. */

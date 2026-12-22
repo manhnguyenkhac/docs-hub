@@ -445,6 +445,14 @@ describe('reconcileCatalog', () => {
     expect(await versionsOf('so-tay')).toMatchObject([{ source: 'push' }])
   })
 
+  it('takes source app-build from the commit when the hub could not record it', async () => {
+    await content.push(hubCommitMessage('publish', 'cai-dat', 'Build', 'c'.repeat(40)), {
+      'cai-dat': { meta: pageMeta('Cài đặt') },
+    })
+    await reconcile()
+    expect(await versionsOf('cai-dat')).toMatchObject([{ source: 'app-build' }])
+  })
+
   it('cuts a long commit message', async () => {
     await content.push('x'.repeat(5000), { 'cai-dat': { meta: pageMeta('Cài đặt') } })
     await reconcile()

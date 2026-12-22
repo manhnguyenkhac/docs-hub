@@ -78,6 +78,26 @@ export function hubError(
   return new HubToolError(code, hubErrorMessage(code, status), problems.map(siteProblemMessage).filter(Boolean))
 }
 
+/**
+ * The refusal as the log of an app repository may show it: anyone can read it when the repo is public, so it names no
+ * customer. It also says what helps there, where nobody can answer a question.
+ */
+export function appBuildRefusal(error: unknown): unknown {
+  if (!(error instanceof HubToolError)) return error
+  const { code, details, accessReset } = error
+  const message = APP_BUILD_REFUSALS[code]
+  return message ? new HubToolError(code, message, details, null, accessReset) : error
+}
+
+const APP_BUILD_REFUSALS: Partial<Record<string, string>> = {
+  page_not_found:
+    'Hub chưa có trang với slug này. Lần đầu, chủ sở hữu đăng trang trên hub; từ đó repo ứng dụng mới cập nhật được. Nếu trang đã có, kiểm tra lại slug.',
+  customer_change_required:
+    'Chưa ghi gì: bản build ghi khách hàng khác với trang trên hub, mà repo ứng dụng không được đổi khách hàng. Sửa khách hàng trên hub, hoặc bỏ customer khỏi page.json của bản build, rồi chạy lại.',
+  copies_deletion_required:
+    'Chưa ghi gì: bản build thêm tên vào syncExclude nên hub phải xoá các bản dữ liệu của trang đang giữ, việc này cần chủ sở hữu đồng ý. Thêm các tên đó vào thông tin trang trên hub, rồi chạy lại. Các tên đó:',
+}
+
 /** Names a customer exactly, hidden characters written out; no customer is said in words. */
 export const customerName = (customer: string | null) => (customer === null ? '(không có)' : safeJson(customer))
 

@@ -130,6 +130,8 @@
 - [~] **T4.7** Token API (tạo, hiện một lần, thu hồi) + CLI `docs-hub push`. #46
       Xong khi: `npx --no -- docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối. (Lệnh đổi theo D-62: `npx docs-hub` có thể tải nhầm gói trên npm.)
       Đã kiểm với hub giả (D-58, D-69): `tools/cli/src/bin.test.ts` (tiến trình thật tạo phiên bản mới; token bị từ chối thì không gửi gì), `main.test.ts`, `restore.test.ts`, `routes/tokens.test.ts` và `e2e/settings.spec.ts` (tạo, hiện một lần, thu hồi), `e2e/fullstack.spec.ts` (token đăng được trang tới khi bị thu hồi). Còn lại: hub production và GitHub thật (T2.9).
+- [~] **T4.8** Màn hình nhật ký truy cập: ai đã mở trang, ai bị từ chối. #61
+      Xong khi: trên khung iPhone, chủ xem được nhật ký của một trang và của mọi trang, lọc được lượt bị từ chối.
 
 ## M5 — Dữ liệu ứng dụng
 
@@ -156,9 +158,11 @@
 
 - [~] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật. #22
       Lưu ý: lịch sử chỉ còn trên Vercel ở P1 (12 bản cũ, 24/11–07/12/2026, kiểm lại ngày 10/12) và P3 (4 bản cũ, ngày 18/11/2026); P7, P8 có lịch sử trong Git, các trang khác chỉ có một bản. Bản cũ hơn 30 ngày có thể bị xoá dần → lấy trước 18/12/2026.
-      Cách làm (D-46): `npm run vercel-history -w @docs-hub/migrate -- --page ../docs-hub-content/pages/<slug>` trên một nhánh của repo nội dung, merge bằng merge commit (không squash). Phần nạp `page_versions` nguồn `import` (đọc trailer `Vercel-Deployment`/`Deployed-At` trong `git log`) làm khi hub có D1 production; task giữ `[~]` tới lúc đó.
-      Xong khi: mỗi trang có ít nhất một phiên bản nguồn `import`.
-- [ ] **T6.2** Trang trợ giúp chuyển dữ liệu: deploy tạm lên project Vercel cũ, đẩy dữ liệu sang hub (cần bạn đồng ý từng project).
+      Cách làm (D-46): `npm run vercel-history -w @docs-hub/migrate -- --page ../docs-hub-content/pages/<slug>` trên một nhánh của repo nội dung, merge bằng merge commit (không squash). Hub đọc nguồn và ngày deploy thẳng từ trailer của commit, không nạp `page_versions` (D-75).
+      Xong khi: danh sách phiên bản mà GitHub trả về cho P1 và P3 trên `main` có đủ các bản cũ (12 và 1); trang không còn bản cũ trên Vercel có commit sao lưu bản đang chạy.
+      Đã kiểm trên nhánh của PR #8 repo nội dung: API của GitHub trả về đủ 12 và 1 bản (trên `main` trước đó: 0 và 0). Còn lại: kiểm lại trên `main` sau khi merge.
+- [~] **T6.2** Chuyển dữ liệu của app sang địa chỉ mới bằng file: đoạn mã chỉ đọc ở địa chỉ cũ, mục **Dữ liệu** ở trang mới (D-76). #63
+      Công cụ và hướng dẫn cho P1, P5 ở PR #9 của repo nội dung; P3 có hướng dẫn xuất riêng, P7 có sẵn xuất và nhập. Còn lại: hub và gate production, rồi chủ chuyển dữ liệu thật.
       Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
       Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
 - [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
@@ -166,8 +170,9 @@
       Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.
 - [ ] **T6.4** Đặt mức truy cập cho từng trang.
       Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.
-- [ ] **T6.5** Repo app riêng (P7, P8): workflow build và commit vào repo nội dung.
+- [~] **T6.5** Repo app riêng (P7, P8): workflow build rồi đăng trang lên hub bằng token API (D-77, hướng dẫn `docs/APP-REPO.md`). #62
       Xong khi: push vào repo app thì trang cập nhật trên địa chỉ mới.
+      Đã kiểm trên máy: `tools/cli/src/app-repo.test.ts` (luật an toàn của workflow; script của workflow chạy với hub giả và một ứng dụng nhỏ; commit cũ không đăng đè), `main.test.ts`, `routes/publish.test.ts`, `catalog/reconcile.test.ts`. Còn lại: tag `cli-v1.0.0`, GitHub Actions và hub thật (T2.9), rồi P7 và P8.
 - [ ] **T6.6** Thay 8 địa chỉ cũ bằng trang chuyển hướng (cần bạn đồng ý).
       Xong khi: 8 địa chỉ cũ chuyển hướng tới địa chỉ mới; ghi vào `INVENTORY.md`.
 
@@ -181,5 +186,4 @@
 
 - Domain riêng (eu.org được duyệt hoặc domain khác), nếu kiểm chứng gắn được vào Pages branch.
 - Passkey cho chủ sở hữu.
-- Màn hình xem nhật ký truy cập.
 - Tự động cập nhật `gate-ref` khi phát hành gate mới.

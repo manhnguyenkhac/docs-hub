@@ -9,6 +9,7 @@ import {
   type PublishFile,
   publishPage,
   toBase64,
+  type VersionsResponse,
 } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseContentRepoEnv } from '../catalog/content-repo.ts'
@@ -22,6 +23,7 @@ import { TEST_HUB_ORIGIN } from '../test/auth-flow.ts'
 import { type ContentApp, clearContentTables, createContentApp, errorOf } from '../test/content-app.ts'
 import { createFakeContentRepo, type FakeContentRepo, pageMeta } from '../test/fake-content-repo.ts'
 import { createFakeGitHubApi, generateTestAppKey } from '../test/fake-github-api.ts'
+import { issueToken } from '../test/hub-client.ts'
 
 const db = createDb(env.DB)
 const META = pageMeta('Cài đặt máy chủ')
@@ -481,6 +483,71 @@ describe('POST /api/publish/commit', () => {
     expect(error).toHaveBeenCalledWith(`Catalog: cai-dat at ${commit.slice(0, 7)} was not recorded: Error`)
     await reconcileCatalog({ db, repo: content.repo })
     expect(await versionsOf('cai-dat')).toMatchObject([{ commitSha: commit, source: 'hub', deployStatus: 'pending' }])
+  })
+
+  describe('a version built by an app repository (T6.5)', () => {
+    const APP_COMMIT = '1a2b3c4d'.repeat(5)
+    let token: string
+    const postAs = (body: unknown) =>
+      app.hub('/api/publish/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      })
+    const sourceOf = async (commit: string) => {
+      const list = await app.hub('/api/pages/cai-dat/versions')
+      const { versions } = (await list.json()) as VersionsResponse
+      return versions.find((version) => version.commit === commit)
+    }
+    beforeEach(async () => {
+      token = await issueToken(db, ['pages:write'])
+      await content.push('Trang', { 'cai-dat': { meta: META } })
+    })
+    const build = async (overrides: Record<string, unknown> = {}) =>
+      commitBody(
+        { 'index.html': 'bản build' },
+        { baseTree: content.shaAt('pages/cai-dat'), appCommit: APP_COMMIT, ...overrides },
+      )
+
+    it('is listed as app-build, with the commit of the app in its note', async () => {
+      const commit = await committed(await postAs(await build()))
+
+      expect(content.commit(commit).message).toBe(
+        `publish(cai-dat): Build từ commit 1a2b3c4\n\nDocs-Hub-Source: app-build\nApp-Commit: ${APP_COMMIT}\n`,
+      )
+      expect(await versionsOf('cai-dat')).toMatchObject([{ commitSha: commit, source: 'app-build' }])
+      expect(await sourceOf(commit)).toMatchObject({
+        source: 'app-build',
+        message: 'publish(cai-dat): Build từ commit 1a2b3c4',
+      })
+    })
+
+    it.each([
+      ['Docs-Hub-Source: hub', 'app-build', { appCommit: APP_COMMIT }],
+      ['Vercel-Deployment: dpl_1', 'app-build', { appCommit: APP_COMMIT }],
+      ['Docs-Hub-Source: app-build', 'hub', { appCommit: undefined }],
+    ])('takes no source from a note with "%s"', async (trailer, source, fields) => {
+      const commit = await committed(await postAs(await build({ note: `Ghi chú\n\n${trailer}`, ...fields })))
+      expect(await sourceOf(commit)).toMatchObject({ source, message: expect.stringContaining(`Ghi chú ${trailer}`) })
+    })
+
+    it.each([
+      ['a short commit', { appCommit: '1a2b3c4' }],
+      ['a trailer in the commit', { appCommit: `${APP_COMMIT}\nVercel-Deployment: dpl_1` }],
+      ['a source of its own', { source: 'import' }],
+    ])('refuses %s', async (_case, fields) => {
+      const body = await build(fields)
+      const head = content.headSha
+      expect(await errorOf(await postAs(body))).toEqual({ status: 400, code: 'bad_request' })
+      expect(content.headSha).toBe(head)
+    })
+
+    it("is refused from the owner's session, which publishes as the hub", async () => {
+      const body = await build()
+      const head = content.headSha
+      expect(await errorOf(await postCommit(body))).toEqual({ status: 400, code: 'bad_request' })
+      expect(content.headSha).toBe(head)
+    })
   })
 
   describe('access of the page (D-41)', () => {

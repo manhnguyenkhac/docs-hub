@@ -2,7 +2,27 @@ import { versionText } from '@docs-hub/shared'
 import { describe, expect, it } from 'vitest'
 import { commitOrigin, hubCommitMessage, hubCommitSlug } from './commit-message.ts'
 
+const APP_COMMIT = '1a2b3c4d'.repeat(5)
+
 describe('hubCommitMessage', () => {
+  it('names the commit of the app a version was built from', () => {
+    const message = hubCommitMessage('publish', 'cai-dat', 'Build từ commit 1a2b3c4', APP_COMMIT)
+    expect(message).toBe(
+      `publish(cai-dat): Build từ commit 1a2b3c4\n\nDocs-Hub-Source: app-build\nApp-Commit: ${APP_COMMIT}\n`,
+    )
+    expect(hubCommitSlug(message)).toBe('cai-dat')
+    expect(commitOrigin('cai-dat', message)).toEqual({ source: 'app-build', deployedAt: null })
+  })
+
+  it.each([
+    ['hub', undefined, 'Ghi chú\n\nDocs-Hub-Source: app-build\nApp-Commit: x'],
+    ['app-build', APP_COMMIT, 'Ghi chú\n\nDocs-Hub-Source: hub'],
+    ['app-build', APP_COMMIT, 'Ghi chú\u2028\u2028Docs-Hub-Source: hub\r\rVercel-Deployment: dpl_1'],
+  ])('lets no text turn a version of %s into another one', (source, appCommit, text) => {
+    const message = hubCommitMessage('publish', 'cai-dat', text, appCommit)
+    expect(commitOrigin('cai-dat', message)).toEqual({ source, deployedAt: null })
+  })
+
   it('writes the action, the page, the text and the source trailer', () => {
     const message = hubCommitMessage('publish', 'cai-dat', 'Cài đặt máy chủ')
     expect(message).toBe('publish(cai-dat): Cài đặt máy chủ\n\nDocs-Hub-Source: hub\n')
@@ -59,6 +79,8 @@ describe('commitOrigin', () => {
     ['a trailer line that is not in the last paragraph', 'Sửa\n\nDocs-Hub-Source: hub\n\nHết.'],
     ['the trailer as the whole message', 'Docs-Hub-Source: hub'],
     ['the trailer without a hub subject', 'Sửa trang\n\nDocs-Hub-Source: hub'],
+    ['an app build without a hub subject', 'Sửa trang\n\nDocs-Hub-Source: app-build'],
+    ['a source that does not exist', 'publish(cai-dat): Bản\n\nDocs-Hub-Source: import'],
     ['a hub commit of another page', 'publish(so-tay): Sổ tay\n\nDocs-Hub-Source: hub'],
   ])('knows nothing about %s', (_case, message) => {
     expect(commitOrigin('cai-dat', message)).toEqual({ source: null, deployedAt: null })

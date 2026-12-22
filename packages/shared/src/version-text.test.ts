@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseHubMessage, runningCommit, versionDeployLabel, versionText } from './version-text.ts'
+import { appBuildText, parseHubMessage, runningCommit, versionDeployLabel, versionText } from './version-text.ts'
 import type { PageVersion } from './versions.ts'
 
 describe('versionText', () => {
@@ -47,6 +47,12 @@ it('parseHubMessage reads the first line only', () => {
     text: 'Bản (2): mới',
   })
   expect(parseHubMessage('Sửa trang\npublish(cai-dat): Bản hai')).toBeNull()
+})
+
+it('appBuildText always names the commit of the app', () => {
+  const commit = '1a2b3c4d'.repeat(5)
+  expect(appBuildText(commit)).toBe('Build từ commit 1a2b3c4')
+  expect(appBuildText(commit, 'Sửa lịch')).toBe('Sửa lịch (commit 1a2b3c4)')
 })
 
 it('versionDeployLabel tells the running version from one that ran before', () => {

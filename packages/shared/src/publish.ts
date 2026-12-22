@@ -84,5 +84,11 @@ export const PublishCommitSchema = z.strictObject({
   customerChange: CustomerChangeSchema.optional(),
   customer: ShownCustomerSchema.optional(),
   deleteCopiesFor: DeleteCopiesForSchema.optional(),
+  /**
+   * The files were built by the page's own app repository from this commit of it (T6.5): the version is listed as
+   * `app-build`, with the commit in its note. Only for a request with an API token; one with the owner's session is a
+   * 400 bad_request. The hub cannot look into the app repo, so it takes the commit on trust.
+   */
+  appCommit: Sha.optional(),
 })
 export type PublishCommit = z.input<typeof PublishCommitSchema>

@@ -22,6 +22,12 @@ export function parseHubMessage(message: string): { action: HubAction; slug: str
   return action && slug !== undefined && text !== undefined ? { action: action as HubAction, slug, text } : null
 }
 
+/** What a version built by an app repository is called: its note, if any, and the short SHA of the app's commit. */
+export function appBuildText(appCommit: string, note?: string): string {
+  const commit = `commit ${appCommit.slice(0, 7)}`
+  return note ? `${note} (${commit})` : `Build từ ${commit}`
+}
+
 export interface VersionText {
   /** What the hub did; null when the message was written by someone else. */
   action: HubAction | null
