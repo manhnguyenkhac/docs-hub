@@ -12,7 +12,7 @@ import { restoreKey, restoreVersion, versionsQuery } from '@/lib/api-versions'
 import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { restoreErrorMessage, restoreUnclear } from '@/lib/versions/errors'
-import { versionName } from '@/lib/versions/labels'
+import { aboutVersion, versionName } from '@/lib/versions/labels'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
 
 /**
@@ -44,7 +44,9 @@ export function RestoreDialog({
   const [unclear, setUnclear] = useState<CustomerChange | null>(null)
   const choice = useRef<HTMLDivElement>(null)
   const restore = useMutation({
-    mutationKey: restoreKey(slug),
+    mutationKey: [...restoreKey(slug), version.commit],
+    // The screen may be opened again much later, and then it says how the restore ended (useLeftRestore).
+    gcTime: Number.POSITIVE_INFINITY,
     // The answer goes with the names it was given for: the hub asks again when it finds others.
     // Without a network nothing is sent, so the screen can say so instead of "not known".
     mutationFn: (sent: CustomerChange | null) =>
@@ -107,7 +109,7 @@ export function RestoreDialog({
       : ''
   const failure = restore.isError ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}` : null
   /** A failure that came after the dialog was closed, shown below the list and focused like a success. */
-  const failedLater = open ? null : failure
+  const failedLater = open || !failure ? null : aboutVersion(version, failure)
   const failed = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (failedLater) failed.current?.focus()

@@ -262,10 +262,10 @@ describe('docs-hub push', () => {
       '--json',
     ])
     expect(done.json()).toMatchObject({ accessReset: 'done' })
-    // A value this client does not know yet is no reason to doubt the version.
+    // A value this client does not know yet is no reason to doubt the version, but no reset that is done either.
     hub.accessReset = 'later' as never
     const later = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
-    expect(later.json()).toMatchObject({ commit: expect.any(String), accessReset: null })
+    expect(later.json()).toMatchObject({ commit: expect.any(String), accessReset: 'pending' })
     // A new page on the slug of an old one that the catalog still has is reset as well.
     hub.accessReset = 'pending'
     const created = await cli(['push', 'trang', '--slug', 'moi', '--title', 'Mới', '--type', 'note', '--project', 'P'])

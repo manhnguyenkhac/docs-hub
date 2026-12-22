@@ -44,7 +44,7 @@ export function runLater(visit: Visit, what: string, work: () => Promise<void>):
   )
 }
 
-/** A page that was opened or refused. Frames are left out: they would use up the daily D1 writes. */
+/** A page that was opened or refused. Frames are left out, except those behind a page's own service worker. */
 export function logAccess(visit: Visit, kind: AccessKind): void {
   if (isOpenedInTab(visit.request)) visit.log.write(visit, kind)
 }

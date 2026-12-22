@@ -42,6 +42,10 @@ export function versionName(slug: string, version: PageVersion): string {
   return versionText(slug, version).name || shortSha(version.commit)
 }
 
+/** A message that says "bản này", shown away from its version: names the version first. */
+export const aboutVersion = (version: PageVersion, message: string) =>
+  `Về bản ${formatDateTime(version.createdAt)}: ${message}`
+
 /** One line per version to choose from, by commit. Versions that would read the same also show their commit. */
 export function versionOptions(slug: string, versions: PageVersion[]): Map<string, string> {
   const labels = versions.map((version) => `${formatDateTime(version.createdAt)} · ${versionName(slug, version)}`)

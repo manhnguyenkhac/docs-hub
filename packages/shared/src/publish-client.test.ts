@@ -218,10 +218,10 @@ describe('publishPage', () => {
       onCommitted: (a) => answers.push(a),
     })
     expect([commit, answers]).toEqual([COMMIT, [{ commit: COMMIT, accessReset: 'pending' }]])
-    // Anything else from the hub is not passed on.
+    // Anything else from the hub is not passed on, and does not count as done.
     const odd = fakeHub({ committed: { commit: COMMIT, accessReset: 'maybe' } })
     await publishPage({ hub: odd.hub, slug: 'thu', meta: META, files, base: null, onCommitted: (a) => answers.push(a) })
-    expect(answers.at(-1)).toEqual({ commit: COMMIT })
+    expect(answers.at(-1)).toEqual({ commit: COMMIT, accessReset: 'pending' })
   })
 
   it('carries the problems of refused files', async () => {

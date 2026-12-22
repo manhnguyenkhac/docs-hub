@@ -13,7 +13,8 @@ export function isNavigation(request: Request): boolean {
 
 /**
  * Opened by a person, not in a frame: a page can load frames in a loop, also of another page. A page's service worker
- * that passes a navigation on sends `empty`; so does a fetch by a script, but never in the mode `navigate`.
+ * that passes a navigation on sends `empty`; so does a fetch by a script, but never in the mode `navigate`. Frames of a
+ * page that go through its own service worker look the same: the limits of the log are what holds them (D-64).
  */
 export function isOpenedInTab(request: Request): boolean {
   const dest = request.headers.get('Sec-Fetch-Dest') ?? 'document'

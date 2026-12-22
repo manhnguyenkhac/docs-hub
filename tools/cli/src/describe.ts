@@ -35,7 +35,7 @@ export function describePlan(
 ): string[] {
   return [
     `${plan.newPage ? 'Trang mới' : 'Phiên bản mới của'} "${plan.slug}": ${plain(plan.meta.title)}`,
-    visibilityLine(plan.visibility, resetsAccess(plan, answer, outcome)),
+    ...accessLine(plan, answer, outcome),
     ...(folder ? [`Thư mục: ${plain(folder.dir)}`] : []),
     ...(folder && folder.ignored.length > 0 ? [`Bỏ qua: ${itemLines(folder.ignored, '', limit).join(', ')}`] : []),
     ...changeLines(plan, limit),
@@ -56,7 +56,7 @@ export function describeRestore(
 ): string[] {
   return [
     `Khôi phục "${plan.slug}" về bản ${plan.restoredFrom.slice(0, 7)}: ${plain(plan.meta.title)}`,
-    visibilityLine(plan.visibility, resetsAccess(plan, answer, outcome)),
+    ...accessLine(plan, answer, outcome),
     ...changeLines(plan, limit),
     ...customerChangeLines(
       plan,
@@ -102,6 +102,12 @@ export function customerChangeResult(
   return answer === 'rename'
     ? `${CUSTOMER_CHANGE_LABELS.rename}: ${kept}`
     : `Hub không thấy trang đổi khách nên không đặt lại: ${kept}`
+}
+
+/** Who can open the page; a page is not called private while the hub has not reset what an earlier customer had. */
+function accessLine(plan: VersionPlan, answer?: CustomerChange, outcome?: AccessReset | null): string[] {
+  if (outcome === 'pending' && plan.visibility === 'private') return []
+  return [visibilityLine(plan.visibility, resetsAccess(plan, answer, outcome))]
 }
 
 /** Whether readers of the page lose it with the new version: what the hub said, or else what the answer asks for. */

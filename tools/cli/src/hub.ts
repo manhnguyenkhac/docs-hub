@@ -113,10 +113,11 @@ const VersionsSchema: z.ZodType<VersionsResponse> = z.object({
   nextPage: z.number().int().positive().nullable(),
 })
 
-// A reset that this client does not know yet is left out, as publishPage does: the version exists all the same.
+// The version exists whatever else the hub says. An answer about the access that this client does not know yet is not a
+// reset that is done, so the owner is told to look (publishPage does the same).
 const CommitSchema: z.ZodType<CommitResponse> = z.object({
   commit: Sha,
-  accessReset: z.enum(ACCESS_RESETS).optional().catch(undefined),
+  accessReset: z.enum(ACCESS_RESETS).optional().catch('pending'),
 })
 const ErrorSchema = z.object({ error: z.object({ code: z.string() }) })
 

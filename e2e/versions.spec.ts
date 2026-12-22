@@ -760,7 +760,7 @@ test.describe('restore', () => {
     await answer?.()
     const failed = history(page).getByRole('alert').filter({ hasText: 'chưa khôi phục' })
     await expect(failed).toHaveText(
-      'Repo nội dung vừa có thay đổi khác nên chưa khôi phục. Xem lại danh sách phiên bản rồi thử lại.',
+      'Về bản 05/12/2026 08:05: Repo nội dung vừa có thay đổi khác nên chưa khôi phục. Xem lại danh sách phiên bản rồi thử lại.',
     )
     await expect(page.locator(':focus')).toContainText('chưa khôi phục')
     await expect(restoreButton(page, 2)).toBeEnabled()
@@ -782,7 +782,7 @@ test.describe('restore', () => {
     await expect.poll(() => answer !== undefined).toBe(true)
     await answer?.()
     await expect(history(page).getByRole('alert').filter({ hasText: 'Chưa khôi phục' })).toHaveText(
-      'Chưa khôi phục: bản này ghi một khách hàng khác. Bấm Khôi phục ở bản đó để chọn sửa tên hay giao cho khách khác.',
+      'Về bản 05/12/2026 08:05: Chưa khôi phục: bản này ghi một khách hàng khác. Bấm Khôi phục ở bản đó để chọn sửa tên hay giao cho khách khác.',
     )
     // The question waits in the dialog.
     await restoreButton(page, 1).click()
@@ -796,34 +796,85 @@ test.describe('restore', () => {
     await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
       answers.push((response) => route.fulfill(response))
     })
-    /** Starts a restore, leaves for the catalog and comes back, all without loading the hub again. */
-    const leave = async (index: number, count: number) => {
-      await restoreButton(page, index).click()
+    /** Starts a restore and leaves for the catalog without loading the hub again. */
+    const leave = async (count: number) => {
+      await restoreButton(page, 1).click()
       await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
       await confirm(page).getByRole('button', { name: 'Đóng' }).click()
       await expect.poll(() => answers.length).toBe(count)
+      await toCatalog()
+    }
+    const toCatalog = async () => {
       await page.getByRole('link', { name: 'Danh mục' }).first().click()
       // The page screen is gone only once the catalog shows.
       await expect(page.getByRole('searchbox')).toBeVisible()
+    }
+    const comeBackWhileItRuns = async () => {
       await page.goBack()
       await expect(history(page).getByRole('status')).toHaveText('Đang khôi phục một phiên bản. Kết quả sẽ hiện ở đây.')
+      await expect(
+        rows(page)
+          .nth(1)
+          .getByRole('button', { name: /^Đang khôi phục: / }),
+      ).toBeDisabled()
       await expect(restoreButton(page, 2)).toBeDisabled()
     }
+    const failed = history(page).getByRole('alert').filter({ hasText: 'chưa khôi phục' })
     await page.goto(`/pages/${SLUG}`)
-    await leave(1, 1)
+    await leave(1)
+    await comeBackWhileItRuns()
     await answers[0]?.({ status: 409, json: { error: { code: 'head_moved', message: 'x' } } })
-    await expect(history(page).getByRole('alert').filter({ hasText: 'chưa khôi phục' })).toBeVisible()
+    await expect(failed).toContainText('Về bản 05/12/2026 08:05: ')
     await expect(history(page).getByRole('status')).toBeEmpty()
     await expect(restoreButton(page, 2)).toBeEnabled()
 
-    await leave(1, 2)
+    // It is told once, and a dialog that is only looked at does not take it away.
+    await restoreButton(page, 2).click()
+    await confirm(page).getByRole('button', { name: 'Huỷ' }).click()
+    await expect(failed).toBeVisible()
+    await toCatalog()
+    await page.goBack()
+    await expect(rows(page)).toHaveCount(3)
+    await expect(failed).toHaveCount(0)
+
+    await leave(2)
+    await comeBackWhileItRuns()
     const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
     api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
     await answers[1]?.({ json: { commit: V4, accessReset: 'pending' } })
     await expect(history(page).getByRole('status')).toContainText(
-      'Đã khôi phục: trang đang chạy nội dung của bản đã chọn.',
+      'Đã khôi phục: trang đang chạy nội dung của bản 05/12/2026 08:05.',
     )
     await expect(history(page).getByRole('status')).toContainText('Hub chưa đặt lại được quyền truy cập')
+  })
+
+  test('says how a restore ended before the screen was opened again', async ({ page }) => {
+    const api = await mockApi(page)
+    let answer: ((response: object) => Promise<void>) | undefined
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      answer = (response) => route.fulfill(response)
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await confirm(page).getByRole('button', { name: 'Đóng' }).click()
+    await expect.poll(() => answer !== undefined).toBe(true)
+    await page.getByRole('link', { name: 'Danh mục' }).first().click()
+    await expect(page.getByRole('searchbox')).toBeVisible()
+    const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+    api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
+    const before = api.listRequests
+    await answer?.({ json: { commit: V4, accessReset: 'pending' } })
+    await page.goBack()
+    await expect.poll(() => api.listRequests).toBeGreaterThan(before)
+    const status = history(page).getByRole('status')
+    await expect(status).toContainText('Đã khôi phục: trang đang chạy nội dung của bản 05/12/2026 08:05.')
+    await expect(status).toContainText('Hub chưa đặt lại được quyền truy cập')
+    // The warning is still needed after a look at another version.
+    await restoreButton(page, 2).click()
+    await confirm(page).getByRole('button', { name: 'Huỷ' }).click()
+    await expect(confirm(page)).toBeHidden()
+    await expect(status).toContainText('Hub chưa đặt lại được quyền truy cập')
   })
 
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {

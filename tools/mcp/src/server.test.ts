@@ -691,6 +691,12 @@ describe('the tools', { timeout: 30_000 }, () => {
       files: [{ path: 'index.html', text: 'ba' }],
     })
     expect(again.structuredContent).toMatchObject({ customerChange: null, accessReset: null })
+    // A page that the catalog calls private is not called so next to the warning.
+    hub.visibility.set('demo', 'private')
+    hub.accessReset = 'pending'
+    const last = await client.call('publish_page', { ...update, sharedPage: undefined, changeCustomer })
+    expect(textOf(last).endsWith(`\n${ACCESS_PENDING}`)).toBe(true)
+    expect(textOf(last)).not.toContain('Quyền xem: Riêng tư')
   })
 
   it('compares a restore with the newest version also when the catalog does not list the page', async () => {

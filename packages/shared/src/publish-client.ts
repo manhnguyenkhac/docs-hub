@@ -277,6 +277,7 @@ export async function publishPage(options: PublishOptions): Promise<string> {
   const answer = (await response.json()) as { commit?: unknown; accessReset?: unknown }
   if (typeof answer.commit !== 'string') throw new PublishError('bad_response')
   const parsed = CommitResponseSchema.safeParse(answer)
-  options.onCommitted?.(parsed.success ? parsed.data : { commit: answer.commit })
+  // An answer about the access that this client does not know yet is not a reset that is done.
+  options.onCommitted?.(parsed.success ? parsed.data : { commit: answer.commit, accessReset: 'pending' })
   return answer.commit
 }

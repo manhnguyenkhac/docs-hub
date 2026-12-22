@@ -81,7 +81,7 @@ export const textDiffQuery = ({ oldSha, newSha, kind, maxRows }: TextComparison)
     gcTime: 60_000,
   })
 
-/** The restore of a page that is running, also after its dialog was closed. */
+/** The restores of a page, also after their dialog was closed; the key of one ends with the version it brings back. */
 export const restoreKey = (slug: string) => ['pages', slug, 'restore'] as const
 
 /** Makes a new version with the content of an old one; nothing is overwritten. */

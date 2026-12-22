@@ -7,12 +7,12 @@ import { Button } from '@/components/ui/button'
 import { RestoreDialog } from '@/components/versions/restore-dialog'
 import { VersionItem } from '@/components/versions/version-item'
 import { restoreKey } from '@/lib/api-versions'
-import { accessResetText } from '@/lib/customer-outcome'
+import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
 import { loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
-import { PROGRESS_TEXT } from '@/lib/versions/labels'
+import { aboutVersion, PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useFollowedVersions } from '@/lib/versions/use-followed-versions'
-import { useLeftRestore } from '@/lib/versions/use-left-restore'
+import { type LeftRestore, useLeftRestore } from '@/lib/versions/use-left-restore'
 
 /** The history of a page (T4.3): every version, which one visitors get, and the way to compare and restore. */
 export function VersionsSection({ page }: { page: CatalogPage }) {
@@ -33,6 +33,14 @@ function restoredMessage(source: PageVersion | null, progress: DeployProgress | 
   return `Đã tạo phiên bản mới từ ${name}. ${next}${after}`
 }
 
+/** The failure of a restore that has no dialog any more; `source` is null when its version is not on the screen. */
+function leftFailure(left: LeftRestore | null, source: PageVersion | null, gone: boolean): string | null {
+  if (left?.status !== 'failed') return null
+  const check = left.unclear ? unclearChangeText(left.unclear, null, gone, false) : ''
+  const message = `${left.message}${check && ` ${check}`}`
+  return source ? aboutVersion(source, message) : message
+}
+
 function VersionHistory({ page }: { page: CatalogPage }) {
   const { slug } = page
   // The version stays set while the dialog closes, so that its text does not disappear before the dialog does.
@@ -42,14 +50,14 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   const gone = page.visibility === 'gone'
   // The dialog of a running restore may be closed: no other one opens before it ends.
   const restoreRunning = useIsMutating({ mutationKey: restoreKey(slug) }) > 0
-  // One that was started before this screen was left has no dialog here. The next restore takes its place.
-  const earlier = useLeftRestore(slug)
-  const left = restoring ? null : earlier
-  const leftNote = left?.status === 'done' && left.accessReset ? accessResetText(left.accessReset, gone) : null
-  const restored = left?.status === 'done' ? { source: null, commit: left.commit, note: leftNote } : answered
+  // One that was started before this screen was left has no dialog here. The next one that is made takes its place.
+  const left = useLeftRestore(slug)
+  const made = answered ?? (left?.status === 'done' ? left : null)
   const { list, versions, stopped } = useFollowedVersions(slug, (loaded) =>
-    unsettledCommits(loaded, Date.now(), gone ? undefined : restored?.commit),
+    unsettledCommits(loaded, Date.now(), gone ? undefined : made?.commit),
   )
+  const leftSource = versions.find(({ commit }) => commit === left?.source) ?? null
+  const leftNote = left?.status === 'done' && left.accessReset ? accessResetText(left.accessReset, gone) : null
 
   if (list.isPending) {
     return (
@@ -87,11 +95,14 @@ function VersionHistory({ page }: { page: CatalogPage }) {
 
   let message = stopped ? PROGRESS_TEXT.stopped : null
   if (left?.status === 'running') message = 'Đang khôi phục một phiên bản. Kết quả sẽ hiện ở đây.'
-  if (restored) {
-    const state = deployState(versions, restored.commit)
+  if (made) {
+    const state = deployState(versions, made.commit)
     const progress = gone ? 'gone' : stopped && state === 'waiting' ? 'stopped' : state
-    message = restoredMessage(restored.source, progress, restored.note)
+    const { source, note } = answered ?? { source: leftSource, note: leftNote }
+    message = restoredMessage(source, progress, note)
   }
+  /** The version that the running restore brings back. */
+  const bringingBack = left?.status === 'running' ? left.source : restoring?.version.commit
   const running = gone ? null : runningCommit(versions)
   return (
     <>
@@ -107,7 +118,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
             running={version.commit === running}
             previous={versions[index + 1]}
             hasPrevious={index + 1 < versions.length || list.hasNextPage}
-            restoring={restoreRunning ? (restoring?.version.commit === version.commit ? 'this' : 'other') : null}
+            restoring={restoreRunning ? (version.commit === bringingBack ? 'this' : 'other') : null}
             onRestore={() => setRestoring({ version, open: true })}
           />
         ))}
@@ -120,7 +131,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
         }
         className="mt-3 empty:mt-0"
       />
-      <ErrorAlert message={left?.status === 'failed' ? left.message : null} className="mt-3 empty:mt-0" />
+      <ErrorAlert message={leftFailure(left, leftSource, gone)} className="mt-3 empty:mt-0" />
       {list.hasNextPage && (
         <Button
           variant="outline"
