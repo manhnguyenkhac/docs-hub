@@ -41,6 +41,14 @@ export type CustomerChange = z.infer<typeof CustomerChangeSchema>
 export const CustomerNamesSchema = z.object({ from: z.string().nullable(), to: z.string().nullable() })
 export type CustomerNames = z.infer<typeof CustomerNamesSchema>
 
+/**
+ * `customer` of a request: the two names the owner answered `customerChange` for. Optional; when it is sent and the
+ * hub finds other names (somebody changed the page meanwhile), it answers 409 customer_change_required again with the
+ * names it found. The hub also asks again when a commit rebuilt on a newer `main` finds other names than the first try.
+ */
+const CUSTOMER_NAME = z.string().max(100).nullable()
+export const ShownCustomerSchema = z.strictObject({ from: CUSTOMER_NAME, to: CUSTOMER_NAME })
+
 export const PublishCommitSchema = z.strictObject({
   slug: z.string().refine(isValidSlug),
   meta: PageMetaSchema,
@@ -60,5 +68,6 @@ export const PublishCommitSchema = z.strictObject({
   /** Short note shown in the version list. */
   note: z.string().trim().max(200).optional(),
   customerChange: CustomerChangeSchema.optional(),
+  customer: ShownCustomerSchema.optional(),
 })
 export type PublishCommit = z.input<typeof PublishCommitSchema>

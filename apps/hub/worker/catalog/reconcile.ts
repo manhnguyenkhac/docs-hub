@@ -3,7 +3,7 @@ import { type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
-import { type CustomerState, compareCustomers, renameKey } from './customer.ts'
+import { type CustomerState, compareCustomers, dropRename, dropRenames, type Statement } from './customer.ts'
 
 // Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
 // runs it now; the 15-minute cron (T2.5) runs the same function. It always reads HEAD instead of trusting a webhook
@@ -100,10 +100,6 @@ function catalogRow(dir: PageDir, meta: PageMeta, source: VersionSource) {
 
 // The write statements run on the D1 binding: Drizzle 0.45 cannot put a parameterised raw `db.run()` in a batch.
 // Column names are those of packages/db/src/schema.ts; reconcile.test.ts reads every one back through Drizzle.
-interface Statement {
-  sql: string
-  params: unknown[]
-}
 
 /**
  * The newest version of the row's page, when it already holds this content and a deploy report (lib/deploy-report.ts)
@@ -214,9 +210,40 @@ const deleteKeys = (keys: string[]): Statement => ({
 })
 
 /** Runs the statements as one batch: one D1 transaction, one query against the per-invocation limit. */
-async function runBatch(db: Db, statements: Statement[]): Promise<void> {
+async function runBatch(db: Db, statements: Statement[]): Promise<D1Result[]> {
   const d1 = db.$client
-  await d1.batch(statements.map((statement) => d1.prepare(statement.sql).bind(...statement.params)))
+  return d1.batch(statements.map((statement) => d1.prepare(statement.sql).bind(...statement.params)))
+}
+
+export interface CustomerWrite {
+  slug: string
+  /** The customer of the commit that is on `main` now. */
+  customer: string | null
+  /** updated_at of the catalog row before `main` moved: a row written since then is left alone. */
+  seen: number | null
+  /** The page changes hands: reset its access and delete its saved data. */
+  reset: boolean
+  /** The commit, whose note of a corrected name goes. */
+  attempt: string
+}
+
+/**
+ * The hub's first write after it moved `main` for another customer, before it reads anything from GitHub again: the
+ * customer, the reset of a page that changes hands and the end of the note, in one transaction. The version and the
+ * rest of the row follow in recordHubCommit. Returns whether the row was written (false when the page is not in the
+ * catalog or somebody wrote it since `seen`); the reset happens either way.
+ */
+export async function recordCustomer(db: Db, write: CustomerWrite, now: number): Promise<boolean> {
+  const { slug, customer, seen, reset, attempt } = write
+  const [updated] = await runBatch(db, [
+    {
+      sql: 'UPDATE pages SET customer = ?2, updated_at = ?3 WHERE slug = ?1 AND updated_at IS ?4',
+      params: [slug, customer, now, seen],
+    },
+    ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
+    dropRename(slug, attempt),
+  ])
+  return (updated?.meta.changes ?? 0) > 0
 }
 
 export interface HubCommit {
@@ -230,27 +257,35 @@ export interface HubCommit {
   created: boolean
   /** The owner gave the page to another customer: what the one before left goes, whatever the catalog says by now. */
   transferred?: boolean
+  /**
+   * updated_at of the catalog row before `main` moved (or as recordCustomer wrote it): a row that somebody wrote since
+   * then holds a newer commit and stays. Undefined writes in any case.
+   */
+  seen?: number | null
 }
 
 /**
  * Puts a commit the hub just made into the catalog, so the page shows its new version before the push webhook arrives
  * (T4.2). The webhook or cron then finds the same tree and adds nothing; if this write is lost, they do it themselves.
  */
-export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<void> {
-  const { slug, commit, treeSha, message, meta, created, transferred = false } = change
-  const row = catalogRow({ slug, treeSha }, meta, 'hub')
+export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<{ reset: boolean }> {
+  const { slug, commit, treeSha, message, meta, created, transferred = false, seen } = change
+  const row = { ...catalogRow({ slug, treeSha }, meta, 'hub'), ...(seen !== undefined && { seen }) }
   const json = JSON.stringify([row])
-  // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it.
+  // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it. A row
+  // written by a newer commit meanwhile is left as it is, but the owner's word about this one still counts.
   const state = (await compareCustomers(db, [row], now)).get(slug)
-  const reset = state === 'reassigned' || (state !== undefined && (created || transferred))
+  const reset = transferred || (state !== undefined && (state === 'reassigned' || (state !== 'written' && created)))
   await runBatch(db, [
     upsertVersions(commit, message, json),
     upsertPages(commit, now, json),
     ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
-    // Two requests can finish out of order and leave the older page.json here: without the pointer the next webhook or
-    // cron compares every page with HEAD again and repairs it. The note of a corrected name is good for one commit.
-    deleteKeys([CONTENT_HEAD_KEY, renameKey(slug)]),
+    // Without the pointer the next webhook or cron compares every page with HEAD again: a write lost or skipped here
+    // gets repaired. The note of a corrected name is good for this commit only.
+    deleteKeys([CONTENT_HEAD_KEY]),
+    dropRename(slug, commit),
   ])
+  return { reset }
 }
 
 function parseInvalidTrees(value: string | undefined): Record<string, string> {
@@ -329,12 +364,14 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   const at = now()
   const otherCustomer = rows.filter((row) => customers.has(row.slug) && customers.get(row.slug) !== row.customer)
   const goneRows = gone.map((slug) => ({ slug, customer: null, seen: seen.get(slug) ?? null }))
-  const states = await compareCustomers(db, [...otherCustomer, ...goneRows], at)
+  // Every row: one the hub wrote meanwhile is skipped, and then this HEAD is not done with yet.
+  const states = await compareCustomers(db, [...rows, ...goneRows], at)
   const slugsThat = (state: CustomerState) =>
     otherCustomer.map((row) => row.slug).filter((slug) => states.get(slug) === state)
   const reassigned = slugsThat('reassigned')
   const renamed = slugsThat('renamed')
   const removed = gone.filter((slug) => states.get(slug) !== 'written')
+  const written = [...states.values()].includes('written')
 
   const remaining = pending.length - batch.length
   const statements: Statement[] = []
@@ -345,11 +382,13 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   if (removed.length > 0) statements.push(deletePages(JSON.stringify(goneRows)))
   const reset = [...removed, ...reassigned]
   if (reset.length > 0) statements.push(...resetAccess(at, JSON.stringify(reset)))
-  // A note is good for one change.
-  if (renamed.length > 0) statements.push(deleteKeys(renamed.map(renameKey)))
+  // A note is good for one change, and none outlives a page that changed hands or went.
+  const noted = [...renamed, ...reset]
+  if (noted.length > 0) statements.push(dropRenames(JSON.stringify(noted)))
   const invalidJson = JSON.stringify(nextInvalid)
   if (invalidJson !== JSON.stringify(knownInvalid)) statements.push(saveKey(INVALID_TREES_KEY, invalidJson))
-  if (remaining === 0) statements.push(saveKey(CONTENT_HEAD_KEY, head.sha))
+  // The hub may have written only the customer of a page so far (recordCustomer): the next run looks at it again.
+  if (remaining === 0 && !written) statements.push(saveKey(CONTENT_HEAD_KEY, head.sha))
   if (statements.length > 0) await runBatch(db, statements)
 
   return {

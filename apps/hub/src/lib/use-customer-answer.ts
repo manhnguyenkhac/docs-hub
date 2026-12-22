@@ -8,5 +8,7 @@ export function useCustomerAnswer(names: CustomerNames | null) {
   return {
     answer: key !== null && given?.names === key ? given.answer : null,
     setAnswer: (answer: CustomerChange) => setGiven(key === null ? null : { names: key, answer }),
+    /** Forgets the answer: the next question about the same names starts with nothing chosen. */
+    forget: () => setGiven(null),
   }
 }

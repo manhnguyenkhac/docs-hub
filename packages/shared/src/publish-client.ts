@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { PageMeta } from './page-meta.ts'
 import { type CustomerChange, type CustomerNames, CustomerNamesSchema } from './publish.ts'
 import { SITE_MAX_FILE_BYTES, type SiteProblem } from './site-check.ts'
-import { GitTreeSchema } from './versions.ts'
+import { type CommitResponse, CommitResponseSchema, GitTreeSchema } from './versions.ts'
 
 // Publishes a page through the hub API: used by the publish screen, the CLI and the MCP server. Files the page already
 // has are recognised by their git blob SHA and not sent again; GitHub's limit on creating content (80 requests a
@@ -49,6 +49,10 @@ export interface PublishOptions {
   note?: string
   /** What another customer than the one the page has now means (publish.ts); the hub refuses such a version without. */
   customerChange?: CustomerChange | undefined
+  /** The two names `customerChange` answers for; the hub asks again when it finds others. */
+  customer?: CustomerNames | undefined
+  /** Gets the hub's answer to the commit, with `accessReset` for a page that changed hands. */
+  onCommitted?: (answer: CommitResponse) => void
   onProgress?: (progress: PublishProgress) => void
   /**
    * Runs after the uploads, right before each attempt at the commit: both can take minutes. When it throws, nothing is
@@ -264,12 +268,15 @@ export async function publishPage(options: PublishOptions): Promise<string> {
     baseTree: base?.tree ?? null,
     ...(note ? { note } : {}),
     ...(customerChange ? { customerChange } : {}),
+    ...(options.customer ? { customer: options.customer } : {}),
   })
   // A commit whose answer got lost may exist: it is never repeated blindly, only when GitHub said "busy" before it.
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }
   const response = await send('/api/publish/commit', init, false, options.beforeCommit)
   if (!response.ok) throw await errorOf(response)
-  const { commit } = (await response.json()) as { commit?: unknown }
-  if (typeof commit !== 'string') throw new PublishError('bad_response')
-  return commit
+  const answer = (await response.json()) as { commit?: unknown; accessReset?: unknown }
+  if (typeof answer.commit !== 'string') throw new PublishError('bad_response')
+  const parsed = CommitResponseSchema.safeParse(answer)
+  options.onCommitted?.(parsed.success ? parsed.data : { commit: answer.commit })
+  return answer.commit
 }

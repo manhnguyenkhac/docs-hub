@@ -1,3 +1,4 @@
+import type { AccessReset } from '@docs-hub/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
@@ -5,8 +6,10 @@ import { CircleAlert, CircleCheck, ExternalLink, LoaderCircle } from 'lucide-rea
 import { useEffect, useRef, useState } from 'react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
+import { accessResetText } from '@/lib/customer-outcome'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useDeployProgress } from '@/lib/versions/use-followed-versions'
+import { Notice } from './notice'
 
 /**
  * The hub adds a page to the catalog before it answers the commit. When that failed, GitHub's push event does it a few
@@ -15,23 +18,23 @@ import { type DeployProgress, useDeployProgress } from '@/lib/versions/use-follo
 const CATALOG_POLL_MS = 5_000
 const CATALOG_WAIT_MS = 60_000
 
+export interface Published {
+  slug: string
+  title: string
+  commit: string
+  /** The page went to another customer: whether the hub reset its access and deleted its saved app data already. */
+  accessReset?: AccessReset | undefined
+}
+
 /** What was published and how it gets to the visitors, followed until the page can be opened. */
 export function PublishResult({
   slug,
   title,
   commit,
   isNew,
-  transferred,
+  accessReset,
   onAgain,
-}: {
-  slug: string
-  title: string
-  commit: string
-  isNew: boolean
-  /** The owner gave the page to another customer: the hub reset its access and deleted its saved app data. */
-  transferred: boolean
-  onAgain: () => void
-}) {
+}: Published & { isNew: boolean; onAgain: () => void }) {
   const listed = (pages: { slug: string }[] | undefined) => pages?.some((page) => page.slug === slug) ?? false
   const [gaveUp, setGaveUp] = useState(false)
   useEffect(() => {
@@ -65,11 +68,14 @@ export function PublishResult({
       <p className="mt-2 text-muted-foreground text-sm">
         Nội dung đã lưu trên GitHub.
         {isNew && ' Trang mới ở mức Riêng tư: chỉ mình bạn mở được cho tới khi bạn đổi quyền truy cập.'}
-        {transferred &&
-          (gone
-            ? ' Dữ liệu ứng dụng đã lưu của trang đã bị xoá; trang vẫn ở trạng thái Đã gỡ.'
-            : ' Trang đã về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền truy cập nếu cần.')}
+        {accessReset === 'done' && ` ${accessResetText(accessReset, gone)}`}
       </p>
+      {/* Something the owner has to do now, not a remark. */}
+      {accessReset === 'pending' && (
+        <div className="mt-3">
+          <Notice tone="warning">{accessResetText(accessReset, gone)}</Notice>
+        </div>
+      )}
       <p role="status" className="mt-3 flex min-w-0 items-start gap-2 text-sm">
         {progress ? (
           <>

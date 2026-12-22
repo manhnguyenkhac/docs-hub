@@ -13,6 +13,7 @@ import { ErrorAlert } from '@/components/error-alert'
 import { Button } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
 import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
+import { accessResetText, catalogChange, unclearChangeText } from '@/lib/customer-outcome'
 import { clearDraft, loadDraft, metaDraftKey, saveDraft } from '@/lib/draft-store'
 import {
   customerNames,
@@ -135,38 +136,32 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const unanswered = names !== null && answer === null
   const blockers = new Set<MetaField>([...invalid, ...(unanswered ? (['customer'] as const) : [])])
 
-  /** The version whose change got no clear answer: it may have been saved. */
-  const [unclearTree, setUnclearTree] = useState<string | null>(null)
-  const maybeSaved = unclearTree === base.tree
+  /** The version whose change got no clear answer, with the answer sent for it: it may have been saved. */
+  const [unclear, setUnclear] = useState<{ tree: string; answer: CustomerChange | null } | null>(null)
+  const maybeSaved = unclear?.tree === base.tree
 
-  const finish = (meta: PageMeta, change: CustomerChange | null, commit?: string) => {
+  /** `note` says what happened to the access; a page that was taken down stays down whatever it says. */
+  const finish = (meta: PageMeta, change: CustomerChange | null, note: string | null, commit?: string) => {
     clearDraft(key)
     showMetaInCatalog(queryClient, slug, meta, change)
-    const transferred = change === 'transfer'
-    if (gone) {
-      return onSaved(
-        transferred
-          ? 'Đã lưu. Trang vẫn ở trạng thái Đã gỡ; dữ liệu ứng dụng đã lưu của trang đã bị xoá.'
-          : 'Đã lưu. Trang vẫn ở trạng thái Đã gỡ.',
-      )
-    }
-    if (transferred) {
-      return onSaved(
-        'Đã lưu. Quyền truy cập của trang về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền nếu cần.',
-        commit,
-      )
-    }
-    onSaved(commit ? 'Đã lưu.' : 'Đã lưu. Trang cập nhật sau ít phút.', commit)
+    const said = note ? ` ${note}` : ''
+    if (gone) return onSaved(`Đã lưu. Trang vẫn ở trạng thái Đã gỡ.${said}`)
+    // Without the commit the section cannot follow the deploy.
+    onSaved(`Đã lưu.${said}${commit ? '' : ' Trang cập nhật sau ít phút.'}`, commit)
   }
   const save = useMutation({
-    mutationFn: async () => {
+    // The answer is the one sent, kept with the attempt: the owner may pick another one before the attempt ends.
+    mutationFn: async (sent: CustomerChange | null) => {
       if (!parsed.meta) throw new Error('Invalid metadata')
-      const { commit } = await updatePageMeta(slug, parsed.meta, base.tree, answer)
-      return { meta: parsed.meta, change: answer, commit }
+      const { commit, accessReset } = await updatePageMeta(slug, parsed.meta, base.tree, sent, sent && names)
+      return { meta: parsed.meta, change: sent, commit, accessReset }
     },
-    onSuccess: ({ meta, change, commit }) => finish(meta, change, commit),
-    onError: (error) => {
-      if (errorCode(error) === 'commit_unknown') setUnclearTree(base.tree)
+    onSuccess: ({ meta, change, commit, accessReset }) =>
+      finish(meta, catalogChange(change, accessReset), accessReset ? accessResetText(accessReset, gone) : null, commit),
+    onError: (error, sent) => {
+      if (errorCode(error) !== 'commit_unknown') return
+      // The first one: if it went through, the next ones on the same version were refused.
+      setUnclear((first) => (first?.tree === base.tree ? first : { tree: base.tree, answer: sent }))
     },
   })
   const code = save.isError ? errorCode(save.error) : null
@@ -177,7 +172,11 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     onSuccess: (latest) => {
       // As it is written to page.json, without the spaces around it.
       const wanted = parseDraft(draft, latest.meta).meta
-      if (maybeSaved && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) return finish(latest.meta, answer)
+      if (unclear?.tree === base.tree && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) {
+        // Saved by the unclear attempt, with the answer sent then: the hub's own answer about the access is lost.
+        const sent = unclear.answer
+        return finish(latest.meta, sent, sent && unclearChangeText(sent, answer, gone, true))
+      }
       const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
       setBase(latest)
       setDraft(rebased.draft)
@@ -206,7 +205,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     if (sameDraft(draft, saved)) return onCancel()
     setReloadNote(null)
     reload.reset()
-    save.mutate()
+    save.mutate(answer)
   }
 
   const { projects, customers } = useMemo(() => catalogValues(pages ?? []), [pages])

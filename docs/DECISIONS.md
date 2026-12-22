@@ -743,6 +743,10 @@
 - **Bối cảnh:** theo D-41 và D-48, trang đổi `customer` được coi là giao cho khách khác: về `private`, xoá mật khẩu, thu hồi link, xoá snapshot. Sửa một lỗi gõ trong tên khách cũng bị như vậy.
 - **Lựa chọn (chủ sở hữu chốt):** khi khách hàng của phiên bản mới khác bản hiện tại, hub hỏi. "Chỉ sửa tên khách" giữ nguyên quyền xem, link và dữ liệu đã lưu. "Giao cho khách khác" đặt lại như D-41. Không chọn sẵn câu nào.
 - Thay đổi vào bằng `git push` không có chỗ để hỏi nên vẫn đặt lại.
+- **Bổ sung sau kiểm tra bảo mật (22/12/2026):**
+  - Ngay khi `main` dời, trước mọi lần đọc GitHub, một batch D1 ghi khách mới và đặt lại quyền nếu giao cho khách khác. Thử 2 lần. Không ghi được thì hub nói rõ là chưa đặt lại và bảo đặt trang về Riêng tư ngay; webhook hoặc lượt đối soát đặt lại sau.
+  - Câu trả lời chỉ đúng cho hai tên đã hiện trên màn hình. Hub thấy tên khác (có người vừa sửa trang) thì hỏi lại.
+  - "Chỉ sửa tên khách" vẫn đặt lại khi danh mục đang ghi một khách khác mà không lần sửa tên nào giải thích: một lần `git push` trước đó đã giao trang cho người khác.
 - **Đã loại:** luôn đặt lại (sửa lỗi gõ làm mất dữ liệu); không bao giờ đặt lại (người của khách cũ vẫn vào được trang của khách mới).
 
 ### D-68 · Cách chép snapshot sang `docs-hub-backup` (T5.4, 14/12/2026)

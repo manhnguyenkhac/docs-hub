@@ -47,12 +47,12 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/commit', async (c) => {
     const body = await jsonBody(c.req.raw, PublishCommitSchema, MAX_COMMIT_BODY_BYTES)
-    const { slug, meta, files, baseTree, note, customerChange } = body
+    const { slug, meta, files, baseTree, note, customerChange, customer } = body
     const problems = checkSiteFiles(files, meta)
     if (problems.length > 0) throw new ContentError('invalid_site', { problems })
 
     const { db, repo } = openContent(deps, c.env)
-    const commit = await commitPage(
+    const committed = await commitPage(
       db,
       repo,
       {
@@ -60,6 +60,7 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
         meta,
         message: hubCommitMessage('publish', slug, note || meta.title),
         customerChange,
+        customer,
         check(current) {
           if (baseTree === null && current) throw new ContentError('slug_taken')
           if (baseTree !== null && !current) throw new ContentError('page_not_found')
@@ -79,7 +80,7 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
       },
       deps.now(),
     )
-    return c.json<CommitResponse>({ commit })
+    return c.json<CommitResponse>(committed)
   })
 
   return app

@@ -47,7 +47,15 @@ const SAVED = 'c'.repeat(40)
  * change is in the catalog and in the access rule when the answer arrives.
  */
 async function mockApi(page: Page, onSave?: (route: Route, count: number) => Promise<boolean>, entry = ENTRY) {
-  const state = { meta: META as Record<string, unknown>, base: BASE, saves: [] as unknown[], entry, deploy: 'pending' }
+  const state = {
+    meta: META as Record<string, unknown>,
+    base: BASE,
+    saves: [] as unknown[],
+    entry,
+    deploy: 'pending',
+    /** What the hub answers about the access of a page that goes to another customer. */
+    accessReset: 'done' as 'done' | 'pending',
+  }
   await page.route('**/api/**', (route) => apiError(route, 404, 'not_found'))
   await page.route('**/api/me', (route) => route.fulfill({ json: { name: 'Chủ sở hữu', image: null } }))
   await page.route('**/api/pages', (route) => route.fulfill({ json: { pages: [state.entry] } }))
@@ -99,11 +107,12 @@ async function mockApi(page: Page, onSave?: (route: Route, count: number) => Pro
       const error = { code: 'customer_change_required', message: 'x', customer: { from: before, to: customer } }
       return route.fulfill({ status: 409, json: { error } })
     }
-    const reset = saved.customerChange === 'transfer' && state.entry.visibility !== 'gone'
+    const transfer = customer !== before && saved.customerChange === 'transfer'
+    const reset = transfer && state.accessReset === 'done' && state.entry.visibility !== 'gone'
     const visibility = reset ? 'private' : state.entry.visibility
     const row = { title, type, project, customer, status, summary, tags, verifiedAt, visibility }
     state.entry = { ...state.entry, ...row } as typeof ENTRY
-    return route.fulfill({ json: { commit: SAVED } })
+    return route.fulfill({ json: { commit: SAVED, ...(transfer && { accessReset: state.accessReset }) } })
   })
   return state
 }
@@ -117,6 +126,8 @@ const outcome = (page: Page) => section(page).getByRole('status').last()
 const customerField = (page: Page) => page.getByLabel('Khách hàng', { exact: true })
 const question = (page: Page, name: string) => section(page).getByRole('radiogroup', { name })
 const B_TO_D = 'Khách hàng đổi từ “Khách hàng B” sang “Khách hàng D”. Thay đổi này là:'
+/** The names the owner answered for, sent with the answer. */
+const NAMES = { from: 'Khách hàng B', to: 'Khách hàng D' }
 
 test('shows page.json and saves a change with the version it started from', async ({ page }) => {
   const state = await mockApi(page)
@@ -247,7 +258,7 @@ test('asks what another customer means, with nothing chosen, and keeps the acces
   await expect(outcome(page)).toHaveText('Đã lưu. Đang đưa lên mạng, thường mất vài phút.')
   await expect(access).toHaveText('Mức truy cập: Link chia sẻ')
   expect(state.saves).toEqual([
-    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'rename' },
+    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'rename', customer: NAMES },
   ])
 })
 
@@ -268,8 +279,23 @@ test('says what a page loses when it goes to another customer, before and after 
   )
   await expect(access).toHaveText('Mức truy cập: Riêng tư')
   expect(state.saves).toEqual([
-    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'transfer' },
+    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'transfer', customer: NAMES },
   ])
+})
+
+test('says to make the page private now when the hub could not reset its access yet', async ({ page }) => {
+  const state = await mockApi(page)
+  state.accessReset = 'pending'
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await customerField(page).fill('Khách hàng D')
+  await question(page, B_TO_D).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+  await saveButton(page).click()
+  await expect(outcome(page)).toHaveText(
+    'Đã lưu. Hub chưa đặt lại được quyền truy cập: mật khẩu và link chia sẻ của khách cũ có thể vẫn mở được trang. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay. Đang đưa lên mạng, thường mất vài phút.',
+  )
+  const access = page.getByRole('region', { name: 'Quyền truy cập' }).getByText(/^Mức truy cập: /)
+  await expect(access).toHaveText('Mức truy cập: Link chia sẻ')
 })
 
 test('keeps a page that was taken down gone with either answer', async ({ page }) => {
@@ -288,7 +314,7 @@ test('keeps a page that was taken down gone with either answer', async ({ page }
   await asked.getByRole('radio', { name: 'Giao cho khách khác' }).check()
   await saveButton(page).click()
   await expect(outcome(page)).toHaveText(
-    'Đã lưu. Trang vẫn ở trạng thái Đã gỡ; dữ liệu ứng dụng đã lưu của trang đã bị xoá.',
+    'Đã lưu. Trang vẫn ở trạng thái Đã gỡ. Dữ liệu ứng dụng đã lưu của trang đã bị xoá.',
   )
   expect(state.saves).toHaveLength(1)
   await expect(page.getByText('Trang đã được gỡ', { exact: true })).toBeVisible()
@@ -377,6 +403,32 @@ for (const [name, lose] of [
     expect(state.saves).toHaveLength(2)
   })
 }
+
+test('says which answer a save with a lost answer used when another one is chosen now', async ({ page }) => {
+  const state = await mockApi(page, async (route, count) => {
+    if (count === 1) savedUnanswered(state, route.request().postDataJSON().meta)
+    await (count === 1 ? route.abort('connectionreset') : apiError(route, 409, 'page_changed'))
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await customerField(page).fill('Khách hàng D')
+  const asked = question(page, B_TO_D)
+  await asked.getByRole('radio', { name: 'Giao cho khách khác' }).check()
+  await saveButton(page).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'lưu' })).toContainText('chưa rõ đã lưu hay chưa')
+  await asked.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+  await saveButton(page).click()
+  await section(page).getByRole('button', { name: 'Tải bản mới nhất, giữ phần đang gõ' }).click()
+  await expect(outcome(page)).toHaveText(
+    'Đã lưu. Hub đã dùng lựa chọn “Giao cho khách khác” của lần gửi trước, không phải lựa chọn đang chọn. Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay. Trang cập nhật sau ít phút.',
+  )
+  const meta = { ...META, customer: 'Khách hàng D' }
+  expect(state.saves).toEqual([
+    { meta, baseTree: BASE.tree, customerChange: 'transfer', customer: NAMES },
+    { meta, baseTree: BASE.tree, customerChange: 'rename', customer: NAMES },
+  ])
+})
 
 test('keeps the text when a change with a lost answer was not saved', async ({ page }) => {
   let offline = false

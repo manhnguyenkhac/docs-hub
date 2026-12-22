@@ -1,6 +1,7 @@
 import {
   type CommitResponse,
   type CustomerChange,
+  type CustomerNames,
   type GitTree,
   GitTreeSchema,
   type Restore,
@@ -85,7 +86,8 @@ export function restoreVersion(
   slug: string,
   commit: string,
   customerChange: CustomerChange | null = null,
+  customer: CustomerNames | null = null,
 ): Promise<CommitResponse> {
-  const body = { commit, ...(customerChange && { customerChange }) } satisfies Restore
+  const body = { commit, ...(customerChange && { customerChange, ...(customer && { customer }) }) } satisfies Restore
   return sendJson<CommitResponse>('POST', `${pageUrl(slug)}/restore`, body)
 }

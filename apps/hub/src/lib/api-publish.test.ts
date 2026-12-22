@@ -116,12 +116,30 @@ it('sends what another customer means and reads both names from the refusal', as
   await expect(updatePageMeta('thu', META, 'tree', 'rename')).rejects.toBeInstanceOf(ApiError)
   await expect(restoreVersion('thu', 'c'.repeat(40), 'transfer')).rejects.toMatchObject({ customer })
   await expect(restoreVersion('thu', 'c'.repeat(40))).rejects.toMatchObject({ customer })
+  // The names the answer is for go with it, never without one.
+  await expect(updatePageMeta('thu', META, 'tree', 'rename', customer)).rejects.toBeInstanceOf(ApiError)
+  await expect(updatePageMeta('thu', META, 'tree', null, customer)).rejects.toBeInstanceOf(ApiError)
+  await expect(restoreVersion('thu', 'c'.repeat(40), 'transfer', customer)).rejects.toBeInstanceOf(ApiError)
+  await expect(restoreVersion('thu', 'c'.repeat(40), null, customer)).rejects.toBeInstanceOf(ApiError)
   expect(bodies).toEqual([
     { meta: META, baseTree: 'tree' },
     { meta: META, baseTree: 'tree', customerChange: 'rename' },
     { commit: 'c'.repeat(40), customerChange: 'transfer' },
     { commit: 'c'.repeat(40) },
+    { meta: META, baseTree: 'tree', customerChange: 'rename', customer },
+    { meta: META, baseTree: 'tree' },
+    { commit: 'c'.repeat(40), customerChange: 'transfer', customer },
+    { commit: 'c'.repeat(40) },
   ])
+})
+
+it('passes on what the hub says about the access of a page that changed hands', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ commit: 'c'.repeat(40), accessReset: 'pending' }))
+  await expect(updatePageMeta('thu', META, 'tree', 'transfer')).resolves.toEqual({
+    commit: 'c'.repeat(40),
+    accessReset: 'pending',
+  })
+  await expect(restoreVersion('thu', 'c'.repeat(40), 'transfer')).resolves.toMatchObject({ accessReset: 'pending' })
 })
 
 it('keeps the access of a page whose customer name was only corrected', () => {

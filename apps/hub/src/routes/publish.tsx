@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { ErrorAlert } from '@/components/error-alert'
 import { PublishForm } from '@/components/publish/publish-form'
-import { PublishResult } from '@/components/publish/publish-result'
+import { type Published as PublishedPage, PublishResult } from '@/components/publish/publish-result'
 import { Screen, ScreenHeader } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
@@ -34,7 +34,7 @@ function PublishScreen() {
   return slug ? <NewVersion key={slug} slug={slug} /> : <NewPage key="new" />
 }
 
-type Published = { slug: string; title: string; commit: string; transferred: boolean } | null
+type Published = PublishedPage | null
 
 function NewPage() {
   const [published, setPublished] = useState<Published>(null)

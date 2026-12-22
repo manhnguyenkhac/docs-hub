@@ -1,5 +1,11 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog'
-import { type CustomerNames, formatDateTime, type PageVersion } from '@docs-hub/shared'
+import {
+  type CustomerChange,
+  type CustomerNames,
+  formatDateTime,
+  mayHaveCommitted,
+  type PageVersion,
+} from '@docs-hub/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
@@ -9,12 +15,16 @@ import { ApiError, pagesQuery } from '@/lib/api'
 import { accessQuery } from '@/lib/api-access'
 import { snapshotsQuery } from '@/lib/api-snapshots'
 import { restoreVersion, versionsQuery } from '@/lib/api-versions'
+import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { restoreErrorMessage } from '@/lib/versions/errors'
 import { versionName } from '@/lib/versions/labels'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
 
-/** Says what restoring does, then does it. `onRestored` gets the commit of the new version. */
+/**
+ * Says what restoring does, then does it. `onRestored` gets the commit of the new version and, after a change of
+ * customer, what became of the access.
+ */
 export function RestoreDialog({
   slug,
   version,
@@ -29,24 +39,30 @@ export function RestoreDialog({
   gone: boolean
   open: boolean
   onClose: () => void
-  onRestored: (commit: string) => void
+  onRestored: (commit: string, note: string | null) => void
 }) {
   const queryClient = useQueryClient()
   // Only the hub knows the customer of the old version: it names both when the restore would change it (409).
   const [customer, setCustomer] = useState<CustomerNames | null>(null)
-  const { answer, setAnswer } = useCustomerAnswer(customer)
+  const { answer, setAnswer, forget } = useCustomerAnswer(customer)
   const [missing, setMissing] = useState(false)
+  /** The answer sent with an attempt whose result is unknown: the hub may have used it. */
+  const [unclear, setUnclear] = useState<CustomerChange | null>(null)
   const choice = useRef<HTMLDivElement>(null)
   const restore = useMutation({
-    mutationFn: () => restoreVersion(slug, version.commit, answer),
-    onSuccess: ({ commit }) => {
-      onRestored(commit)
+    // The answer goes with the names it was given for: the hub asks again when it finds others.
+    mutationFn: (sent: CustomerChange | null) => restoreVersion(slug, version.commit, sent, sent && customer),
+    // A new version means that no earlier attempt went through: it would have been "already current".
+    onSuccess: ({ commit, accessReset }) => {
+      onRestored(commit, accessReset ? accessResetText(accessReset, gone) : null)
       finish()
     },
-    onError: (error) => {
+    onError: (error, sent) => {
       if (error instanceof ApiError && error.code === 'customer_change_required' && error.customer) {
         setCustomer(error.customer)
       }
+      // The first one: if it went through, the next ones found the content restored already.
+      if (mayHaveCommitted(error) && sent) setUnclear((first) => first ?? sent)
     },
     // After an error too: most of them mean that the list on the screen is out of date.
     onSettled: () => {
@@ -66,6 +82,9 @@ export function RestoreDialog({
   const finish = () => {
     restore.reset()
     setCustomer(null)
+    // The next time the dialog opens it asks again: an answer is for one attempt, not for the version.
+    forget()
+    setUnclear(null)
     setMissing(false)
     onClose()
   }
@@ -80,9 +99,15 @@ export function RestoreDialog({
       choice.current?.focus()
       return
     }
-    restore.mutate()
+    restore.mutate(answer)
   }
   const asked = restore.error instanceof ApiError && restore.error.code === 'customer_change_required'
+  // An unclear attempt, or one that finds the content restored already, says which answer the hub may have used.
+  const earlier =
+    unclear &&
+    (mayHaveCommitted(restore.error) || (restore.error instanceof ApiError && restore.error.code === 'already_current'))
+      ? unclearChangeText(unclear, answer, gone, false)
+      : ''
 
   return (
     <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
@@ -131,7 +156,11 @@ export function RestoreDialog({
             </div>
           )}
           <ErrorAlert
-            message={restore.isError && !(asked && asking) ? restoreErrorMessage(restore.error) : null}
+            message={
+              restore.isError && !(asked && asking)
+                ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}`
+                : null
+            }
             className="mt-3 empty:mt-0"
           />
           <div className="mt-5 flex flex-wrap justify-end gap-2">

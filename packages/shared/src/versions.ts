@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { CatalogDeployStatus } from './catalog.ts'
 import { type PageMeta, PageMetaSchema } from './page-meta.ts'
-import { CustomerChangeSchema } from './publish.ts'
+import { CustomerChangeSchema, ShownCustomerSchema } from './publish.ts'
 
 // Contract of the page content API (T4.3–T4.6). All of it needs the owner's session or an API token of scope
 // `pages:write`:
@@ -38,12 +38,21 @@ export const UpdateMetaSchema = z.strictObject({
   meta: PageMetaSchema,
   baseTree: Sha,
   customerChange: CustomerChangeSchema.optional(),
+  customer: ShownCustomerSchema.optional(),
 })
 export type UpdateMeta = z.input<typeof UpdateMetaSchema>
 
-export interface CommitResponse {
-  commit: string
-}
+/**
+ * For a page that changed hands in this commit (a transfer, or a correction of a name that a push had changed): `done`
+ * when its access is private again, its password and share links are gone and its saved app data is deleted; `pending`
+ * when the hub could not write that yet. The webhook or the cron then does it, which can take a while: until then
+ * the old customer may still open the page, so the owner should set it to private now. Absent otherwise.
+ */
+export const ACCESS_RESETS = ['done', 'pending'] as const
+export type AccessReset = (typeof ACCESS_RESETS)[number]
+
+export const CommitResponseSchema = z.object({ commit: z.string(), accessReset: z.enum(ACCESS_RESETS).optional() })
+export type CommitResponse = z.infer<typeof CommitResponseSchema>
 
 /** One commit that changed `pages/<slug>`. */
 export interface PageVersion {
@@ -67,7 +76,12 @@ export interface VersionsResponse {
 }
 
 /** `customerChange` as in publish.ts, about the customer of the version that is restored. */
-export const RestoreSchema = z.strictObject({ commit: Sha, customerChange: CustomerChangeSchema.optional() })
+export const RestoreSchema = z.strictObject({
+  commit: Sha,
+  customerChange: CustomerChangeSchema.optional(),
+  /** The names shown with the question: a restore has no `baseTree`, so this is how the hub sees a change meanwhile. */
+  customer: ShownCustomerSchema.optional(),
+})
 export type Restore = z.infer<typeof RestoreSchema>
 
 /** GitHub's recursive tree listing, passed through unparsed by the Worker and checked by the client. */

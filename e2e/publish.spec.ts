@@ -57,6 +57,8 @@ async function mockApi(
   options: {
     onBlob?: (route: Route, count: number) => Promise<boolean>
     onCommit?: (route: Route, count: number) => Promise<boolean>
+    /** What the hub answers about the access of a page that goes to another customer. */
+    accessReset?: 'done' | 'pending'
   } = {},
 ): Promise<Sent> {
   const sent: Sent = { blobs: [], commits: [] }
@@ -74,9 +76,11 @@ async function mockApi(
     await route.fulfill({ json: { sha: gitSha(bytes) } })
   })
   await page.route('**/api/publish/commit', async (route) => {
-    sent.commits.push(route.request().postDataJSON() as Record<string, unknown>)
+    const body = route.request().postDataJSON() as Record<string, unknown>
+    sent.commits.push(body)
     if (await options.onCommit?.(route, sent.commits.length)) return
-    await route.fulfill({ json: { commit: COMMIT } })
+    const transfer = body.customerChange === 'transfer'
+    await route.fulfill({ json: { commit: COMMIT, ...(transfer && { accessReset: options.accessReset ?? 'done' }) } })
   })
   await mockDeploy(page)
   return sent
@@ -745,7 +749,9 @@ test('asks what another customer of a new version means, and says what the page 
   await newVersionButton(page).click()
   await expect(page.getByRole('heading', { name: 'Đã đăng phiên bản mới' })).toBeVisible()
   await expect(
-    page.getByText('Trang đã về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền truy cập nếu cần.'),
+    page.getByText(
+      'Quyền truy cập của trang về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền nếu cần.',
+    ),
   ).toBeVisible()
   expect(sent.commits).toEqual([
     {
@@ -754,8 +760,51 @@ test('asks what another customer of a new version means, and says what the page 
       files: [listed('index.html', 'mới')],
       baseTree: BASE.tree,
       customerChange: 'transfer',
+      customer: { from: 'Khách hàng B', to: 'Khách hàng D' },
     },
   ])
+})
+
+/** Gives the existing page to "Khách hàng D" with the answer `answer`. */
+async function giveToD(page: Page, answer: 'Giao cho khách khác' | 'Chỉ sửa tên khách') {
+  await page.goto('/publish?slug=cai-dat')
+  await picker(page).setInputFiles([file('index.html', 'mới')])
+  await page.getByText('Sửa tiêu đề, dự án và thông tin khác').click()
+  await page.getByText('Thông tin thêm: khách hàng').click()
+  await page.getByLabel('Khách hàng', { exact: true }).fill('Khách hàng D')
+  await page.getByRole('radio', { name: answer }).check()
+  await newVersionButton(page).click()
+}
+
+test('says to make the page private now when the hub could not reset its access yet', async ({ page }) => {
+  await mockApi(page, { accessReset: 'pending' })
+  await mockExisting(page, { 'index.html': 'cũ' })
+  await giveToD(page, 'Giao cho khách khác')
+  await expect(page.getByRole('heading', { name: 'Đã đăng phiên bản mới' })).toBeVisible()
+  await expect(
+    page.getByText(
+      'Hub chưa đặt lại được quyền truy cập: mật khẩu và link chia sẻ của khách cũ có thể vẫn mở được trang. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+    ),
+  ).toBeVisible()
+  await expect(page.getByText('Quyền truy cập của trang về Riêng tư')).toHaveCount(0)
+})
+
+test('says which answer a publish with a lost answer used when another one is chosen now', async ({ page }) => {
+  const sent = await mockApi(page, {
+    onCommit: async (route, count) => {
+      await (count === 1 ? route.abort('connectionreset') : apiError(route, 409, 'page_changed'))
+      return true
+    },
+  })
+  await mockExisting(page, { 'index.html': 'cũ' })
+  await giveToD(page, 'Giao cho khách khác')
+  await expect(page.getByText('chưa rõ đã đăng xong hay chưa')).toBeVisible()
+  await page.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+  await page.getByRole('button', { name: 'Thử lại' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Lần đăng trước' })).toHaveText(
+    'Lần đăng trước nhiều khả năng đã xong. Hãy mở trang để kiểm tra trước khi đăng lại. Nếu lần đó đã xong, hub đã dùng lựa chọn “Giao cho khách khác” của lần gửi trước, không phải lựa chọn đang chọn. Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.',
+  )
+  expect(sent.commits.map((commit) => commit.customerChange)).toEqual(['transfer', 'rename'])
 })
 
 test('publishes a corrected customer name without a word about access', async ({ page }) => {

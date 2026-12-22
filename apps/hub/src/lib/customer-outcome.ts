@@ -1,0 +1,62 @@
+import { type AccessReset, CUSTOMER_CHANGE_LABELS, type CustomerChange } from '@docs-hub/shared'
+
+// What the screens say after a change of customer, from the hub's own answer (accessReset of CommitResponse) and from
+// the answer that was sent, never from the answer that is on the screen now (D-67).
+
+/** `unknown` when the answer of the hub was lost and only the saved page.json tells that the change went through. */
+export type AccessOutcome = AccessReset | 'unknown'
+
+/**
+ * One or two sentences about the access and the saved app data of a page that the hub reset or had to reset. A page
+ * that was taken down stays down (the screens say so themselves): only its saved data goes, now or a little later.
+ */
+export function accessResetText(outcome: AccessOutcome, gone: boolean): string {
+  if (gone) {
+    if (outcome === 'done') return 'Dữ liệu ứng dụng đã lưu của trang đã bị xoá.'
+    if (outcome === 'pending') {
+      return 'Hub chưa xoá được dữ liệu ứng dụng đã lưu của khách cũ; hub sẽ tự xoá sau ít phút.'
+    }
+    return ''
+  }
+  if (outcome === 'done') {
+    return 'Quyền truy cập của trang về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền nếu cần.'
+  }
+  if (outcome === 'pending') {
+    return 'Hub chưa đặt lại được quyền truy cập: mật khẩu và link chia sẻ của khách cũ có thể vẫn mở được trang. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.'
+  }
+  return 'Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.'
+}
+
+/**
+ * About an attempt whose answer was lost and that went through (`certain`) or probably did, with the answer `sent`:
+ * which choice the hub used when the owner has picked another one since, and what to check under "Quyền truy cập".
+ */
+export function unclearChangeText(
+  sent: CustomerChange,
+  chosen: CustomerChange | null,
+  gone: boolean,
+  certain: boolean,
+): string {
+  const parts: string[] = []
+  if (chosen !== null && chosen !== sent) {
+    const choice = `lựa chọn “${CUSTOMER_CHANGE_LABELS[sent]}” của lần gửi trước, không phải lựa chọn đang chọn.`
+    parts.push(certain ? `Hub đã dùng ${choice}` : `Nếu lần đó đã xong, hub đã dùng ${choice}`)
+  }
+  if (sent === 'transfer') parts.push(accessResetText('unknown', gone))
+  else if (chosen === 'transfer' && !gone) {
+    parts.push(
+      'Quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+    )
+  }
+  return parts.filter(Boolean).join(' ')
+}
+
+/**
+ * The answer as the catalog on the screen should take it until it is read again: a reset that the hub did not do yet
+ * keeps the access, a reset that it did makes the page private.
+ */
+export function catalogChange(change: CustomerChange | null, accessReset?: AccessReset): CustomerChange | null {
+  if (accessReset === 'done') return 'transfer'
+  if (accessReset === 'pending') return 'rename'
+  return change
+}

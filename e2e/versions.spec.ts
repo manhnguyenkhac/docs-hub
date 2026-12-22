@@ -624,7 +624,8 @@ test.describe('restore', () => {
       }
       const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
       api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
-      return route.fulfill({ json: { commit: V4 } })
+      // The hub moved main but could not reset the access yet.
+      return route.fulfill({ json: { commit: V4, accessReset: 'pending' } })
     })
     await page.goto(`/pages/${SLUG}`)
     await restoreButton(page, 1).click()
@@ -653,12 +654,64 @@ test.describe('restore', () => {
     await expect(question).not.toHaveAttribute('aria-invalid', 'true')
     await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
     await expect(confirm(page)).toBeHidden()
-    expect(bodies).toEqual([{ commit: V2 }, { commit: V2, customerChange: 'transfer' }])
+    expect(bodies).toEqual([{ commit: V2 }, { commit: V2, customerChange: 'transfer', customer }])
+    await expect(history(page).getByRole('status')).toContainText(
+      'Hub chưa đặt lại được quyền truy cập: mật khẩu và link chia sẻ của khách cũ có thể vẫn mở được trang. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+    )
 
     // The next restore starts without a question.
     await restoreButton(page, 2).click()
     await expect(confirm(page)).toContainText('bạn sẽ được hỏi')
     await expect(confirm(page).getByRole('radiogroup')).toHaveCount(0)
+  })
+
+  test('asks again with nothing chosen after the dialog was cancelled', async ({ page }) => {
+    await mockApi(page)
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) =>
+      route.fulfill({ status: 409, json: { error: { code: 'customer_change_required', message: 'x', customer } } }),
+    )
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await confirm(page).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+    await confirm(page).getByRole('button', { name: 'Huỷ' }).click()
+    await expect(confirm(page)).toBeHidden()
+
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page).getByRole('radiogroup')).toBeVisible()
+    await expect(confirm(page).getByRole('radio', { checked: true })).toHaveCount(0)
+  })
+
+  test('says which answer a restore with a lost answer used when another one is chosen now', async ({ page }) => {
+    await mockApi(page)
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    const bodies: { customerChange?: string }[] = []
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const body = route.request().postDataJSON() as { customerChange?: string }
+      bodies.push(body)
+      if (bodies.length === 1) {
+        return route.fulfill({
+          status: 409,
+          json: { error: { code: 'customer_change_required', message: 'x', customer } },
+        })
+      }
+      if (bodies.length === 2) return route.abort('connectionreset')
+      return route.fulfill({ status: 409, json: { error: { code: 'already_current', message: 'x' } } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await confirm(page).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page).getByRole('alert')).toContainText('chưa rõ kết quả')
+    await confirm(page).getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page).getByRole('alert')).toHaveText(
+      'Trang đang có đúng nội dung của phiên bản này, không cần khôi phục. Nếu lần đó đã xong, hub đã dùng lựa chọn “Giao cho khách khác” của lần gửi trước, không phải lựa chọn đang chọn. Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.',
+    )
+    expect(bodies.map((body) => body.customerChange)).toEqual([undefined, 'transfer', 'rename'])
   })
 
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {

@@ -20,18 +20,20 @@ export function VersionsSection({ page }: { page: CatalogPage }) {
 }
 
 /** What became of the version a restore made, in words. */
-function restoredMessage(source: PageVersion, progress: DeployProgress | 'gone'): string {
+function restoredMessage(source: PageVersion, progress: DeployProgress | 'gone', note: string | null): string {
   const name = `bản ${formatDateTime(source.createdAt)}`
-  if (progress === 'live') return `Đã khôi phục: trang đang chạy nội dung của ${name}.`
+  // What became of the access when the restore gave the page to another customer.
+  const after = note ? ` ${note}` : ''
+  if (progress === 'live') return `Đã khôi phục: trang đang chạy nội dung của ${name}.${after}`
   const next = progress === 'gone' ? 'Trang vẫn ở trạng thái Đã gỡ.' : PROGRESS_TEXT[progress]
-  return `Đã tạo phiên bản mới từ ${name}. ${next}`
+  return `Đã tạo phiên bản mới từ ${name}. ${next}${after}`
 }
 
 function VersionHistory({ page }: { page: CatalogPage }) {
   const { slug } = page
   // The version stays set while the dialog closes, so that its text does not disappear before the dialog does.
   const [restoring, setRestoring] = useState<{ version: PageVersion; open: boolean } | null>(null)
-  const [restored, setRestored] = useState<{ source: PageVersion; commit: string } | null>(null)
+  const [restored, setRestored] = useState<{ source: PageVersion; commit: string; note: string | null } | null>(null)
   // A page that was taken down answers 410 to everyone, whatever was deployed.
   const gone = page.visibility === 'gone'
   const { list, versions, stopped } = useFollowedVersions(slug, (loaded) =>
@@ -75,7 +77,8 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   let message = stopped ? PROGRESS_TEXT.stopped : null
   if (restored) {
     const state = deployState(versions, restored.commit)
-    message = restoredMessage(restored.source, gone ? 'gone' : stopped && state === 'waiting' ? 'stopped' : state)
+    const progress = gone ? 'gone' : stopped && state === 'waiting' ? 'stopped' : state
+    message = restoredMessage(restored.source, progress, restored.note)
   }
   const running = gone ? null : runningCommit(versions)
   return (
@@ -122,7 +125,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
           gone={gone}
           open={restoring.open}
           onClose={() => setRestoring({ ...restoring, open: false })}
-          onRestored={(commit) => setRestored({ source: restoring.version, commit })}
+          onRestored={(commit, note) => setRestored({ source: restoring.version, commit, note })}
         />
       )}
     </>

@@ -36,6 +36,8 @@ function fakeHub(
     treeStatus?: number
     commitStatus?: number
     commitError?: unknown
+    /** The body of a successful commit; `{ commit: COMMIT }` by default. */
+    committed?: Record<string, unknown>
     /** Commit requests answered with "GitHub is busy" first. */
     busyCommits?: number
   } = {},
@@ -63,7 +65,7 @@ function fakeHub(
       if (busyCommits-- > 0) return answer(429, { error: { code: 'github_busy' } }, '7')
       return options.commitStatus
         ? answer(options.commitStatus, { error: options.commitError ?? { code: 'page_changed' } })
-        : answer(200, { commit: COMMIT })
+        : answer(200, options.committed ?? { commit: COMMIT })
     }
     return answer(options.treeStatus ?? (options.tree ? 200 : 502), options.tree ?? {})
   }
@@ -179,6 +181,20 @@ describe('publishPage', () => {
     const sent = fakeHub()
     await publishPage({ hub: sent.hub, slug: 'thu', meta: META, files, base, customerChange: 'rename' })
     expect(sent.calls.at(-1)?.body).toMatchObject({ baseTree: TREE, customerChange: 'rename' })
+    expect(sent.calls.at(-1)?.body).not.toHaveProperty('customer')
+    const shown = { from: 'Khách hàng A', to: 'Khách hàng B' }
+    const sleep = async () => {}
+    await publishPage({
+      hub: sent.hub,
+      slug: 'thu',
+      meta: META,
+      files,
+      base,
+      customerChange: 'transfer',
+      customer: shown,
+      sleep,
+    })
+    expect(sent.calls.at(-1)?.body).toMatchObject({ customerChange: 'transfer', customer: shown })
 
     const customer = { from: 'Khách hàng A', to: null }
     const { hub } = fakeHub({ commitStatus: 409, commitError: { code: 'customer_change_required', customer } })
@@ -187,6 +203,25 @@ describe('publishPage', () => {
       status: 409,
       customer,
     })
+  })
+
+  it('hands over the whole answer of the commit, with what became of the access', async () => {
+    const answers: unknown[] = []
+    const { hub } = fakeHub({ committed: { commit: COMMIT, accessReset: 'pending' } })
+    const files = [textFile('index.html', 'a')]
+    const commit = await publishPage({
+      hub,
+      slug: 'thu',
+      meta: META,
+      files,
+      base: null,
+      onCommitted: (a) => answers.push(a),
+    })
+    expect([commit, answers]).toEqual([COMMIT, [{ commit: COMMIT, accessReset: 'pending' }]])
+    // Anything else from the hub is not passed on.
+    const odd = fakeHub({ committed: { commit: COMMIT, accessReset: 'maybe' } })
+    await publishPage({ hub: odd.hub, slug: 'thu', meta: META, files, base: null, onCommitted: (a) => answers.push(a) })
+    expect(answers.at(-1)).toEqual({ commit: COMMIT })
   })
 
   it('carries the problems of refused files', async () => {

@@ -56,9 +56,13 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.put('/:slug/meta', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { meta, baseTree, customerChange } = await jsonBody(c.req.raw, UpdateMetaSchema, MAX_PAGE_JSON_BYTES)
+    const { meta, baseTree, customerChange, customer } = await jsonBody(
+      c.req.raw,
+      UpdateMetaSchema,
+      MAX_PAGE_JSON_BYTES,
+    )
     const { db, repo } = openContent(deps, c.env)
-    const commit = await commitPage(
+    const committed = await commitPage(
       db,
       repo,
       {
@@ -66,6 +70,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         meta,
         message: hubCommitMessage('meta', slug, meta.title),
         customerChange,
+        customer,
         check(current) {
           if (!current) throw new ContentError('page_not_found')
           if (current.tree !== baseTree) throw new ContentError('page_changed')
@@ -77,7 +82,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
       },
       deps.now(),
     )
-    return c.json<CommitResponse>({ commit })
+    return c.json<CommitResponse>(committed)
   })
 
   app.get('/:slug/versions', async (c) => {
@@ -102,14 +107,14 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/:slug/restore', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { commit: version, customerChange } = await jsonBody(c.req.raw, RestoreSchema, 1024)
+    const { commit: version, customerChange, customer } = await jsonBody(c.req.raw, RestoreSchema, 1024)
     const { db, repo } = openContent(deps, c.env)
     const [old, text] = await Promise.all([repo.pageFolder(version, slug), repo.readPageJson(version, slug)])
     if (!old) throw new ContentError('version_not_found')
     // Such a version could never be deployed.
     const meta = parsePageMeta(text)
     if (!meta) throw new ContentError('invalid_version')
-    const commit = await commitPage(
+    const committed = await commitPage(
       db,
       repo,
       {
@@ -117,6 +122,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         meta,
         message: hubCommitMessage('restore', slug, `về bản ${version.slice(0, 7)}`),
         customerChange,
+        customer,
         check(current) {
           if (current?.tree === old.tree) throw new ContentError('already_current')
         },
@@ -128,7 +134,7 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
       },
       deps.now(),
     )
-    return c.json<CommitResponse>({ commit })
+    return c.json<CommitResponse>(committed)
   })
 
   return app

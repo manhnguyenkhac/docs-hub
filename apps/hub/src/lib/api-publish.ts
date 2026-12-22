@@ -2,6 +2,7 @@ import {
   type CatalogResponse,
   type CommitResponse,
   type CustomerChange,
+  type CustomerNames,
   type GitTree,
   GitTreeSchema,
   type HubFetch,
@@ -61,9 +62,11 @@ export async function updatePageMeta(
   meta: PageMeta,
   baseTree: string,
   customerChange: CustomerChange | null = null,
+  customer: CustomerNames | null = null,
 ): Promise<CommitResponse> {
   try {
-    const body = { meta, baseTree, ...(customerChange && { customerChange }) } satisfies UpdateMeta
+    const answer = customerChange && { customerChange, ...(customer && { customer }) }
+    const body = { meta, baseTree, ...answer } satisfies UpdateMeta
     return await sendJson<CommitResponse>('PUT', `/api/pages/${slug}/meta`, body)
   } catch (error) {
     throw mayHaveCommitted(error) ? new ApiError(0, 'commit_unknown') : error

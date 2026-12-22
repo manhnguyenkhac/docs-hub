@@ -1,5 +1,6 @@
 import {
   type CatalogPage,
+  type CustomerChange,
   checkSiteFiles,
   type PageMetaResponse,
   type PublishFile,
@@ -14,6 +15,7 @@ import { Section } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
 import { fetchPageMeta, pageFilesQuery, showMetaInCatalog } from '@/lib/api-publish'
+import { catalogChange, unclearChangeText } from '@/lib/customer-outcome'
 import { clearDraft, loadDraft, publishDraftKey, saveDraft } from '@/lib/draft-store'
 import { cleanPastedHtml, detectTitle, looksLikeHtml, TITLE_SEARCH_CHARS } from '@/lib/html-text'
 import {
@@ -39,6 +41,7 @@ import { Disclosure, TextField } from './field'
 import { MetaFields } from './meta-fields'
 import { Notice } from './notice'
 import { ProgressPanel } from './publish-progress'
+import type { Published } from './publish-result'
 import { ContentWarnings, SiteProblems, SiteSummary, UnknownFiles } from './site-summary'
 import { type SourceMode, SourcePicker } from './source-picker'
 import { useContentScan } from './use-content-scan'
@@ -67,7 +70,7 @@ export function PublishForm({
   slug: string | null
   initialBase: PageMetaResponse | null
   page: CatalogPage | null
-  onDone: (published: { slug: string; title: string; commit: string; transferred: boolean }) => void
+  onDone: (published: Published) => void
 }) {
   const queryClient = useQueryClient()
   const pages = useQuery(pagesQuery).data?.pages
@@ -149,11 +152,10 @@ export function PublishForm({
     ...[...metaFields].map((field) => META_FIELD_LABELS[field]),
   ]
 
-  const { state, start, cancel, reset } = usePublish((job: PublishJob, commit: string) => {
+  const { state, start, cancel, reset } = usePublish((job: PublishJob, commit, accessReset) => {
     clearDraft(key)
-    const change = job.customerChange ?? null
-    showMetaInCatalog(queryClient, job.slug, job.meta, change)
-    onDone({ slug: job.slug, title: job.meta.title, commit, transferred: change === 'transfer' })
+    showMetaInCatalog(queryClient, job.slug, job.meta, catalogChange(job.customerChange ?? null, accessReset))
+    onDone({ slug: job.slug, title: job.meta.title, commit, accessReset })
   })
   const running = state.status === 'running'
   /** Something about the chosen files is not known yet. */
@@ -283,7 +285,8 @@ export function PublishForm({
       files,
       base,
       note: note.trim(),
-      ...(answer && { customerChange: answer }),
+      // With the names it answers for: the hub asks again when it finds others.
+      ...(answer && { customerChange: answer, ...(names && { customer: names }) }),
     })
   }
 
@@ -445,7 +448,13 @@ export function PublishForm({
           <>
             <div ref={resultBox} tabIndex={-1} className="outline-none empty:sr-only">
               {state.status === 'failed' && (
-                <Failure failure={state} reloading={reloading} onReload={() => void reloadBase()} />
+                <Failure
+                  failure={state}
+                  chosen={answer}
+                  gone={page?.visibility === 'gone'}
+                  reloading={reloading}
+                  onReload={() => void reloadBase()}
+                />
               )}
             </div>
             <p role="status" className="rounded-lg text-sm empty:sr-only">
@@ -496,20 +505,28 @@ const ACTION = cn(buttonVariants({ variant: 'outline' }), 'min-h-11 self-start p
 
 /** What went wrong and the one thing that helps, besides trying again. */
 function Failure({
-  failure: { code, message, slug, maybeDone },
+  failure: { code, message, slug, maybeDone, sentChange },
+  chosen,
+  gone,
   reloading,
   onReload,
 }: {
   failure: Extract<PublishState, { status: 'failed' }>
+  /** The answer about the customer on the screen now, which may not be the one the earlier attempt sent. */
+  chosen: CustomerChange | null
+  gone: boolean
   reloading: boolean
   onReload: () => void
 }) {
   if (code === 'aborted') return <Notice>{message}</Notice>
+  const earlier = sentChange && unclearChangeText(sentChange, chosen, gone, false)
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <ErrorAlert
         message={
-          maybeDone ? 'Lần đăng trước nhiều khả năng đã xong. Hãy mở trang để kiểm tra trước khi đăng lại.' : message
+          maybeDone
+            ? `Lần đăng trước nhiều khả năng đã xong. Hãy mở trang để kiểm tra trước khi đăng lại.${earlier ? ` ${earlier}` : ''}`
+            : message
         }
       />
       {code === 'page_changed' && (

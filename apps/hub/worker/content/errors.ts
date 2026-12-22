@@ -15,7 +15,10 @@ const REFUSALS = {
   page_changed: [409, 'The page changed since it was read'],
   head_moved: [409, 'The content repo kept changing'],
   commit_refused: [409, 'GitHub does not let the hub update main of the content repo'],
-  customer_change_required: [409, 'The customer changed: send customerChange to say what that means'],
+  customer_change_required: [
+    409,
+    'The customer changed. Only the owner of the page can say whether the name was corrected (rename) or the page goes to another customer (transfer): ask them, never choose for them',
+  ],
   already_current: [409, 'This version is already the current one'],
   invalid_version: [409, 'page.json of this version is missing or invalid'],
   invalid_meta: [409, 'page.json is missing or invalid'],

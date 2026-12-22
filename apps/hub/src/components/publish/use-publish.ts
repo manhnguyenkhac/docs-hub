@@ -1,9 +1,18 @@
-import { type PublishOptions, type PublishProgress, publishPage } from '@docs-hub/shared'
+import {
+  type AccessReset,
+  type CustomerChange,
+  type PublishOptions,
+  type PublishProgress,
+  publishPage,
+} from '@docs-hub/shared'
 import { useEffect, useRef, useState } from 'react'
 import { hubFetch } from '@/lib/api-publish'
 import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
 
-export type PublishJob = Pick<PublishOptions, 'slug' | 'meta' | 'files' | 'base' | 'note' | 'customerChange'>
+export type PublishJob = Pick<
+  PublishOptions,
+  'slug' | 'meta' | 'files' | 'base' | 'note' | 'customerChange' | 'customer'
+>
 
 export type PublishState =
   | { status: 'idle' }
@@ -16,6 +25,8 @@ export type PublishState =
       slug: string
       /** "Taken" or "changed", probably by an earlier attempt of the same version whose answer was lost. */
       maybeDone: boolean
+      /** With `maybeDone`: the answer about the customer that the earlier attempt sent, used if it went through. */
+      sentChange: CustomerChange | null
     }
   | { status: 'done' }
 
@@ -36,11 +47,14 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Runs one publish at a time and keeps its progress for the screen; leaving the screen cancels it. */
-export function usePublish(onDone: (job: PublishJob, commit: string) => void) {
+export function usePublish(onDone: (job: PublishJob, commit: string, accessReset?: AccessReset) => void) {
   const [state, setState] = useState<PublishState>({ status: 'idle' })
   const controller = useRef<AbortController | null>(null)
-  /** Attempts (address and version replaced) whose answer was lost: the hub may have published them. */
-  const unanswered = useRef(new Set<string>())
+  /**
+   * Attempts (address and version replaced) whose answer was lost, with the answer about the customer they sent: the
+   * hub may have published them so.
+   */
+  const unanswered = useRef(new Map<string, CustomerChange | null>())
   useEffect(() => () => controller.current?.abort(), [])
 
   const start = async (job: PublishJob): Promise<void> => {
@@ -60,12 +74,16 @@ export function usePublish(onDone: (job: PublishJob, commit: string) => void) {
       setState({ status: 'running', progress })
     }
     report(progress)
+    let accessReset: AccessReset | undefined
     try {
       const commit = await publishPage({
         ...job,
         hub: hubFetch(signal),
         signal,
         onProgress: report,
+        onCommitted: (answer) => {
+          accessReset = answer.accessReset
+        },
         sleep: async (ms) => {
           await pause(ms, signal)
           const { waiting: _, ...rest } = progress
@@ -73,17 +91,22 @@ export function usePublish(onDone: (job: PublishJob, commit: string) => void) {
         },
       })
       setState({ status: 'done' })
-      onDone(job, commit)
+      onDone(job, commit, accessReset)
     } catch (error) {
       const code = publishErrorCode(error, progress.phase)
       const attempt = `${job.slug} ${job.base?.tree ?? ''}`
-      if (code === 'commit_unknown') unanswered.current.add(attempt)
+      // The first one: if it went through, the next ones on the same version were refused.
+      if (code === 'commit_unknown' && !unanswered.current.has(attempt)) {
+        unanswered.current.set(attempt, job.customerChange ?? null)
+      }
+      const maybeDone = unanswered.current.has(attempt) && (code === 'slug_taken' || code === 'page_changed')
       setState({
         status: 'failed',
         code,
         message: code === 'commit_unknown' ? errorMessage(code) : failureMessage(error),
         slug: job.slug,
-        maybeDone: unanswered.current.has(attempt) && (code === 'slug_taken' || code === 'page_changed'),
+        maybeDone,
+        sentChange: maybeDone ? (unanswered.current.get(attempt) ?? null) : null,
       })
     }
   }
