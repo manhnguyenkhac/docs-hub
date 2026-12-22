@@ -40,12 +40,12 @@ function matcherOf(patterns: readonly string[]): (value: string) => boolean {
   return (value) => patterns.some((pattern) => globMatch(pattern, value))
 }
 
-/** Matcher for SYNC_DEFAULT_EXCLUDE, the sync metadata database and the page's extra patterns. */
+/** Matcher for SYNC_DEFAULT_EXCLUDE, what sync.js itself stores and the page's extra patterns. */
 export function createExcludeMatcher(extra: SyncExclude = { localStorage: [], indexedDB: [] }): ExcludeMatcher {
   const key = matcherOf([...SYNC_DEFAULT_EXCLUDE.localStorage, ...extra.localStorage])
   const db = matcherOf([...SYNC_DEFAULT_EXCLUDE.indexedDB, ...extra.indexedDB])
   return {
-    localStorageKey: key,
+    localStorageKey: (name) => name === SYNC_META_DB || key(name),
     database: (name) => name === SYNC_META_DB || db(name),
   }
 }

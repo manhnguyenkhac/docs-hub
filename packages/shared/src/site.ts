@@ -33,14 +33,26 @@ export function isReservedSiteName(name: string): boolean {
 
 /**
  * Well-known secret files (any folder level, any letter case). wrangler uploads dotfiles, so a page
- * zipped from a build folder could otherwise publish credentials.
+ * zipped from a build folder could otherwise publish credentials. The key and certificate stores are
+ * matched by extension, which also refuses the rare harmless one (a public `.pem`, a Keynote `.key`).
  */
 const SECRET_FILE_NAME =
-  /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|\.git-credentials|\.dev\.vars|id_(?:rsa|dsa|ecdsa|ed25519))$/i
+  /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|\.git-credentials|\.dev\.vars|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|pfx|p12))$/i
 
 /** True when `name` (one path segment of `site/`) looks like a credentials file. */
 export function isSecretSiteName(name: string): boolean {
   return SECRET_FILE_NAME.test(name)
+}
+
+const PUBLIC_DOT_NAMES: ReadonlySet<string> = new Set(['.well-known', '.nojekyll'])
+
+/**
+ * True when `name` (one path segment of `site/`) is a dot name that web pages do not use: editor settings, caches and
+ * other parts of a project folder. Such a name is no error for a deploy; the CLI and the MCP server, which take whole
+ * folders, refuse it.
+ */
+export function isHiddenSiteName(name: string): boolean {
+  return name.startsWith('.') && !PUBLIC_DOT_NAMES.has(name)
 }
 
 // Backslash (a path separator in browsers), C0 controls and DEL.

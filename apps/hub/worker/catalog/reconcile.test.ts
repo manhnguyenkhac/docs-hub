@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import {
   createDb,
   eq,
+  isNull,
   kvCache,
   pageAccess,
   pages,
@@ -10,12 +11,21 @@ import {
   syncChunks,
   syncSnapshots,
 } from '@docs-hub/db'
+import { PageMetaSchema } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
+import { hubCommitMessage } from '../content/commit-message.ts'
 import { GitHubApiError } from '../github/errors.ts'
 import { createD1KvCache } from '../lib/kv-cache-d1.ts'
 import { createFakeContentRepo, type FakeContentRepo, pageMeta } from '../test/fake-content-repo.ts'
 import { ContentRepoError } from './content-repo.ts'
-import { CONTENT_HEAD_KEY, INVALID_TREES_KEY, type ReconcileOptions, reconcileCatalog } from './reconcile.ts'
+import {
+  CONTENT_HEAD_KEY,
+  INVALID_TREES_KEY,
+  type ReconcileOptions,
+  reconcileCatalog,
+  recordHubCommit,
+} from './reconcile.ts'
 
 const db = createDb(env.DB)
 const cache = createD1KvCache(db)
@@ -173,6 +183,8 @@ describe('reconcileCatalog', () => {
     ])
     const snapshots = await db.select().from(syncSnapshots)
     await db.insert(syncChunks).values(snapshots.map((snapshot) => ({ snapshotId: snapshot.id, idx: 0, data: '{}' })))
+    const backupTimes = ['cai-dat', 'so-tay'].map((slug) => `${BACKUP_PAGE_PREFIX}${slug}`)
+    await db.insert(kvCache).values(backupTimes.map((key) => ({ key, value: '{}' })))
     const at = Date.parse('2026-12-10T08:00:00Z')
 
     await content.push('Xoá trang', { 'cai-dat': null })
@@ -195,6 +207,8 @@ describe('reconcileCatalog', () => {
     const left = await db.select().from(syncSnapshots)
     expect(left.map((snapshot) => snapshot.slug)).toEqual(['so-tay'])
     expect((await db.select().from(syncChunks)).map((chunk) => chunk.snapshotId)).toEqual([left[0]?.id])
+    const keys = (await db.select().from(kvCache)).map((row) => row.key)
+    expect(keys.filter((key) => backupTimes.includes(key))).toEqual([`${BACKUP_PAGE_PREFIX}so-tay`])
     // The other page keeps everything.
     expect(await pageRow('so-tay')).toBeDefined()
     expect(await accessOf('so-tay')).toMatchObject({ visibility: 'public', credVersion: 5 })
@@ -405,6 +419,16 @@ describe('reconcileCatalog', () => {
     expect(pageJsonReads().some((path) => path.includes('/cai-dat/'))).toBe(false)
   })
 
+  it('takes source hub from the commit only for the page the commit names', async () => {
+    const message = hubCommitMessage('publish', 'cai-dat', 'Cài đặt')
+    // Two pages changed since the last run: one by the hub's commit at HEAD, the other by a push before it.
+    await content.push('Sửa sổ tay', { 'so-tay': { meta: pageMeta('Sổ tay') } })
+    await content.push(message, { 'cai-dat': { meta: pageMeta('Cài đặt') } })
+    await reconcile()
+    expect(await versionsOf('cai-dat')).toMatchObject([{ source: 'hub', deployStatus: 'pending', message }])
+    expect(await versionsOf('so-tay')).toMatchObject([{ source: 'push' }])
+  })
+
   it('cuts a long commit message', async () => {
     await content.push('x'.repeat(5000), { 'cai-dat': { meta: pageMeta('Cài đặt') } })
     await reconcile()
@@ -444,5 +468,55 @@ describe('reconcileCatalog', () => {
     expect(await db.select().from(pages)).toEqual([])
     expect(await db.select().from(pageVersions)).toEqual([])
     expect(await cache.get(CONTENT_HEAD_KEY)).toBeNull()
+  })
+})
+
+describe('recordHubCommit', () => {
+  const record = async (commit: string, title: string) =>
+    recordHubCommit(
+      db,
+      {
+        slug: 'cai-dat',
+        commit,
+        treeSha: content.shaAt('pages/cai-dat', commit) ?? '',
+        message: 'm',
+        meta: PageMetaSchema.parse(pageMeta(title)),
+        created: false,
+      },
+      Date.now(),
+    )
+
+  it('is not undone by a run that read HEAD just before the commit', async () => {
+    await content.push('Trang cũ', { 'so-tay': { meta: pageMeta('Sổ tay') } })
+    await db.insert(shareLinks).values({ slug: 'cai-dat', tokenHash: 'h', expiresAt: new Date(Date.now() + 60_000) })
+    const repo = {
+      ...content.repo,
+      head: async () => {
+        const head = await content.repo.head()
+        await record(await content.push('Trang mới', { 'cai-dat': { meta: pageMeta('Vừa đăng') } }), 'Vừa đăng')
+        return head
+      },
+    }
+
+    const result = await reconcile({ repo })
+
+    expect(result.removed).toEqual([])
+    expect((await pageRow('cai-dat'))?.title).toBe('Vừa đăng')
+    expect(await db.select().from(shareLinks).where(isNull(shareLinks.revokedAt))).toHaveLength(1)
+  })
+
+  it('lets the next run repair a catalog left at the older of two commits recorded out of order', async () => {
+    const first = await content.push('Một', { 'cai-dat': { meta: pageMeta('Bản một') } })
+    const second = await content.push('Hai', { 'cai-dat': { meta: pageMeta('Bản hai') } })
+    await record(second, 'Bản hai')
+    // The webhook of the second commit has already run when the first request gets to its catalog write.
+    await reconcile()
+    await record(first, 'Bản một')
+    expect((await pageRow('cai-dat'))?.title).toBe('Bản một')
+
+    await reconcile()
+
+    expect((await pageRow('cai-dat'))?.title).toBe('Bản hai')
+    expect(await versionsOf('cai-dat')).toHaveLength(2)
   })
 })

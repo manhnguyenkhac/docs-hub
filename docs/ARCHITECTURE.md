@@ -56,10 +56,11 @@ Ba điểm cốt lõi:
 | `apps/hub`                | Cloudflare Worker: Hono 4.13 (API) + React 19.3 SPA (Vite 8.4, Workers Static Assets) | Đăng nhập, danh mục, đăng trang, phiên bản, phân quyền, token API, webhook GitHub, cron                                           |
 | `apps/gate`               | Cloudflare Pages Functions (`functions/_middleware.ts`, `/__hub/*`) + công cụ build   | Kiểm tra quyền trước mọi file của trang, form mật khẩu, nhận vé từ hub, endpoint đồng bộ dữ liệu; công cụ chuẩn bị thư mục deploy |
 | `packages/db`             | Drizzle ORM 0.45.4 + migration SQL                                                    | Schema D1 dùng chung cho hub và gate                                                                                              |
-| `packages/shared`         | TypeScript + zod 4                                                                    | Schema `page.json`, kiểu API, hàm `viFold` chuẩn hoá tiếng Việt, hằng số                                                          |
-| `tools/cli`               | Node                                                                                  | `docs-hub push`, `docs-hub backup`                                                                                                |
+| `packages/shared`         | TypeScript + zod 4                                                                    | Schema `page.json`, kiểu API, hàm `viFold` chuẩn hoá tiếng Việt, quét nội dung nhạy cảm (`content-scan.ts`), định dạng giờ, hằng số                                                          |
+| `tools/cli`               | Node (chạy thẳng TypeScript), `node:util` parseArgs                                   | `docs-hub push`, `list`, `versions`, `restore` qua API hub với token `pages:write` (D-58, D-69); xuất client hub và phần kiểm tra, đăng, khôi phục trang cho `tools/mcp`; `src/test/fake-hub.ts` là hub giả cho test |
 | `tools/migrate`           | Node (chạy thẳng TypeScript), Playwright                                              | `snapshot`: tải bản đang chạy của trang (`--extra` cho file không trang nào liên kết tới; chỉ theo chuyển hướng trong cùng nguồn, không vào `/api`; chỉ ghi vào `site/` trống, nên làm lại một trang thì tải vào thư mục mới, so sánh rồi thay `site/` và `snapshot.json`); `vercel-check`: đối chiếu với file tree của bản deploy trên Vercel bằng SHA-1, giữ file cấu hình và mã function vào `vercel/`, ghi `deployment.json`; `vercel-history`: nhập các bản production cũ còn trên Vercel vào repo nội dung, mỗi bản một commit mang ngày deploy và trailer `Vercel-Deployment`/`Deployed-At`, nối sau HEAD trên một nhánh, commit cuối trả `site/` và `vercel/` về bản đang chạy (D-46); `serve`: server tĩnh chỉ trên 127.0.0.1; `compare`: so bản đang chạy với bản sao lưu (chỉ cho trang gửi GET/HEAD ngoài `/api`, kiểm tra cả từng bước chuyển hướng; chặn và liệt kê mọi request khác, WebSocket và worker). Các lệnh ghi file từ chối mọi bản checkout của repo này, ở mọi nhánh. Sau này: trang trợ giúp chuyển dữ liệu |
-| `tools/mcp` (sau cùng)    | Node, MCP stdio                                                                       | Công cụ cho trợ lý AI gọi API hub                                                                                                 |
+| `tools/mcp`               | Node, MCP stdio viết tay (2026-07-28, 2025-11-25, 2025-06-18)                         | `list_pages`, `search_pages`, `get_page`, `check_publish`, `publish_page`, `restore_version` cho trợ lý AI (D-58, D-69) |
+| `tools/setup`             | Node (chạy thẳng TypeScript), wrangler                                                | `npm run setup`: kiểm GitHub App, sinh, đặt và thay secret, đọc lại Fail closed; không deploy, không chạy migration (D-71) |
 | D1 `docs-hub-db`          | SQLite (location hint `apac`)                                                         | Danh mục, phiên bản, quyền, phiên đăng nhập, snapshot dữ liệu app                                                                 |
 | GitHub App `docs-hub-bot` | Quyền: Contents RW, Metadata R, Actions R; webhook `push`                             | Hub commit vào repo nội dung và sao lưu; nhận webhook; đăng nhập OAuth của chủ sở hữu                                             |
 
@@ -71,18 +72,22 @@ Ba điểm cốt lõi:
 docs-hub/
 ├─ apps/
 │  ├─ hub/
-│  │  ├─ worker/            # Hono (Worker): index.ts, routes/, auth/, github/, cron/, lib/, *.test.ts
-│  │  │                     #   auth/ (Better Auth, chỉ chủ sở hữu, D-47), test/ (công cụ chỉ cho test: GitHub API và OAuth giả lập),
-│  │  │                     #   measure/ (Worker đo CPU, không deploy)
-│  │  ├─ src/               # React SPA: routes/ (TanStack Router, routeTree.gen.ts), components/ui (shadcn), lib/
-│  │  ├─ public/            # favicon, manifest, icon PWA
+│  │  ├─ worker/            # Hono (Worker): index.ts (fetch + scheduled), routes/, auth/, github/, catalog/ (đối soát), content/ (ghi và đọc
+│  │  │                     #   repo nội dung, D-53), backup/ (sao lưu snapshot, D-68), cron/ (D-51), lib/, *.test.ts
+│  │  │                     #   auth/ (Better Auth, chỉ chủ sở hữu, D-47; token API, D-56), test/ (công cụ chỉ cho test: GitHub API và OAuth
+│  │  │                     #   giả lập, repo nội dung giả là một mô hình Git nhỏ),
+│  │  │                     #   measure/ (Worker đo CPU, không deploy), demo/ (bản dùng thử trên máy, không deploy, D-63)
+│  │  ├─ src/               # React SPA: routes/ (TanStack Router, routeTree.gen.ts), components/ (page, publish, versions, ui = shadcn),
+│  │  │                     #   lib/, sw.ts (service worker, D-52)
+│  │  ├─ public/            # favicon, manifest, icon PWA, _headers (header bảo mật cho file tĩnh)
 │  │  ├─ components.json    # cấu hình shadcn (style base-maia, không đổi được)
-│  │  ├─ scripts/           # measure-cpu.mjs (`npm run measure:cpu`, đo CPU dưới wrangler dev)
+│  │  ├─ scripts/           # measure-cpu.mjs (`npm run measure:cpu`, đo CPU dưới wrangler dev), render-icons.mjs (dựng icon PNG từ favicon.svg)
 │  │  ├─ vite.config.ts, vitest.config.ts
 │  │  ├─ wrangler.measure.jsonc # chỉ để đo CPU local, không bao giờ deploy
 │  │  └─ wrangler.jsonc
 │  └─ gate/
-│     ├─ functions/         # _middleware.ts, __hub/[[path]].ts
+│     ├─ functions/         # _middleware.ts: chạy trước mọi đường dẫn, gọi src/server/gate.ts
+│     ├─ src/server/        # gate.ts (quyết định), cookie, grant, login, share-link, page-cache, store (câu SQL), access-log, sync, sync-upload, sync-store (đồng bộ dữ liệu, D-65), responses (trang và header)
 │     ├─ src/client/        # sync.ts (+ codec, collect, capture, transport, loop, meta) → dist/client/sync.js → /__hub/sync.js
 │     ├─ src/sync-protocol.ts # hợp đồng giữa sync.js và /__hub/sync/* (hằng số, header, kiểu dữ liệu)
 │     ├─ src/build/         # prepare-site (Node chạy thẳng TypeScript): kiểm tra site/, copy, chèn sync.js, ghi /__hub/page.json, 404.html
@@ -92,7 +97,7 @@ docs-hub/
 ├─ packages/
 │  ├─ db/                   # schema.ts, migrations/
 │  └─ shared/
-├─ tools/{cli,migrate,mcp}/
+├─ tools/{cli,mcp,migrate,setup}/
 ├─ e2e/                     # Playwright
 ├─ docs/
 └─ .claude/, AGENTS.md, CLAUDE.md
@@ -112,6 +117,7 @@ docs-hub-content/
 ├─ package.json                 # chỉ có script, không thư viện phụ thuộc (chạy không cần npm install)
 ├─ .vscode/settings.json        # gắn schema cho pages/*/page.json trong VS Code
 ├─ .docs-hub/gate-ref           # (T3.6) tag của docs-hub dùng để build gate
+├─ scripts/deploy-pages.mjs     # (T3.6) chọn trang cần deploy, kiểm gate-ref, báo kết quả cho hub; không thư viện
 └─ .github/workflows/deploy-pages.yml   # (T3.6)
 ```
 
@@ -138,23 +144,25 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
 
 - Bắt buộc: `title`, `type` (`runbook | guide | handbook | app | note | other`), `project`, `status` (`active | archived | draft`).
 - Quyền truy cập **không** nằm trong Git (xem §5).
-- Slug: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`; cấm `main`, `www`, `hub`, `api`.
-- `site/`: ở gốc không được có `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường; `_headers` vẫn dùng được); không có symlink; không có file bí mật thường gặp ở mọi cấp (biến môi trường `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`, khoá SSH `id_rsa`…, vì wrangler tải cả dotfile lên); tên có `\`, ký tự điều khiển hoặc kết thúc bằng dấu chấm/khoảng trắng; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` không dùng được khi `site/` có `ngsw.json` (service worker Angular). `prepare-site` kiểm tra các luật này lúc deploy (D-42).
+- Slug: `^[a-z0-9](?:[a-z0-9-]{0,26}[a-z0-9])?$` (tối đa 28 ký tự vì Pages cắt branch alias, D-59); cấm `main`, `www`, `hub`, `api`.
+- `site/`: ở gốc không được có `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions` (không phân biệt hoa thường; `_headers` vẫn dùng được); không có symlink; không có file bí mật thường gặp ở mọi cấp (biến môi trường `.env*`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, `.dev.vars`, khoá SSH `id_rsa`…, kho khoá `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.ppk`, vì wrangler tải cả dotfile lên); tên có `\`, ký tự điều khiển hoặc kết thúc bằng dấu chấm/khoảng trắng; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` không dùng được khi `site/` có `ngsw.json` (service worker Angular). `prepare-site` kiểm tra các luật này lúc deploy (D-42).
 - `npm run validate` (repo nội dung, D-43) là bước kiểm tra nhanh trên máy, không cần cài thư viện: đọc `schema/page.schema.json` cho phần cấu trúc và dừng nếu gặp từ khoá schema chưa hỗ trợ; chép tay các quy tắc JSON Schema không mang được: slug, các đoạn của `entry`, khoảng trắng đầu/cuối (báo lỗi, chặt hơn zod vốn tự cắt), và một phần luật `site/` của `prepare-site` (tên dành riêng ở gốc với mọi kiểu chữ: `__hub`, `_worker.js`, `_routes.json`, `_redirects`, `functions`; không symlink; `spa: true` cần `entry` = `index.html` và không có `404.html` ở gốc; `sync: true` bị từ chối khi có `ngsw.json`; tối đa 19.997 file, mỗi file ≤ 25 MiB, trừ 39 byte cho file HTML khi `sync: true`); file bí mật, tên không an toàn và HTML UTF-16/UTF-32 chỉ `prepare-site` chặn lúc deploy. BOM UTF-8 ở đầu `page.json` được bỏ qua như `prepare-site`. Đổi một trong các quy tắc này ở `packages/shared` hay `prepare-site` thì sửa cả `scripts/validate-pages.mjs`.
 
 ## 4. Luồng dữ liệu
 
 ### 4.1 Đăng hoặc cập nhật trang từ hub (điện thoại)
 
-1. Trình duyệt đọc file người dùng chọn; `.zip` được giải nén bằng fflate ngay trên trình duyệt; HTML dán vào được lưu thành `index.html`.
-2. Kiểm tra: có file `entry`, mỗi file ≤ 25 MiB, tổng ≤ 20.000 file, đúng luật `site/` ở §3; form thông tin mô tả bắt buộc.
-3. Trình duyệt gửi từng blob qua `POST /api/publish/blobs`; Worker chuyển tiếp nguyên luồng tới GitHub Git Data API (không phân tích nội dung, gần như không tốn CPU).
-4. `POST /api/publish/commit`: Worker tạo một tree (gồm `page.json` và các blob), một commit và cập nhật `main` của `docs-hub-content`. Nếu `main` vừa đổi do push khác, Worker dựng lại tree trên HEAD mới.
+1. Trình duyệt đọc file người dùng chọn; `.zip` được giải nén bằng fflate ngay trên trình duyệt, trong Web Worker (giới hạn ở D-60); HTML dán vào được lưu thành `index.html`. `/publish` đăng trang mới, `/publish?slug=<slug>` đăng phiên bản mới: bản mới thay toàn bộ `site/`. Màn hình chờ danh sách file của phiên bản đang thay để nêu các file sẽ mất; không có danh sách thì chủ sở hữu phải xác nhận mới đăng được.
+2. Kiểm tra: có file `entry`, mỗi file ≤ 25 MiB, tối đa 500 file (trang lớn hơn dùng `git push`), đúng luật `site/` ở §3 (`checkSiteFiles` trong `packages/shared`, hub kiểm lại trên cùng luật); form thông tin mô tả bắt buộc.
+3. Trình duyệt (hoặc CLI, MCP) gửi từng blob qua `POST /api/publish/blobs`; Worker chuyển tiếp nguyên luồng tới GitHub Git Data API, không đọc nội dung. File không đổi so với phiên bản gốc không gửi lại.
+4. `POST /api/publish/commit` (`apps/hub/worker/content/commit-page.ts`, D-53): đọc HEAD, kiểm `baseTree` với tree hiện tại của `pages/<slug>`, tạo tree mới cho `site/` và `page.json`, một commit có trailer `Docs-Hub-Source: hub`, rồi đẩy `main` không `force`. `main` vừa đổi thì dựng lại trên HEAD mới, tối đa 3 vòng (409 `head_moved`). GitHub từ chối dời `main` (luật của repo) thì trả 409 `commit_refused`, chưa có gì được ghi. Xong thì ghi ngay phiên bản `pending` vào danh mục; ghi lỗi không làm hỏng kết quả vì webhook và cron ghi bù. SPA hiện thay đổi ngay rồi tải lại danh mục. Mỗi request commit tối đa khoảng 20 lần gọi GitHub, không phụ thuộc số file.
 5. Push kích hoạt workflow `deploy-pages` (mục 4.3), đồng thời GitHub gửi webhook `push` về hub để cập nhật danh mục (mục 4.4).
 
 ### 4.2 Cập nhật từ máy tính
 
 `git push` lên `main` của `docs-hub-content` (Claude Code, Cursor hoặc thủ công) → cùng workflow và webhook như 4.1. Với ứng dụng có repo riêng: workflow của repo đó build, lấy token GitHub App (`actions/create-github-app-token`), commit bản build vào `pages/<slug>/site/` rồi push.
+
+**CLI và MCP (D-58).** `docs-hub push <thư mục> --slug <slug>` đọc thư mục (hoặc `site/` + `page.json`), từ chối symlink, thư mục có `.git` ở gốc và tên ẩn, lấy `GET /api/pages/:slug/meta` và mức truy cập từ `GET /api/pages`, kiểm bằng `checkSiteFiles` và `PageMetaSchema`, so SHA blob với bản hiện tại rồi gọi `publishPage`: cùng API với màn hình đăng trang. MCP `publish_page` dùng đúng phần này. Trước khi ghi, mức truy cập được đọc lại; trang người khác xem được, file sẽ mất và file có khoá phải được nêu đúng trong cờ `sharedPage`, `allowRemovingFiles`, `allowSecrets` của MCP. Khôi phục qua CLI và MCP được kiểm tra cùng cách (D-69). Địa chỉ và token lấy từ `DOCS_HUB_URL`, `DOCS_HUB_TOKEN`; chỉ https (trừ localhost), không theo chuyển hướng.
 
 ### 4.3 Deploy trang (workflow `deploy-pages`, chạy trên `ubuntu-slim`)
 
@@ -166,10 +174,12 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
    - đọc `page.json` (bỏ BOM UTF-8 ở đầu nếu có) và kiểm tra bằng `PageMetaSchema` — đây là bước kiểm tra chính thức; slug lấy từ tên thư mục;
    - kiểm tra **trước khi ghi bất cứ gì**: slug, commit SHA đủ 40 ký tự, luật `site/` ở §3 (tên dành riêng ở gốc, symlink, file đặc biệt, file bí mật, tên không an toàn, `entry` tồn tại đúng hoa thường, luật `spa`, `ngsw.json`, file HTML UTF-16/UTF-32 khi `sync: true`), thư mục đầu ra chưa có hoặc đang trống và không chồng lên `site/`; `sync: true` mà không có `--sync-script` thì dừng (không bao giờ deploy thiếu script);
    - copy `site/` giữ nguyên từng byte; nếu `sync: true` thì chèn `<script src="/__hub/sync.js"></script>` ngay sau thẻ `<head …>` của mọi file `.html`/`.htm`. Không có `<head>` thì chèn sau BOM, `<!DOCTYPE>`, chú thích và thẻ `<html …>` (chèn trước `<!DOCTYPE>` sẽ đẩy trang sang quirks mode). Quét theo byte, không giải mã, không cần thư viện HTML; file UTF-16/UTF-32 bị từ chối;
-   - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ, và `/__hub/sync.js` khi `sync: true`. Đây là hai file tĩnh: Function bắt mọi đường dẫn `functions/__hub/[[path]].ts` (T3.2/T5.2) phải chuyển `__hub/page.json` và `__hub/sync.js` sang file tĩnh bằng `next()`, nếu không gate mất nguồn lấy slug;
+   - ghi `/__hub/page.json` = `{ "slug", "commit" }` để middleware biết mình thuộc trang nào kể cả khi mở bằng URL bản deploy cũ, và `/__hub/sync.js` khi `sync: true`. Gate coi hai file này là file tĩnh được bảo vệ như mọi file; đường dẫn `/__hub/*` khác mà gate không có thì trả 404;
    - `spa: false`: giữ `404.html` của trang nếu có, không thì tạo trang 404 tiếng Việt (không chèn `sync.js`); `spa: true`: không có `404.html`, Pages tự trả `/index.html` cho đường dẫn lạ.
 4. Chạy `wrangler pages deploy site --project-name <pages-project> --branch <slug>` **trong `apps/gate`**: wrangler đọc `functions/` và `wrangler.toml` ở thư mục đang đứng, nên không copy `functions/` vào thư mục deploy.
-5. Gọi `POST /api/deploys` (token `deploys:report`) với `slug`, `commit`, `deploymentId`, `url`, trạng thái.
+5. Gọi `POST /api/deploys` (token `deploys:report`, chỉ nhận token) với `slug`, `commit`, `tree`, `status` (`live`/`failed`), `deploymentId`, `url`. Hub ghi vào phiên bản của commit đó; không có thì vào phiên bản hiện tại khi cùng tree SHA; không có nữa thì tạo phiên bản mới, và đối soát sau đó giữ lại hàng này thay vì thêm hàng `pending`. Nhờ vậy báo cáo và webhook đến trước hay sau đều được (D-57).
+
+Mỗi trang là một job (tối đa 4 job cùng lúc, mỗi slug một hàng đợi) và luôn deploy đầu nhánh `main`. Workflow không chạy cho tới khi đặt biến `PAGES_PROJECT`, và dừng nếu thiếu `.docs-hub/gate-ref`.
 
 ### 4.4 Đồng bộ danh mục
 
@@ -190,21 +200,29 @@ Trang chuyển từ Vercel có thêm `snapshot.json`, `deployment.json` và `ver
   - `page.json` sai thì giữ nguyên hàng cũ.
   - `pages/` không tồn tại (404) hoặc không còn thư mục trang nào là lỗi, không bao giờ được hiểu là danh mục rỗng.
 - Đọc danh mục: `GET /api/pages` (cần phiên chủ sở hữu) trả `{ pages: CatalogPage[] }` trong một truy vấn D1, mới cập nhật trước. Mỗi mục gồm các trường của `page.json`, `searchText`, mức truy cập (`private` khi chưa có hàng `page_access`) và trạng thái deploy của phiên bản hiện tại. Bộ lọc tuỳ chọn cho client API (`project`, `type`, `status`, so khớp chính xác; sai giá trị → 400); không có bộ lọc theo khách hàng để tên khách không nằm trong URL và log. SPA tải cả danh mục một lần không kèm bộ lọc rồi tìm, lọc, sắp xếp trên trình duyệt (D-23, D-49). Màn hình danh mục (`/`): ô tìm (`matchesSearch` trên `searchText`), bộ lọc loại, trạng thái, dự án trên URL (`CatalogSearchSchema`), thẻ trang với mức truy cập, trạng thái, deploy lỗi, cảnh báo `verifiedAt` > 90 ngày; thẻ mở trang qua `/go/<slug>`. Hợp đồng nằm ở `packages/shared/src/catalog.ts`; không bao giờ trả mật khẩu, salt hay `cred_version`.
-- GitHub không tự gửi lại webhook bị lỗi, nên cron 15 phút (T2.5) chạy cùng hàm đối soát để bù phần thiếu (kể cả trang vượt giới hạn mỗi lượt); đồng thời kiểm tra các phiên bản kẹt ở `pending` qua API Actions.
+- Commit do hub tạo được ghi vào danh mục ngay (`recordHubCommit`) theo cùng luật đặt lại quyền; con trỏ `catalog:content-head` bị xoá để lượt đối soát kế tiếp so lại toàn bộ. `source` là `hub` khi HEAD có trailer `Docs-Hub-Source: hub` và đúng trang có tên trong commit, còn lại là `push`.
+- Hai trigger cron (`worker/cron/index.ts`, `CRON_STEPS`, D-51): `*/5 * * * *` chỉ chép sao lưu (§4.8); `*/15 * * * *` chạy tuần tự các bước độc lập dưới đây. Biểu thức không có trong `CRON_STEPS` thì lượt đó báo lỗi và không chạy bước nào.
+  1. `reconcileCatalog`: bù webhook bị mất và làm nốt trang vượt giới hạn mỗi lượt. GitHub App chưa cấu hình thì bỏ qua.
+  2. Dọn D1 trong một batch, mỗi bảng tối đa 500 hàng: `webhook_deliveries` > 30 ngày, `kv_cache` hết hạn, `used_grants` hết hạn > 1 giờ, `rate_limits` > 1 ngày, `access_log` > 180 ngày (hàng `denied` > 14 ngày, D-64), lượt đồng bộ dở dang > 1 giờ cùng chunk của nó (D-65).
+  - Bước lỗi không chặn bước sau; lượt có bước lỗi được báo là lỗi trong Cron Events.
+  - Phiên bản `pending` lâu không bị đổi thành `failed`: hub chỉ biết là chưa có báo cáo.
 
 ### 4.5 Xem trang
 
 Middleware gate chạy trước mọi request (`_routes.json` bao `/*`):
 
-1. Lấy `slug` từ `/__hub/page.json` (đóng gói theo bản deploy), đọc quy tắc của trang từ D1 (cache trong isolate 30 s).
-2. `public` → cho qua. Các mức khác → cần cookie `__Host-dh` hợp lệ (HMAC, đúng slug, chưa hết hạn, đúng `cred_version`).
-3. Chưa có cookie:
-   - `private` → chuyển tới `hub/go/<slug>`. Hub kiểm tra phiên đăng nhập, tạo **vé** (JWT HS256, `aud = slug`, sống 60 s, `jti` dùng một lần) → `/__hub/grant?t=…` trên trang → gate kiểm vé, ghi `jti` đã dùng, đặt cookie chủ sở hữu (7 ngày).
-   - `password` → form mật khẩu (HTML do gate trả) → `POST /__hub/login` → giới hạn số lần thử → so khớp → cookie 30 ngày.
-   - `link` → `?k=<token>`: băm token, tra `share_links` (chưa hết hạn, chưa thu hồi) → cookie tới hạn của link (tối đa 7 ngày) → chuyển hướng bỏ `k` khỏi URL.
-4. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, CSP `frame-ancestors` chỉ cho hub. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In). Trang được dùng `_headers`, nên gate **đặt đè** (`set`) bốn header đầu, gửi `frame-ancestors` thành một header CSP riêng (không thay CSP của trang) và bỏ `Set-Cookie`, `Access-Control-Allow-*` do file tĩnh trả về.
-5. Ghi `access_log` cho request tài liệu HTML của trang không công khai.
-6. Khi vượt hạn mức Pages Functions, project đặt **fail closed**: trả lỗi, không phục vụ file.
+1. Thiếu secret hoặc secret quá ngắn, `HUB_URL` sai, không đọc được `/__hub/page.json`, lỗi D1, mức truy cập lạ → 503 cho mọi người, kể cả trang công khai. Lỗi không được cache.
+2. Lấy `slug` từ `/__hub/page.json` (đóng gói theo bản deploy), đọc quy tắc của trang từ D1 (cache trong isolate 30 s). Cookie có chữ ký đúng mà không khớp quy tắc trong cache thì đọc lại D1 ngay; vé, đăng nhập và `?k=` luôn đọc quy tắc mới. Chiều ngược lại vẫn trễ tối đa 30 s: trang vừa đổi từ `public` sang `private`/`gone`, hay link vừa thu hồi, còn mở được ở isolate đã có cache.
+3. `gone` → 410 cho mọi người (kể cả chủ sở hữu), mọi đường dẫn, mọi URL bản deploy. `public` → cho qua, giữ nguyên phản hồi.
+4. Các mức khác cần cookie `__Host-dh` hợp lệ (HMAC, đúng slug, chưa hết hạn, đúng `cred_version`; D-61). Cookie chủ sở hữu mở mọi mức trừ `gone`; cookie mật khẩu hay link chỉ có giá trị khi trang đang ở đúng mức đó.
+5. Chưa có cookie: request không phải điều hướng → 401, không chuyển hướng. Điều hướng:
+   - `private` → 302 tới `hub/go/<slug>?to=<đường dẫn>`. Hub kiểm tra phiên đăng nhập, tạo **vé** (JWT HS256, `aud = slug`, sống 60 s, `jti` dùng một lần) → `GET /__hub/grant?t=…` trên trang → gate kiểm vé, ghi `jti` đã dùng, đặt cookie chủ sở hữu (7 ngày). Prefetch và `HEAD` không đốt vé. Vé sai, quá hạn hoặc đã dùng → 403 với nút "Mở lại từ hub", không tự chuyển hướng.
+   - `password` → form mật khẩu (401, HTML do gate trả) → `POST /__hub/login` (form ≤ 8 KiB, đúng `Origin`) → giới hạn số lần thử → so khớp → cookie 30 ngày. `GET /__hub/login` → 303 về trang.
+   - `link` → `?k=<token>`: băm token, tra `share_links` (chưa hết hạn, chưa thu hồi) → cookie tới hạn của link (tối đa 7 ngày) → chuyển hướng bỏ `k` khỏi URL. Không có hoặc sai token → 403, cùng một câu cho mọi lý do.
+6. Phản hồi của trang không công khai: `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` (các trang cùng site `pages.dev`), CSP `frame-ancestors` chỉ cho hub; bỏ `Link`, `ETag`, `Last-Modified`, `Expires` và bỏ `If-*`, `Range` của request, nên file luôn trả 200 đủ nội dung. **Không** dùng CSP `sandbox` (làm hỏng localStorage và In). Trang được dùng `_headers`, nên gate **đặt đè** (`set`) các header trên, gửi `frame-ancestors` thành một header CSP riêng (không thay CSP của trang) và bỏ `Set-Cookie`, `Access-Control-Allow-*` do file tĩnh trả về.
+7. Ghi `access_log` cho mỗi tài liệu HTML của trang không công khai và mỗi lần bị từ chối (gồm 302 về hub, vé sai, mật khẩu sai), không ghi lượt 429. Lượt mở chỉ ghi khi `Sec-Fetch-Dest` là `document` hoặc không có; nhập sai mật khẩu và vé bị từ chối thì không xét header này. Trong một isolate tối đa 1 hàng mỗi trang, mạng, loại và phút; lượt bị từ chối thêm trần 3 hàng mỗi phút cho mọi trang và đường dẫn cắt còn 100 ký tự (D-64). Ghi bằng `waitUntil`; lỗi ghi không ảnh hưởng phản hồi.
+8. Khi vượt hạn mức Pages Functions, project phải **fail closed**: trả lỗi, không phục vụ file. Mặc định của Cloudflare là mở, riêng cho từng môi trường, và `wrangler.toml` không đặt được, nên T1.7 đặt `fail_open` = `false` cho cả preview lẫn production rồi đọc lại.
+9. Trang có `manifest.webmanifest` mà không công khai cần `crossorigin="use-credentials"` trong thẻ `<link rel="manifest">`, nếu không trình duyệt tải manifest không kèm cookie và nhận 401 (M6).
 
 ### 4.6 Đồng bộ dữ liệu ứng dụng (`sync: true`)
 
@@ -216,7 +234,7 @@ Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ li
 - **Snapshot (payload v1):** JSON UTF-8 `{ v: 1, localStorage: [[key, value]…] (sắp theo key), indexedDB: [{ name, version, stores: [{ name, keyPath, autoIncrement, indexes, records: [[key, value]…] }] }] }`. Đọc DB bằng `indexedDB.databases()` (sắp theo tên), mở không kèm version (DB vừa biến mất thì huỷ `onupgradeneeded`, không bao giờ tạo DB), một transaction `readonly`, `getAllKeys/getAll` mỗi lượt 500 bản ghi, đóng DB ngay sau khi đọc và khi có `versionchange`.
 - **Loại trừ (không bao giờ vào snapshot):** `SYNC_DEFAULT_EXCLUDE` trong `sync-protocol.ts` — nơi các SDK đăng nhập phổ biến giữ phiên và token (Firebase `firebase:authUser:*` + DB `firebaseLocalStorageDb`, Supabase `sb-*-auth-token*`, Auth0, Okta, Cognito/Amplify, MSAL, oidc-client) — cộng danh sách riêng của trang trong thuộc tính `data-sync-exclude` của thẻ `<script src="/__hub/sync.js">`: JSON `{"localStorage": [...], "indexedDB": [...]}`, mẫu glob (`*` khớp mọi chuỗi), tối đa 50 mẫu × 200 ký tự mỗi danh sách. Thuộc tính có mà sai dạng → `sync.js` không chạy (fail closed). Trang chỉ thêm được, không bỏ được mẫu mặc định. Khoá bị loại trừ cũng không tính vào dấu vân tay localStorage. T3.1/T5.2: prepare-site ghi thuộc tính này từ `page.json` (trường mới, cần chủ duyệt) trước khi bật `sync: true` cho trang nào; T5.3: khôi phục không bao giờ ghi hay xoá khoá/DB bị loại trừ.
 - **Mã hoá giá trị (codec tagged JSON, không dùng zod):** kiểu JSON giữ nguyên; `undefined`, `NaN`, `±Infinity`, `-0`, `bigint`, `Date` (epoch ms), `RegExp`, `Map`, `Set`, `ArrayBuffer`, `DataView`, mọi typed array, `Blob` (`type`, base64), `File` (`name`, `type`, `lastModified`, base64) thành object có khoá `$t`; object thường có khoá `$t` riêng được bọc `{ $t: 'Object', v }`. Giá trị không hỗ trợ (hàm, symbol, `Error`, `WeakMap`, vòng lặp tham chiếu…) làm snapshot lỗi (sự kiện `failed`), dữ liệu vẫn ở máy. Giải mã chặt: tag lạ hoặc trường sai là lỗi; khoá `__proto__` vẫn là khoá thường.
-- **Giới hạn:** payload ≤ 20.000.000 byte (vượt thì sự kiện `too-large`, không gửi; trong lúc mã hoá đã ước lượng cận trên số byte UTF-8 của chuỗi JSON, kể cả tiếng Việt/CJK và ký tự escape, nên dừng sớm trước khi giữ cả payload trong bộ nhớ); chunk ≤ 1.900.000 byte, cắt đúng ranh giới ký tự UTF-8 (mỗi chunk tự giải mã được, `sync_chunks.data` là TEXT); tối đa 11 chunk.
+- **Giới hạn:** payload ≤ 20.000.000 byte (vượt thì sự kiện `too-large`, không gửi; trong lúc mã hoá đã ước lượng cận trên số byte UTF-8 của chuỗi JSON, kể cả tiếng Việt/CJK và ký tự escape, nên dừng sớm trước khi giữ cả payload trong bộ nhớ); chunk ≤ 250.000 byte để vừa 10 ms CPU của gate (D-65), cắt đúng ranh giới ký tự UTF-8 (mỗi chunk tự giải mã được, `sync_chunks.data` là TEXT); tối đa 81 chunk.
 - **Upload (mỗi chunk một request, tuần tự):** `POST /__hub/sync/snapshot`, body là byte của chunk (`Content-Type: text/plain;charset=UTF-8`), header `X-Docs-Hub-Sync: 1` và `X-Docs-Hub-Sync-Meta` = JSON `{ v, upload (UUID chung các chunk), idx, count, size, checksum (SHA-256 cả payload), chunkSize, chunkChecksum (SHA-256 của chunk), deviceId, baseVersion (số hoặc null), createdAt (epoch ms trên máy), reason (start | interval | hidden | pagehide) }`. Gate kiểm trong từng request: header đánh dấu, `Sec-Fetch-Site` là `same-origin` (nếu trình duyệt gửi; mọi trang cùng site `pages.dev` nên request từ trang anh em mang cookie của trang này), không bao giờ trả header `Access-Control-*` (kể cả `OPTIONS`), chỉ nhận phiên chủ sở hữu (không nhận cookie link chia sẻ hay mật khẩu), meta hợp lệ, độ dài và SHA-256 của chunk, UTF-8 hợp lệ, đúng thứ tự, tổng kích thước ở chunk cuối. Gate **không** băm lại cả payload (10 ms CPU); `checksum` chỉ để bỏ trùng và để máy kiểm khi khôi phục.
 - **Mã trả về:** `202 {v:1, received}` cho chunk chưa phải cuối; `201 {v:1, id}` khi lưu xong; `200 {v:1, id, duplicate: true}` khi `checksum` trùng bản mới nhất; `400` meta/chunk sai; `409` sai thứ tự; `413` chunk quá lớn; `401/403/404/405/410` → `sync.js` tắt đồng bộ; lỗi khác của upload (`400`, `409`, `413`, `429`, `5xx`, lỗi mạng) → thử lại ở lần kích hoạt sau. `id` là số nguyên (khớp `sync_snapshots.id`).
 - **Trạng thái:** `GET /__hub/sync/state?t=…` (header đánh dấu, `cache: no-store`) → `200 {v:1, enabled, latest: null | {id, createdAt, checksum, size, deviceId}}`. Lỗi mạng hoặc `5xx` → thử lại khi `online` hoặc sau 60 s. Mọi trả lời khác (`401/403/404/405/410`, cả `408`/`429`, body sai, `enabled: false`, kể cả trang SPA trả `index.html`) → tắt đồng bộ cho đến hết phiên trang: gỡ hết bản vá và listener, không thử lại; lần mở trang sau hỏi lại. Như vậy `state` chặt hơn upload (quyết định của chủ: chỉ thử lại khi lỗi mạng hoặc `5xx`).
@@ -225,15 +243,23 @@ Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ li
 - **Chống ghi đè trước khi có khôi phục (đến T5.3):** khi mở trang, nếu `latest` thuộc thiết bị khác và khác `baseVersion` của máy này → sự kiện `needs-restore`, máy này không đẩy gì và `sync.js` gỡ hết bản vá, listener và nhịp 10 s như khi tắt (T5.3 bật lại sau khi khôi phục).
 - **Sự kiện:** `window` nhận `CustomEvent('docs-hub:sync')` với `detail` một trong `enabled`, `disabled`, `needs-restore`, `prepared`, `pushed`, `unchanged`, `failed`, `too-large` (kiểu `SyncEventDetail`), dùng cho test và chẩn đoán.
 - **Chưa bắt được đến lần mở sau:** ghi từ Web Worker, service worker hoặc iframe cùng origin. Ngoài phạm vi: sessionStorage, Cache Storage, cookie, OPFS. CSP chặt của trang có thể chặn `sync.js` (kiểm ở T6.3).
-- **Lưu (T5.2):** gate ghi vào `sync_snapshots` + `sync_chunks`, giữ 30 bản gần nhất mỗi trang. Cần thêm cột cho lượt upload dở dang (ví dụ `upload_id`, `completed_at`) bằng migration bổ sung, và chốt ngân sách dung lượng D1 (30 × 20 MB > 500 MB) trước khi làm. Cần chốt thêm ở T5.2: (1) hạn mức byte mỗi trang kiểm trước khi nhận chunk đầu, sao cho dữ liệu đồng bộ không bao giờ làm đầy D1 mà gate cần để ghi `jti` đã dùng và trạng thái giới hạn tần suất (ghi lỗi → gate từ chối mọi trang riêng tư), ví dụ D1 riêng cho sync hoặc trần tổng cứng; (2) mã hoá từng chunk bằng AES-GCM ở gate (đo CPU cùng SHA-256 của chunk trong 10 ms) hoặc ghi vào DECISIONS rằng chủ chấp nhận snapshot không mã hoá trong D1 và repo sao lưu.
+- **Lưu (T5.2, D-65):** `apps/gate/src/server/sync*.ts` ghi vào `sync_snapshots` + `sync_chunks`. Thứ tự kiểm: trang đã gỡ (410) → cookie chủ sở hữu (401) → `X-Docs-Hub-Sync: 1` và `Sec-Fetch-Site` là `same-origin` nếu có (403) → phương thức (405) → meta (400), cỡ (413), độ dài, SHA-256 và UTF-8 của chunk (400) → `pages.sync` bật (404) → thứ tự chunk (409) → trần ngày (429) → ngân sách (507); thua cuộc đua với lượt khác → 503. Lỗi D1 → 503. Mỗi chunk là một transaction nên không có trạng thái lưu nửa chừng; một request dùng tối đa 14 câu lệnh D1.
+- **Ngân sách lưu:** 60 MB mỗi trang, 300 MB mọi trang, kể cả lượt dở dang. Vượt của trang: bỏ lượt dở dang trước, rồi snapshot cũ nhất, trừ `latest` và bản hub đang chép. Vượt của tổng: từ chối, không xoá gì. Nhiều nhất 10 lượt dở dang mỗi trang. Mỗi ngày UTC nhiều nhất 2.900 chunk cho mọi trang (`rate_limits`, khoá `sync:day`), 290 chunk cuối chỉ cho lượt có tối đa 4 chunk; hết thì 429 kèm `Retry-After`.
+- **Giữ bản:** 30 bản hoàn chỉnh có `id` lớn nhất (luôn có bản vừa lưu), cộng `latest` nếu nó cũ hơn, cộng bản hub đang chép sang repo sao lưu (`kv_cache`, khoá `backup:progress`). `history` liệt kê nhiều nhất 31: `latest` và 30 lượt mới nhất.
 - **Khôi phục (T5.3):** khi trang mở, `sync.js` hỏi `/__hub/sync/state`; nếu bản trên server mới hơn và máy không có thay đổi chưa đẩy → ghi đè localStorage + IndexedDB (trừ phần bị loại trừ) rồi tải lại trang một lần (cờ chống lặp).
 - **Xung đột** (cả hai phía cùng đổi): bản có `createdAt` mới hơn thắng; bản thua vẫn giữ trong lịch sử; hiện thông báo nhỏ kèm nút xem trên hub.
 
+- **Xem và dùng lại trên hub (D-70):** hợp đồng `packages/shared/src/snapshots.ts`, chỉ phiên của chủ sở hữu. `GET /api/pages/:slug/snapshots` → `{sync, snapshots[]}`, bản đang dùng đứng đầu, không có dữ liệu. `POST /api/pages/:slug/snapshots/:id/use` đặt `created_at = max(giờ hub, bản đang dùng + 1)` và `backed_up_at = NULL` rồi trả danh sách mới; chọn bản đang dùng thì không ghi gì. Màn hình trang có mục "Dữ liệu đã lưu" khi trang bật đồng bộ hoặc còn bản đã lưu; tải về dùng API của §4.8 và kiểm SHA-256 ở trình duyệt.
+
 ### 4.7 Phiên bản, so sánh, khôi phục
 
-- Danh sách phiên bản: `page_versions` (nguồn: `hub`, `push`, `import`, `app-build`) đối chiếu `git log -- pages/<slug>`.
-- So sánh: hub đọc file của hai commit qua GitHub API (Worker chuyển tiếp nguyên luồng) → trình duyệt định dạng lại HTML, thay `data:…;base64,…` bằng chuỗi giữ chỗ kèm hash → jsdiff → diff2html (theo dòng, ngắt dòng).
-- Khôi phục: commit mới trong đó cây `pages/<slug>` trỏ về tree SHA của phiên bản cũ (một lệnh tạo tree, không copy file) → deploy như bình thường.
+- Danh sách: `GET /api/pages/:slug/versions?page=n` đọc lịch sử commit của `pages/<slug>` trên GitHub, 30 bản mỗi trang, ghép trạng thái deploy từ `page_versions`. Nguồn (`hub`, `push`, `import`, `app-build`) lấy từ trailer của commit, rồi từ `page_versions`, mặc định `push`. Bản nhập từ Vercel xếp theo ngày deploy thật (`Deployed-At`).
+- Nhãn "Đang chạy" là phiên bản mới nhất có deploy `live`. Có bản mới hơn mà hub không có kết quả deploy, hoặc trang đã gỡ, thì không gắn nhãn. Sau khi đăng, sửa hoặc khôi phục, màn hình hỏi lại danh sách mỗi 10 giây khi tab đang hiện, tối đa 10 phút, để báo lần deploy đã xong hay lỗi. Tên phiên bản và nhãn trạng thái dùng chung cho SPA, CLI và MCP (`packages/shared/src/version-text.ts`, `labels.ts`).
+- So sánh: `/pages/<slug>/compare?from=<commit>&to=<commit>`. Trình duyệt tải cây file của hai commit (`GET /api/pages/:slug/versions/:commit/files`), ghép theo đường dẫn và blob SHA (thêm, xoá, sửa, đổi tên), mở file thì tải hai blob (`GET /api/blobs/:sha`, luôn là tệp tải về) và so trong Web Worker: thay data URI bằng chuỗi giữ chỗ → ngắt dòng HTML/CSS/JS → jsdiff → diff2html theo dòng, 3 dòng ngữ cảnh (D-54).
+- Khôi phục: `POST /api/pages/:slug/restore { commit }` tạo commit mới trong đó cây `pages/<slug>` trỏ về tree SHA của phiên bản cũ (một lệnh tạo tree, không copy file) → deploy như bình thường. Commit phải thuộc `main`. Bản cũ có `customer` khác thì quyền cũng về `private`.
+- Sửa thông tin mô tả và lưu trữ: `GET`/`PUT /api/pages/:slug/meta` kèm `baseTree`; đổi `entry`/`spa`/`sync` thì hub kiểm lại luật `site/` trên danh sách file thật.
+- Gỡ trang không phải là một phiên bản: đó là mức truy cập `gone` (§5, D-55).
+- Lỗi GitHub: 503 `github_not_configured`, 429 `github_busy` (kèm `Retry-After`), 502 `github_error`; log chỉ có tên endpoint và mã trạng thái.
 
 ### 4.8 Sao lưu
 
@@ -241,9 +267,14 @@ Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ li
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Nội dung trang                      | Git (GitHub)                                                                                                                                          |
 | Bảng D1                             | Time Travel 7 ngày (gói Free)                                                                                                                         |
-| Snapshot dữ liệu app                | 30 bản trong D1 + cron hub commit bản mới nhất của từng trang (khi đổi) vào `docs-hub-backup`, mỗi lượt cron xử lý một snapshot để giữ dưới 10 ms CPU |
-| Cấu hình quyền (không gồm mật khẩu) | Xuất JSON vào `docs-hub-backup` hằng ngày                                                                                                             |
-| Sao lưu thủ công                    | Nút "Tải bản sao lưu" trên hub; `docs-hub backup` từ máy tính                                                                                         |
+| Snapshot dữ liệu app                | 30 bản trong D1 + cron 5 phút chép bản mới nhất của từng trang vào `docs-hub-backup`, mỗi lượt một hàng `sync_chunks` (≤ 250.000 byte), không mã hoá (D-66, D-68) |
+| Cấu hình quyền (không gồm mật khẩu) | `access.json` trong `docs-hub-backup`, mỗi ngày một lần (lượt 03:00 giờ VN), chỉ commit khi đổi                                                       |
+| Sao lưu thủ công                    | Nút "Tải bản sao lưu" ở màn hình Cài đặt                                                                                                              |
+
+- **Chọn bản để chép** (`apps/hub/worker/backup/run.ts`): bản đang chép dở; không có thì bản mới nhất (`created_at`, rồi `id`) chưa có `backed_up_at` của trang có lần chép bắt đầu lâu nhất và đã qua 6 giờ.
+- **Một lượt:** `GET /repos/{owner}/{repo}` phải trả `private: true` → một batch D1 ghi số lần thử và đọc một hàng → `POST /git/blobs` → ghi tiến độ. Hàng cuối: cây `snapshots/<slug>/latest`, kiểm bản này còn chờ sao lưu, commit `backup: <slug>`, đẩy `main` không `force`, rồi ghi `backed_up_at` và xoá tiến độ. Nhiều nhất 7 lần gọi GitHub khi không phải thử lại.
+- **Trong repo:** `access.json`; `snapshots/<slug>/latest/manifest.json` và `payload-001.txt`… Lấy lại bằng tay: `cat payload-*.txt > payload.json`, so `sha256sum payload.json` với `checksum` trong manifest. Bản cũ nằm trong lịch sử Git.
+- **Tải về:** `GET /api/backup` (danh sách bản mới nhất, lần sao lưu cuối, cấu hình quyền) và `GET /api/backup/snapshots/:id/chunks/:idx` (byte thuần, luôn là tệp tải về: dữ liệu của trang không được chạy trên origin của hub). Trình duyệt ghép, kiểm SHA-256, nén thành `docs-hub-backup-<ngày>.zip`. Cần phiên chủ sở hữu hoặc token scope `backup:read`. Hợp đồng ở `packages/shared/src/backup.ts`.
 
 Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 
@@ -255,6 +286,14 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 4. `validateUserInfo` so `id` của hồ sơ GitHub với `OWNER_GITHUB_ID`: khác → `/login?error=not_owner`, không ghi gì. Trùng → tạo (lần đầu) `user` + `account` không có token, tạo `session`, đặt cookie phiên, chuyển về `/`.
 5. Mỗi request `/api/*` sau đó: middleware đọc phiên từ D1 (2 truy vấn), so `user.email` với `github-<OWNER_GITHUB_ID>@docs-hub.invalid`, kiểm `Origin` với request thay đổi dữ liệu, chuyển tiếp cookie khi Better Auth gia hạn phiên (mỗi ngày một lần).
 6. "Đăng xuất" gọi `POST /api/auth/sign-out`: xoá hàng `session` và cookie.
+7. "Đăng xuất mọi thiết bị khác" (Cài đặt) gọi `POST /api/devices/sign-out`: xoá mọi phiên khác và tăng `cred_version` của mọi trang, nên cookie trang trên mọi máy hết hiệu lực trong ≤ 30 s. Token API phải thu hồi riêng (D-55).
+
+### 4.10 PWA của hub (D-52)
+
+- `src/sw.ts` (vite-plugin-pwa `injectManifest`, ra `dist/client/sw.js`, chỉ đăng ký trong bản build) lưu trước `index.html`, JS, CSS, font và favicon trong cache `docs-hub-shell-<revision của index.html>`. Điều hướng: mạng trước, shell đã lưu khi mất mạng.
+- `/api/*` và `/go/*` không bao giờ đi qua service worker.
+- SPA lưu body của `GET /api/pages` trong cache `docs-hub-catalog` (`src/lib/saved-catalog.ts`), dùng khi mạng hỏng kèm dòng "Đang xem bản đã lưu lúc …"; xoá khi đăng xuất hoặc gặp 401.
+- `public/_headers` đặt CSP (`script-src 'self'`…) và header chống nhúng khung cho mọi file tĩnh, gồm cả fallback SPA. Cloudflare không áp file này cho phản hồi của Worker, nên `/go/*` tự đặt header.
 
 ## 5. Mô hình dữ liệu (D1)
 
@@ -262,17 +301,17 @@ Không dùng GitHub Actions để sao lưu (điều khoản coi là vùng xám).
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `user`, `session`, `account`, `verification` | do Better Auth sinh                                                                                                                                                                           | Chỉ một user (chủ sở hữu)                                            |
 | `pages`                                      | `slug` PK, `title`, `type`, `project`, `customer`, `status`, `summary`, `tags` (JSON), `applies_to`, `verified_at`, `search_text`, `entry`, `spa`, `sync`, `current_version_id`, `updated_at` | Phản chiếu `page.json`                                               |
-| `page_access`                                | `slug` PK, `visibility` (`private`/`password`/`link`/`public`), `password_hash`, `password_salt`, `cred_version`, `updated_at`                                                                | Không bao giờ vào Git; mặc định `private`; không có hàng = `private` |
+| `page_access`                                | `slug` PK, `visibility` (`private`/`password`/`link`/`public`/`gone`), `password_hash`, `password_salt`, `cred_version`, `updated_at`                                                       | Hash, salt và `cred_version` không bao giờ vào Git; mức truy cập có trong `access.json` của repo sao lưu (D-68); mặc định `private`; không có hàng = `private`; `gone` = đã gỡ, không ai xem được, đặt trở lại về `private` (D-55) |
 | `page_versions`                              | `id`, `slug`, `commit_sha`, `tree_sha`, `message`, `source`, `deploy_status`, `deployment_id`, `deploy_url`, `file_count`, `total_bytes`, `created_at`                                        |                                                                      |
 | `share_links`                                | `id`, `slug`, `token_hash`, `label`, `expires_at`, `revoked_at`, `last_used_at`, `use_count`                                                                                                  | Token chỉ hiện một lần                                               |
 | `used_grants`                                | `jti` PK, `expires_at`                                                                                                                                                                        | Chống dùng lại vé                                                    |
-| `rate_limits`                                | `key` PK, `window_start`, `count`                                                                                                                                                             | Thử mật khẩu: 5 lần/15 phút mỗi (slug, IP); 50 lần/giờ mỗi slug      |
-| `access_log`                                 | `id`, `slug`, `at`, `kind` (`owner`/`password`/`link`/`denied`), `ip_hash` (HMAC có khoá), `path` (không có query)                                                                            | Giữ 180 ngày                                                         |
-| `api_tokens`                                 | `id`, `name`, `token_hash`, `scopes` (JSON), `last_used_at`, `revoked_at`                                                                                                                     | Scope: `pages:write`, `deploys:report`, `sync:import`, `backup:read` |
-| `sync_snapshots`                             | `id`, `upload_id` (unique theo slug), `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at` (giờ máy khách), `received_at`, `completed_at`, `backed_up_at`       | Chỉ bản có `completed_at` mới được tính là snapshot                  |
-| `sync_chunks`                                | `snapshot_id`, `idx`, `data` (TEXT ≤ 1,9 MB)                                                                                                                                                  |                                                                      |
+| `rate_limits`                                | `key` PK, `window_start`, `count`                                                                                                                                                             | Thử mật khẩu: khoá `login:<slug>:<ip_hash>` 5 lần/15 phút (IPv4, hoặc /64 của IPv6); `login:<slug>` 50 lần/giờ (D-61). Trần đồng bộ trong ngày: khoá `sync:day` (D-65) |
+| `access_log`                                 | `id`, `slug`, `at`, `kind` (`owner`/`password`/`link`/`denied`), `ip_hash` (HMAC có khoá), `path` (không có query)                                                                            | Giữ 180 ngày; hàng `denied` giữ 14 ngày, có trần ghi (D-64)          |
+| `api_tokens`                                 | `id`, `name`, `token_hash`, `scopes` (JSON), `last_used_at`, `revoked_at`                                                                                                                     | Scope: `pages:write`, `deploys:report`, `sync:import`, `backup:read`; bảng route cho phép ở `TOKEN_ROUTES`; `last_used_at` ghi tối đa một lần mỗi giờ (D-56) |
+| `sync_snapshots`                             | `id`, `upload_id` (unique theo slug), `slug`, `device_id`, `base_version`, `size`, `checksum`, `chunk_count`, `created_at` (giờ máy khách), `received_at`, `completed_at`, `backed_up_at`       | Chỉ bản có `completed_at` mới được tính là snapshot; lượt dở dang quá 1 giờ bị cron xoá (D-65) |
+| `sync_chunks`                                | `snapshot_id`, `idx`, `data` (TEXT ≤ 250.000 byte)                                                                                                                                             |                                                                      |
 | `webhook_deliveries`                         | `delivery_id` PK (chữ ký hex của body), `event`, `received_at`, `status` (`done`/`failed`)                                                                                                      | Idempotent; chỉ lần `failed` mới chạy lại (D-48)                     |
-| `kv_cache`                                   | `key` PK, `value`, `expires_at`                                                                                                                                                               | Token cài đặt GitHub App (khoá `github:installation-token:<appId>:<installationId>`, giá trị `{token, expiresAt}` mã hoá AES-GCM, D-44), con trỏ cron; `expires_at` NULL = không hết hạn |
+| `kv_cache`                                   | `key` PK, `value`, `expires_at`                                                                                                                                                               | Token cài đặt GitHub App (khoá `github:installation-token:<appId>:<installationId>`, giá trị `{token, expiresAt}` mã hoá AES-GCM, D-44), con trỏ đối soát, `backup:progress` (tiến độ chép, hạn 3 ngày; gate đọc để không tỉa bản đang chép), `backup:page:<slug>` (`{begunAt, doneAt}`, xoá cùng dữ liệu của trang); `expires_at` NULL = không hết hạn |
 
 **Quy ước** (D-41; mã ở `packages/db/src/schema.ts`, SQL ở `packages/db/migrations/0000_schema_v1.sql`):
 
@@ -293,15 +332,17 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 
 - **Cô lập:** hub (`*.workers.dev`) và trang (`*.pages.dev`) khác site; mỗi trang khác origin. Tài khoản Cloudflare chỉ dùng cho docs-hub, không deploy Worker lạ cùng subdomain `workers.dev`.
 - **Hub (D-47):** Better Auth (GitHub OAuth qua GitHub App), chỉ chấp nhận `OWNER_GITHUB_ID` (kiểm lúc đăng nhập và ở mỗi request); mọi `/api/*` cần phiên trừ `GET /api/health`, 3 endpoint đăng nhập (`/api/auth/sign-in/social`, `/api/auth/callback/github`, `/api/auth/sign-out`) và `POST /api/github/webhook` (tự xác thực bằng chữ ký HMAC, D-48), các endpoint Better Auth khác trả 404; request thay đổi dữ liệu phải có `Origin` của hub; cookie `__Secure-better-auth.session_token`, `Secure; HttpOnly; SameSite=Lax`, phiên 7 ngày, không cookie cache; không lưu token OAuth; không đăng nhập bằng ID token; phản hồi `/api/*` có `Cache-Control: no-store`; log không ghi tham số truy vấn D1.
+- **Token API (D-56):** request có `Authorization: Bearer dhp_…` chỉ được xét bằng token (không dùng cookie, không cần `Origin`) và chỉ tới được các route trong `TOKEN_ROUTES` với đúng scope; route không có trong bảng trả 403 cho mọi token. `/go/*` nằm ngoài `/api/*` và tự kiểm phiên.
+- **CLI và MCP (D-58):** token không nhận trên dòng lệnh, không in ra; nội dung file trả cho trợ lý AI nằm trong khung có thẻ ngẫu nhiên và được ghi rõ là dữ liệu không tin cậy; hai công cụ ghi khai `destructiveHint`. Ba cờ của `publish_page` và `restore_version` mang đúng điều người dùng đồng ý: mức truy cập, số file sẽ mất, đường dẫn các file có khoá; giá trị khác thực tế thì bị từ chối. `check_publish` chỉ đọc, trả `needs` là các cờ cần hỏi người dùng (D-69). MCP chạy với quyền đọc file của người dùng, nên lớp chặn cuối là người dùng duyệt từng lần gọi `publish_page`.
 - **Gate:** cookie `__Host-` riêng từng origin, ký HMAC, có `cred_version`; vé từ hub sống 60 s, dùng một lần; token chia sẻ chỉ lưu hash SHA-256; giới hạn thử mật khẩu; fail closed.
-- **Secret:** không bao giờ nằm trong Git. Worker/Pages secret qua `wrangler secret`; Actions secret trong repo; máy local dùng `.dev.vars` và `.env` (gitignore, có bản `.example`).
+- **Secret:** không bao giờ nằm trong Git. Secret production đặt bằng `npm run setup -- secrets`, không đặt tay, vì `GRANT_SECRET`, `PASSWORD_PEPPER`, `COOKIE_SECRET` phải giống nhau ở nhiều nơi. Chạy lại không thay secret đang dùng; `npm run setup -- rotate <TÊN>` thay ở mọi nơi. Lộ `GRANT_SECRET` thì thay cả `COOKIE_SECRET`; lộ `CLOUDFLARE_API_TOKEN` thì thay cả ba (D-71, `docs/SETUP.md`). Actions secret trong repo; máy local dùng `.dev.vars` và `.env` (gitignore, có bản `.example`).
 - **Repo công khai:** không chứa tên khách, địa chỉ trang cũ, IP, dữ liệu cá nhân; GitHub secret scanning + push protection, CodeQL, Dependabot, dependency review.
 
 | Nơi lưu                                       | Secret                                                                                                                                                                                                      |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker hub                                    | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (origin hub), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` (≥ 32 ký tự), `GITHUB_CONTENT_REPO` (`owner/tên`, không bí mật nhưng để ngoài repo công khai), `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` |
-| Pages project                                 | `GRANT_SECRET`, `COOKIE_SECRET`, `PASSWORD_PEPPER`, `HUB_URL`                                                                                                                                               |
-| `docs-hub` Actions (environment `production`) | `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1: Edit), `CLOUDFLARE_ACCOUNT_ID`                                                                                                                                 |
+| Worker hub                                    | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (origin hub), `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8), `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` (≥ 32 ký tự), `GITHUB_CONTENT_REPO` và `GITHUB_BACKUP_REPO` (`owner/tên`, không bí mật nhưng để ngoài repo công khai; thiếu repo sao lưu thì cron bỏ qua bước chép), `OWNER_GITHUB_ID`, `GRANT_SECRET`, `PASSWORD_PEPPER` (mỗi cái ≥ 32 ký tự, cùng giá trị với Pages project), `PAGES_HOST` (`<pages-project>.pages.dev`, không bí mật) |
+| Pages project (đặt cho **cả** preview lẫn production: trang là branch alias, tức môi trường preview) | `GRANT_SECRET`, `COOKIE_SECRET`, `PASSWORD_PEPPER`, `HUB_URL`. Secret gắn với từng bản deploy: sau khi đổi vì bị lộ phải deploy lại mọi trang và xoá bản deploy cũ (D-61) |
+| `docs-hub` Actions (environment `production`; chưa cần khi chưa có `deploy.yml`) | `CLOUDFLARE_API_TOKEN` (Workers Scripts, D1: Edit), `CLOUDFLARE_ACCOUNT_ID`                                                                                                                                 |
 | `docs-hub-content` Actions                    | `CLOUDFLARE_API_TOKEN` (Pages: Edit), `CLOUDFLARE_ACCOUNT_ID`, `HUB_URL`, `HUB_DEPLOY_TOKEN`                                                                                                                |
 | Repo app riêng                                | `DOCS_HUB_APP_ID`, `DOCS_HUB_APP_PRIVATE_KEY`                                                                                                                                                               |
 
@@ -310,9 +351,9 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 | Tài nguyên                | Hạn mức                                                                    | Cách giữ trong hạn mức                                                                                                     |
 | ------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Workers + Pages Functions | 100.000 request/ngày (cả tài khoản), reset 07:00 giờ VN                    | 1 người dùng; file tĩnh của hub không tính                                                                                 |
-| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần; đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44, D-47), production ở T3.7; callback đăng nhập là đường nặng nhất (D-47); webhook ghi D1 bằng số câu lệnh cố định, tối đa 10 trang mỗi lượt, body ≤ 512 KiB (D-48) |
+| CPU                       | 10 ms/request                                                              | Giải nén, diff, định dạng làm trên trình duyệt; chèn script lúc deploy; Worker chỉ chuyển tiếp luồng; cron xử lý từng phần (sao lưu: một hàng ≤ 250.000 byte mỗi lượt); đo local bằng `npm run measure:cpu -w @docs-hub/hub` (D-44, D-47), production ở T3.7; callback đăng nhập là đường nặng nhất (D-47); webhook ghi D1 bằng số câu lệnh cố định, tối đa 10 trang mỗi lượt, body ≤ 512 KiB (D-48) |
 | Subrequest                | 50 fetch/lần gọi; 1.000 tới D1                                             | Commit nhiều file bằng một tree; blob tải lên từng request                                                                 |
-| D1                        | 5 GB, 500 MB/DB, 100.000 dòng ghi/ngày, 2 MB/dòng, 50 truy vấn/lần gọi     | Chunk snapshot; `db.batch()`                                                                                               |
+| D1                        | 5 GB, 500 MB/DB, 100.000 dòng ghi/ngày, 2 MB/dòng, 50 truy vấn/lần gọi     | Chunk snapshot; `db.batch()`; trần ghi mỗi ngày cho log từ chối và đồng bộ (bảng ở D-64)                                   |
 | Pages                     | 20.000 file/deploy, 25 MiB/file; giữ deploy 30 ngày (trừ 100 bản mới nhất) | Kiểm tra trước khi đăng; lịch sử thật ở Git                                                                                |
 | GitHub Actions            | repo public: không giới hạn; repo private: 12 USD/tháng dùng chung         | Deploy trang trên `ubuntu-slim` (~1 phút)                                                                                  |
 | GitHub API                | 5.000 request/giờ cho App; 80 request tạo nội dung/phút                    | Gom file vào một commit                                                                                                    |
@@ -328,12 +369,14 @@ Mật khẩu trang: hub sinh ngẫu nhiên 12 ký tự từ bảng 32 ký tự d
 
 Đăng nhập trên local: `.dev.vars` có `BETTER_AUTH_URL=http://localhost:5173` và client ID/secret của GitHub App (App khai thêm callback `http://localhost:5173/api/auth/callback/github`). Test Worker dùng giá trị giả trong `apps/hub/vitest.config.ts`, không đọc `.dev.vars`.
 
-Không có staging. Thay đổi hub được kiểm tra bằng CI và e2e trên local trước khi merge.
+Cài đặt production từng bước: [SETUP.md](SETUP.md).
+
+Không có staging. Thay đổi hub được kiểm tra bằng CI và e2e trên local trước khi merge. `npm run demo` (cổng 5186, đổi bằng `-- --port <cổng>`) chạy cả sản phẩm trên máy với GitHub và deploy giả, 6 trang mẫu bịa, không cần secret hay mạng, không đọc `.dev.vars` (D-63); dữ liệu ở `apps/hub/.wrangler/demo/<cổng>` và làm lại mỗi lần chạy. `e2e/fullstack.spec.ts` chạy trên chính bản này (cổng `E2E_FULLSTACK_PORT`, mặc định 5187). Project Playwright `pwa` chạy `e2e/pwa.spec.ts` trên bản build qua `vite preview` (cổng `E2E_PWA_PORT`, mặc định 5181); `pixel` và `iphone` chạy các spec còn lại trên dev server. E2e của gate (`e2e/gate/server.ts`) chạy `wrangler pages dev` qua `http://127.0.0.1`, mỗi trang một tiến trình, cổng `E2E_GATE_PORT` (mặc định 5182) và 4 cổng kế tiếp. `apps/hub/worker/gate-flow.test.ts` chạy hub thật và gate thật trên cùng một D1.
 
 **CI/CD repo `docs-hub`:**
 
-- `ci.yml` (PR và push `main`): `npm run lint`, `typecheck`, `test`, `build`, `test:e2e`; trace Playwright chỉ lưu khi lỗi, giữ 3 ngày; `concurrency` huỷ lượt cũ.
-- `deploy.yml` (push `main` sau khi CI xanh, environment `production`): ghi lại bookmark Time Travel → `wrangler d1 migrations apply --remote` → `wrangler deploy`.
+- `ci.yml` (PR và push `main`): `npm run lint`, `typecheck`, `test`, `build`, `test:e2e`. E2e chia thành 4 job chạy cùng lúc (`--shard`), job `e2e` chỉ xanh khi cả 4 xanh; ruleset của `main` bắt buộc đúng hai tên `verify` và `e2e`. Trace Playwright chỉ lưu khi lỗi, giữ 3 ngày; `concurrency` huỷ lượt cũ.
+- Deploy hub: chưa có workflow. Dự kiến ở T2.9 là `deploy.yml` (push `main` sau khi CI xanh, environment `production`): ghi lại bookmark Time Travel → `wrangler d1 migrations apply --remote` → `wrangler deploy`.
 - Thay đổi `apps/gate`: tạo tag `gate-vX.Y.Z`; cập nhật `.docs-hub/gate-ref` trong repo nội dung (PR) → deploy lại toàn bộ trang.
 - Bảo vệ `main`: bắt buộc PR, CI xanh, cấm force push, squash merge.
 

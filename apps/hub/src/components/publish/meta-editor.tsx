@@ -1,0 +1,248 @@
+import {
+  type CatalogPage,
+  checkSiteFiles,
+  type PageMeta,
+  type PageMetaResponse,
+  type SiteProblemCode,
+  siteProblemMessage,
+} from '@docs-hub/shared'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { ErrorAlert } from '@/components/error-alert'
+import { Button } from '@/components/ui/button'
+import { pagesQuery } from '@/lib/api'
+import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
+import { clearDraft, loadDraft, metaDraftKey, saveDraft } from '@/lib/draft-store'
+import {
+  customerChanged,
+  draftOf,
+  type FieldErrors,
+  META_FIELD_LABELS,
+  type MetaField,
+  parseDraft,
+  rebaseDraft,
+  sameDraft,
+} from '@/lib/meta-form'
+import { errorCode, errorMessage, failureMessage } from '@/lib/publish-errors'
+import { entryOptions } from '@/lib/site-files'
+import { catalogValues, conflictText } from './catalog-values'
+import { MetaFields } from './meta-fields'
+
+interface EditorProps {
+  page: CatalogPage
+  /** `commit` is the version that has to be deployed now, when it is known and visitors get it. */
+  onSaved: (message: string, commit?: string) => void
+  onCancel: () => void
+}
+
+/** Edits page.json in place: reads it from the content repo first, because the catalog can be a few seconds behind. */
+export function MetaEditor(props: EditorProps) {
+  const meta = useQuery(pageMetaQuery(props.page.slug))
+  if (meta.data) return <MetaForm {...props} initialBase={meta.data} />
+  if (meta.isError) {
+    return (
+      <div>
+        <ErrorAlert message={errorMessage(errorCode(meta.error))} />
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            className="h-11 px-4"
+            disabled={meta.isFetching}
+            onClick={() => void meta.refetch()}
+          >
+            Thử lại
+          </Button>
+          <Button variant="ghost" className="h-11 px-4" onClick={props.onCancel}>
+            Đóng
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div aria-busy="true" className="h-40 animate-pulse rounded-2xl bg-muted motion-reduce:animate-none">
+      <span className="sr-only">Đang tải thông tin mô tả…</span>
+    </div>
+  )
+}
+
+/** Site rules that a change of page.json alone can break, and the field to fix. */
+const PROBLEM_FIELDS: Partial<Record<SiteProblemCode, MetaField>> = {
+  entry_missing: 'entry',
+  spa_entry: 'spa',
+  spa_not_found_page: 'spa',
+  sync_service_worker: 'sync',
+}
+
+function saveFailure(error: unknown, maybeSaved: boolean): string {
+  const code = errorCode(error)
+  if (code === 'commit_unknown') {
+    return 'Mất kết nối hoặc GitHub gặp lỗi đúng lúc lưu nên chưa rõ đã lưu hay chưa. Hãy tải bản mới nhất để kiểm tra.'
+  }
+  // "Changed" by the owner's own earlier attempt.
+  if (code === 'page_changed' && maybeSaved) {
+    return 'Lần lưu trước nhiều khả năng đã xong. Hãy tải bản mới nhất để kiểm tra.'
+  }
+  return failureMessage(error)
+}
+
+function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { initialBase: PageMetaResponse }) {
+  const { slug } = page
+  const gone = page.visibility === 'gone'
+  const queryClient = useQueryClient()
+  const pages = useQuery(pagesQuery).data?.pages
+  const key = metaDraftKey(slug)
+  const [base, setBase] = useState(initialBase)
+  const saved = useMemo(() => draftOf(base.meta), [base])
+  const [draft, setDraft] = useState(() => {
+    const stored = loadDraft(key)
+    return stored ? rebaseDraft(stored.draft, stored.saved, saved).draft : saved
+  })
+  const [attempts, setAttempts] = useState(0)
+  const [reloadNote, setReloadNote] = useState<string | null>(null)
+  const files = useQuery(pageFilesQuery(slug, base.commit)).data ?? null
+
+  useEffect(() => {
+    if (sameDraft(draft, saved)) clearDraft(key)
+    else saveDraft(key, { draft, saved })
+  }, [draft, saved, key])
+
+  const parsed = useMemo(() => parseDraft(draft, base.meta), [draft, base])
+  // Only what this change breaks: a page pushed from a computer may have more files than the hub publishes.
+  const siteErrors = useMemo(() => {
+    const errors: FieldErrors = {}
+    const { entry, spa, sync } = draft
+    if (!files || (entry === saved.entry && spa === saved.spa && sync === saved.sync)) return errors
+    for (const problem of checkSiteFiles(files, { entry, spa, sync })) {
+      const field = PROBLEM_FIELDS[problem.code]
+      if (field) errors[field] ??= siteProblemMessage(problem)
+    }
+    return errors
+  }, [draft, files, saved])
+  const errors: FieldErrors = { ...siteErrors, ...parsed.errors }
+  const invalid = Object.keys(errors) as MetaField[]
+
+  /** The version whose change got no clear answer: it may have been saved. */
+  const [unclearTree, setUnclearTree] = useState<string | null>(null)
+  const maybeSaved = unclearTree === base.tree
+
+  const finish = (meta: PageMeta, commit?: string) => {
+    clearDraft(key)
+    showMetaInCatalog(queryClient, slug, meta)
+    if (gone) return onSaved('Đã lưu. Trang vẫn ở trạng thái Đã gỡ.')
+    const reset = customerChanged(draft, base.meta)
+    if (reset) return onSaved('Đã lưu. Quyền truy cập của trang về Riêng tư; hãy đặt lại nếu cần.', commit)
+    onSaved(commit ? 'Đã lưu.' : 'Đã lưu. Trang cập nhật sau ít phút.', commit)
+  }
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!parsed.meta) throw new Error('Invalid metadata')
+      const { commit } = await updatePageMeta(slug, parsed.meta, base.tree)
+      return { meta: parsed.meta, commit }
+    },
+    onSuccess: ({ meta, commit }) => finish(meta, commit),
+    onError: (error) => {
+      if (errorCode(error) === 'commit_unknown') setUnclearTree(base.tree)
+    },
+  })
+  const code = save.isError ? errorCode(save.error) : null
+  const outdated = code === 'page_changed' || code === 'commit_unknown'
+
+  const reload = useMutation({
+    mutationFn: () => fetchPageMeta(slug),
+    onSuccess: (latest) => {
+      // As it is written to page.json, without the spaces around it.
+      const wanted = parseDraft(draft, latest.meta).meta
+      if (maybeSaved && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) return finish(latest.meta)
+      const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
+      setBase(latest)
+      setDraft(rebased.draft)
+      setReloadNote(
+        `Đã tải bản mới nhất và giữ phần bạn đang gõ. Kiểm tra lại rồi lưu.${conflictText(rebased.conflicts)}`,
+      )
+      save.reset()
+    },
+  })
+
+  const form = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    if (attempts > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+  }, [attempts])
+  // The editor replaced the button that opened it.
+  useEffect(() => form.current?.querySelector<HTMLElement>('input')?.focus(), [])
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (save.isPending) return
+    if (invalid.length > 0) {
+      setAttempts((count) => count + 1)
+      return
+    }
+    // Nothing to commit.
+    if (sameDraft(draft, saved)) return onCancel()
+    setReloadNote(null)
+    reload.reset()
+    save.mutate()
+  }
+
+  const { projects, customers } = useMemo(() => catalogValues(pages ?? []), [pages])
+  return (
+    <form ref={form} noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-4">
+      <fieldset disabled={save.isPending} className="min-w-0">
+        <legend className="sr-only">Sửa thông tin mô tả</legend>
+        <MetaFields
+          draft={draft}
+          onChange={(changes) => setDraft((current) => ({ ...current, ...changes }))}
+          errors={attempts > 0 ? errors : siteErrors}
+          saved={base.meta}
+          gone={gone}
+          projects={projects}
+          customers={customers}
+          entries={files && entryOptions(files.map((file) => file.path))}
+          unfolded
+        />
+      </fieldset>
+      <p role="status" className="text-sm empty:sr-only">
+        {reloadNote}
+      </p>
+      <ErrorAlert
+        message={
+          reload.isError
+            ? errorMessage(errorCode(reload.error))
+            : save.isError
+              ? saveFailure(save.error, maybeSaved)
+              : attempts > 0 && invalid.length > 0
+                ? `Cần sửa trước khi lưu: ${invalid.map((field) => META_FIELD_LABELS[field]).join(', ')}.`
+                : null
+        }
+        className="empty:sr-only"
+      />
+      {outdated && (
+        <Button
+          variant="outline"
+          className="h-11 self-start px-4"
+          disabled={reload.isPending}
+          onClick={() => reload.mutate()}
+        >
+          Tải bản mới nhất, giữ phần đang gõ
+        </Button>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" className="h-11 px-5" disabled={save.isPending}>
+          {save.isPending ? 'Đang lưu…' : 'Lưu thông tin'}
+        </Button>
+        <Button
+          variant="ghost"
+          className="h-11 px-4"
+          disabled={save.isPending}
+          onClick={() => {
+            clearDraft(key)
+            onCancel()
+          }}
+        >
+          Bỏ thay đổi
+        </Button>
+      </div>
+    </form>
+  )
+}

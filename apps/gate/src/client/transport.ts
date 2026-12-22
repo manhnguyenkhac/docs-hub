@@ -1,10 +1,13 @@
-// HTTP side of sync.js: the state check and the chunked snapshot upload (docs/ARCHITECTURE.md §4.6).
+// HTTP side of sync.js: the state check and the chunked snapshot upload and download (docs/ARCHITECTURE.md §4.6).
 // No zod here (D-45): responses are checked by hand so the injected script stays small and CSP-friendly.
 import {
   SYNC_DEVICE_ID_PATTERN,
   SYNC_DISABLED_STATUSES,
+  SYNC_KEEP_SNAPSHOTS,
   SYNC_KEEPALIVE_MAX_BYTES,
   SYNC_MARKER_HEADER,
+  SYNC_MAX_CHUNKS,
+  SYNC_MAX_PAYLOAD_BYTES,
   SYNC_META_HEADER,
   SYNC_SNAPSHOT_PATH,
   SYNC_STATE_PATH,
@@ -12,52 +15,93 @@ import {
   type SyncSnapshotInfo,
   type SyncUploadMeta,
 } from '../sync-protocol'
-import type { PreparedSnapshot } from './payload'
+import { isRecord } from './codec'
+import { joinChunks, type PreparedSnapshot, sha256Hex } from './payload'
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface SyncState {
   enabled: boolean
+  /** How far the gate's clock is ahead of this device's, milliseconds; 0 when they can agree. */
+  skew: number
+  /** The page's screen in the hub; null when the gate did not say where the hub is. */
+  hubPage: string | null
   latest: SyncSnapshotInfo | null
+  history: SyncSnapshotInfo[]
 }
 
 export type UploadResult =
-  | { ok: true; id: number; duplicate: boolean }
-  | { ok: false; status: number; disable: boolean }
+  /** `previous`: the page's latest snapshot before this one; null when there was none or nothing new was stored. */
+  | { ok: true; id: number; duplicate: boolean; previous: SyncSnapshotInfo | null }
+  /** `retryAfterMs`: how long the gate takes no more uploads (429). */
+  | { ok: false; status: number; disable: boolean; retryAfterMs?: number }
+
+/** After a 429 that does not say how long to wait. */
+const RETRY_AFTER_DEFAULT_MS = 60_000
 
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** Strict check of the GET /__hub/sync/state body; null when it does not match the contract. */
-export function parseSyncState(json: unknown): SyncState | null {
-  if (!isRecord(json) || json.v !== 1 || typeof json.enabled !== 'boolean') return null
-  const latest = json.latest
-  if (latest === null) return { enabled: json.enabled, latest: null }
+const isCount = (value: unknown, max: number): value is number => isId(value) && value <= max
+
+/** Strict check of one SyncSnapshotInfo; null when it does not match the contract. */
+function parseSnapshotInfo(value: unknown): SyncSnapshotInfo | null {
   if (
-    !isRecord(latest) ||
-    !isId(latest.id) ||
-    !nonEmpty(latest.checksum) ||
-    typeof latest.deviceId !== 'string' ||
-    !SYNC_DEVICE_ID_PATTERN.test(latest.deviceId) ||
-    typeof latest.createdAt !== 'number' ||
-    !Number.isFinite(latest.createdAt) ||
-    typeof latest.size !== 'number' ||
-    !Number.isFinite(latest.size) ||
-    latest.size < 0
+    !isRecord(value) ||
+    !isId(value.id) ||
+    !nonEmpty(value.checksum) ||
+    typeof value.deviceId !== 'string' ||
+    !SYNC_DEVICE_ID_PATTERN.test(value.deviceId) ||
+    typeof value.createdAt !== 'number' ||
+    !Number.isFinite(value.createdAt) ||
+    !isCount(value.size, SYNC_MAX_PAYLOAD_BYTES) ||
+    !isCount(value.chunks, SYNC_MAX_CHUNKS) ||
+    !(value.baseVersion === null || isId(value.baseVersion))
   ) {
     return null
   }
+  const { id, createdAt, checksum, size, chunks, deviceId, baseVersion } = value
+  return { id, createdAt, checksum, size, chunks, deviceId, baseVersion }
+}
+
+/** `<hub origin>/pages/<slug>`, or null: a notice without a link is better than a link to somewhere else. */
+export function hubPageUrl(hubUrl: unknown, slug: unknown): string | null {
+  if (!nonEmpty(hubUrl) || !nonEmpty(slug)) return null
+  try {
+    const url = new URL(hubUrl)
+    const trusted = url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost')
+    return trusted && url.origin === hubUrl ? `${hubUrl}/pages/${encodeURIComponent(slug)}` : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The gate read its clock between our question and its answer. Only a time outside that window proves that the clocks
+ * differ: taking the delay of a slow network for a wrong clock would swap the order of changes on two devices.
+ */
+export function clockSkew(gateNow: number, sent: number, received: number): number {
+  return gateNow < sent ? gateNow - sent : Math.max(gateNow - received, 0)
+}
+
+/**
+ * Strict check of the GET /__hub/sync/state body; null when it does not match the contract. `sent` and `received`: when
+ * the request left and the answer arrived, on this device's clock.
+ */
+export function parseSyncState(json: unknown, sent: number, received: number): SyncState | null {
+  if (!isRecord(json) || json.v !== 1 || typeof json.enabled !== 'boolean') return null
+  if (!json.enabled) return { enabled: false, skew: 0, hubPage: null, latest: null, history: [] }
+  const { now, history } = json
+  if (!isId(now) || !Array.isArray(history) || history.length > SYNC_KEEP_SNAPSHOTS + 1) return null
+  const infos = history.map(parseSnapshotInfo)
+  const latest = json.latest === null ? null : parseSnapshotInfo(json.latest)
+  if (infos.includes(null) || (json.latest !== null && !latest)) return null
   return {
-    enabled: json.enabled,
-    latest: {
-      id: latest.id,
-      createdAt: latest.createdAt,
-      checksum: latest.checksum,
-      size: latest.size,
-      deviceId: latest.deviceId,
-    },
+    enabled: true,
+    skew: clockSkew(now, sent, received),
+    hubPage: hubPageUrl(json.hubUrl, json.slug),
+    latest,
+    history: infos as SyncSnapshotInfo[],
   }
 }
 
@@ -72,8 +116,9 @@ export function isRetryableStatus(status: number): boolean {
 
 export async function fetchSyncState(fetchFn: FetchFn = fetch): Promise<{ status: number; state: SyncState | null }> {
   let response: Response
+  const sent = Date.now()
   try {
-    response = await fetchFn(`${SYNC_STATE_PATH}?t=${Date.now()}`, {
+    response = await fetchFn(`${SYNC_STATE_PATH}?t=${sent}`, {
       method: 'GET',
       headers: { [SYNC_MARKER_HEADER]: '1' },
       cache: 'no-store',
@@ -83,11 +128,32 @@ export async function fetchSyncState(fetchFn: FetchFn = fetch): Promise<{ status
     return { status: 0, state: null }
   }
   if (!response.ok) return { status: response.status, state: null }
+  const received = Date.now()
   try {
-    return { status: response.status, state: parseSyncState(await response.json()) }
+    return { status: response.status, state: parseSyncState(await response.json(), sent, received) }
   } catch {
     return { status: response.status, state: null }
   }
+}
+
+/** Downloads a snapshot; rejects unless every chunk arrived and the whole matches its size and checksum. */
+export async function downloadSnapshot(fetchFn: FetchFn, info: SyncSnapshotInfo): Promise<Uint8Array[]> {
+  const chunks = await Promise.all(
+    Array.from({ length: info.chunks }, async (_, idx) => {
+      const response = await fetchFn(`${SYNC_SNAPSHOT_PATH}?id=${info.id}&idx=${idx}`, {
+        headers: { [SYNC_MARKER_HEADER]: '1' },
+        cache: 'no-store',
+        credentials: 'same-origin',
+      })
+      if (response.status !== 200) throw new Error(`snapshot download failed (${response.status})`)
+      return new Uint8Array(await response.arrayBuffer())
+    }),
+  )
+  const bytes = joinChunks(chunks)
+  if (bytes.byteLength !== info.size || (await sha256Hex(bytes)) !== info.checksum) {
+    throw new Error('the downloaded snapshot does not match its checksum')
+  }
+  return chunks
 }
 
 /** keepalive survives page unload but is capped at 64 KiB per document, so only small one-chunk snapshots use it. */
@@ -153,10 +219,10 @@ export async function uploadSnapshot(
     }
     const last = idx === count - 1
     if (!last) {
-      if (response.status !== 202) return failure(response.status)
+      if (response.status !== 202) return failure(response)
       continue
     }
-    if (response.status !== 201 && response.status !== 200) return failure(response.status)
+    if (response.status !== 201 && response.status !== 200) return failure(response)
     let json: unknown
     try {
       json = await response.json()
@@ -164,12 +230,18 @@ export async function uploadSnapshot(
       return { ok: false, status: response.status, disable: false }
     }
     if (!isRecord(json) || json.v !== 1 || !isId(json.id)) return { ok: false, status: response.status, disable: false }
-    return { ok: true, id: json.id, duplicate: response.status === 200 && json.duplicate === true }
+    const duplicate = response.status === 200 && json.duplicate === true
+    const previous = duplicate || json.previous === null ? null : parseSnapshotInfo(json.previous)
+    if (!duplicate && json.previous !== null && !previous) return { ok: false, status: response.status, disable: false }
+    return { ok: true, id: json.id, duplicate, previous }
   }
   return { ok: false, status: 0, disable: false }
 }
 
 /** 401/403/404/405/410 turn sync off; other failures (400, 409, 413, 429, 5xx, …) are retried on the next trigger. */
-function failure(status: number): UploadResult {
-  return { ok: false, status, disable: (SYNC_DISABLED_STATUSES as readonly number[]).includes(status) }
+function failure({ status, headers }: Response): UploadResult {
+  const disable = (SYNC_DISABLED_STATUSES as readonly number[]).includes(status)
+  if (status !== 429) return { ok: false, status, disable }
+  const seconds = Number(headers.get('Retry-After'))
+  return { ok: false, status, disable, retryAfterMs: seconds > 0 ? seconds * 1_000 : RETRY_AFTER_DEFAULT_MS }
 }

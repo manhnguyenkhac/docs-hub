@@ -17,7 +17,7 @@ export {
   installationTokenCacheKey,
   TOKEN_REFRESH_MARGIN_MS,
 } from './app.ts'
-export { GitHubApiError, GitHubAppConfigError } from './errors.ts'
+export { GitHubApiError, GitHubAppConfigError, GitHubBusyError } from './errors.ts'
 
 // Secrets are read from env with zod rather than typed Env: worker-configuration.d.ts is
 // generated without secrets in CI (D-37).

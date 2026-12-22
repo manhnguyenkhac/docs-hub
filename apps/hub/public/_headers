@@ -1,0 +1,7 @@
+# Headers of the SPA's static files, including the index.html every client route falls back to (D-47). Cloudflare does
+# not apply them to Worker responses: /api/* and /go/* set their own.
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin

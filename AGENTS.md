@@ -13,6 +13,7 @@ Hono 4 API + React 19 SPA (Vite 8, TanStack Router/Query) on one Worker (`apps/h
 | Command                             | Use                                                                    |
 | ----------------------------------- | ---------------------------------------------------------------------- |
 | `npm run dev`                       | hub at http://localhost:5173 (SPA + `/api/*`)                          |
+| `npm run demo`                      | whole product at http://localhost:5186 with fake GitHub and invented data (D-63) |
 | `npm run db:migrate:local`          | apply D1 migrations to the local database (`apps/hub/.wrangler/state`) |
 | `npm run lint` / `npm run lint:fix` | Biome check / apply fixes                                              |
 | `npm run typecheck`                 | `wrangler types` + `tsc` in every workspace                            |

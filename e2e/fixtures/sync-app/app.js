@@ -1,4 +1,6 @@
-// Invented sample app for e2e/sync-client.spec.ts: keeps data in localStorage and IndexedDB (3 stores, version 2).
+// Invented sample app for the sync specs (e2e/sync-*.spec.ts): keeps data in localStorage and IndexedDB (3 stores,
+// version 2). With ?restless=1 it behaves as badly towards a restore as a real app can: it rewrites its data whenever it
+// starts, and while it is left it empties localStorage and saves the old data it still holds in memory.
 const statusEl = document.getElementById('status')
 const noteEl = document.getElementById('note')
 const saveEl = document.getElementById('save')
@@ -70,6 +72,22 @@ async function main() {
     await done(tx)
     statusEl.textContent = 'Đã lưu'
   })
+  if (new URLSearchParams(location.search).has('restless')) {
+    localStorage.setItem('sample:opened', String(Date.now()))
+    const tx = db.transaction('log', 'readwrite')
+    tx.objectStore('log').add({ at: new Date(), text: 'Mở trang' })
+    await done(tx)
+    const memory = { ...localStorage }
+    const saveAll = () => {
+      localStorage.clear()
+      Object.assign(localStorage, memory)
+    }
+    addEventListener('beforeunload', saveAll)
+    addEventListener('pagehide', saveAll)
+    addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveAll()
+    })
+  }
   statusEl.textContent = 'Sẵn sàng'
 }
 

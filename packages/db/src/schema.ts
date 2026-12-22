@@ -171,7 +171,10 @@ export const usedGrants = sqliteTable('used_grants', {
   expiresAt: instant('expires_at').notNull(),
 })
 
-/** Fixed-window counters, e.g. password attempts per (slug, IP hash). */
+/**
+ * Fixed-window counters, e.g. password attempts per (slug, IP hash). `sync:day` counts the chunks stored in a UTC day;
+ * the cron must keep a row for at least a day after `window_start`.
+ */
 export const rateLimits = sqliteTable('rate_limits', {
   key: text('key').primaryKey(),
   windowStart: instant('window_start').notNull(),
@@ -240,7 +243,7 @@ export const syncSnapshots = sqliteTable(
   ],
 )
 
-/** Payload of a snapshot, split on UTF-8 boundaries into chunks of at most 1.9 MB. */
+/** Payload of a snapshot, split on UTF-8 boundaries into chunks of at most 250,000 bytes (one gate request each). */
 export const syncChunks = sqliteTable(
   'sync_chunks',
   {

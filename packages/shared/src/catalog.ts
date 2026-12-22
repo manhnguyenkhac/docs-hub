@@ -19,7 +19,7 @@ export type CatalogQuery = z.infer<typeof CatalogQuerySchema>
  * Access level and deploy state as the catalog shows them. They mirror PAGE_VISIBILITIES and DEPLOY_STATUSES of
  * `@docs-hub/db` (which the SPA must not import); the Worker route checks at compile time that they stay equal.
  */
-export type CatalogVisibility = 'private' | 'password' | 'link' | 'public'
+export type CatalogVisibility = 'private' | 'password' | 'link' | 'public' | 'gone'
 export type CatalogDeployStatus = 'pending' | 'live' | 'failed'
 
 /** One catalog entry: page.json fields plus what D1 knows about the page. */

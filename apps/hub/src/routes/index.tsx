@@ -1,33 +1,31 @@
 import {
   type CatalogPage,
   type CatalogSearch,
+  formatDateTime,
   isStale,
   matchesSearch,
   PAGE_STATUSES,
   PAGE_TYPES,
   parseCatalogSearch,
+  STATUS_LABELS,
+  TYPE_LABELS,
 } from '@docs-hub/shared'
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
-import { LogOut, Search } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { cn } from 'cn'
+import { CloudOff, LogOut, Search, Settings, Upload } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { PageCard } from '@/components/page-card'
-import { Button } from '@/components/ui/button'
+import { Screen } from '@/components/screen'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { ApiError, meQuery, pagesQuery, signOut } from '@/lib/api'
-import { label, STATUS_LABELS, TYPE_LABELS } from '@/lib/catalog-labels'
+import { label } from '@/lib/catalog-labels'
+import { ensureOwner } from '@/lib/guard'
 
 export const Route = createFileRoute('/')({
   validateSearch: (search: Record<string, unknown>): CatalogSearch => parseCatalogSearch(search),
-  beforeLoad: async ({ context }) => {
-    try {
-      await context.queryClient.ensureQueryData(meQuery)
-    } catch (error) {
-      // Signed out (401) or sign-in not configured yet (503): the login page explains what to do.
-      if (error instanceof ApiError && (error.status === 401 || error.status === 503)) throw redirect({ to: '/login' })
-      throw error
-    }
-  },
+  beforeLoad: ({ context }) => ensureOwner(context.queryClient),
   component: CatalogScreen,
 })
 
@@ -97,7 +95,7 @@ function CatalogScreen() {
   const offline = pages.error instanceof TypeError || (pages.isError && !navigator.onLine)
 
   return (
-    <main className="mx-auto max-w-2xl pt-4 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(2.5rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]">
+    <Screen>
       <CatalogHeader />
       <search className="mt-4 block">
         <SearchBox value={query} onChange={setQuery} />
@@ -138,6 +136,7 @@ function CatalogScreen() {
             {all ? (filtered ? `${visible.length} / ${all.length} trang` : `${all.length} trang`) : ''}
           </p>
         </div>
+        <SavedCopyNotice savedAt={pages.data?.savedAt} />
         <CatalogBody
           state={
             pages.isPending || sessionEnded ? 'loading' : pages.isError ? (offline ? 'offline' : 'error') : 'ready'
@@ -158,12 +157,28 @@ function CatalogScreen() {
           </ul>
         </CatalogBody>
       </section>
-    </main>
+    </Screen>
+  )
+}
+
+/** Says that the list is the copy saved on this device; the live region stays so that it is announced when it appears. */
+function SavedCopyNotice({ savedAt }: { savedAt: number | undefined }) {
+  const [date, time] = savedAt === undefined ? [] : formatDateTime(savedAt).split(' ')
+  return (
+    <div role="status">
+      {savedAt !== undefined && (
+        <p className="mt-1 flex gap-2 rounded-lg bg-muted p-3 text-sm">
+          <CloudOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          Đang xem bản đã lưu lúc {time} {date}.
+        </p>
+      )}
+    </div>
   )
 }
 
 function CatalogHeader() {
-  const { data: me } = useSuspenseQuery(meQuery)
+  // No suspense: offline there is no answer, and the header must still show.
+  const { data: me } = useQuery(meQuery)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const leave = useMutation({
@@ -177,18 +192,33 @@ function CatalogHeader() {
 
   return (
     <header>
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">docs-hub</h1>
-        <Button
-          variant="outline"
-          className="h-11 px-4"
-          disabled={leave.isPending}
-          onClick={() => leave.mutate()}
-          title={me.name}
-        >
-          <LogOut aria-hidden="true" />
-          Đăng xuất
-        </Button>
+      {/* One line from 360 px on; on a narrower screen the buttons go under the title. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <h1 className="whitespace-nowrap font-semibold text-xl sm:text-2xl">docs-hub</h1>
+        <nav aria-label="Chính" className="flex items-center sm:gap-1">
+          <Link to="/publish" className={cn(buttonVariants(), 'h-11 px-3 sm:px-4')}>
+            <Upload aria-hidden="true" />
+            Đăng trang
+          </Link>
+          <Link
+            to="/settings"
+            aria-label="Cài đặt"
+            className={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'size-11')}
+          >
+            <Settings aria-hidden="true" />
+          </Link>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11"
+            aria-label="Đăng xuất"
+            disabled={leave.isPending}
+            onClick={() => leave.mutate()}
+            title={me && `Đăng xuất ${me.name}`}
+          >
+            <LogOut aria-hidden="true" />
+          </Button>
+        </nav>
       </div>
       <ErrorAlert
         message={leave.isError ? 'Không đăng xuất được. Vui lòng thử lại.' : null}

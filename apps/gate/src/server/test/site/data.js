@@ -1,0 +1,1 @@
+globalThis.protectedData = 'bí mật'

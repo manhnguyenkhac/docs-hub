@@ -35,6 +35,7 @@ Kiểm tra nhanh: mở http://localhost:5173 và http://localhost:5173/api/healt
 
 | Lệnh                | Việc                                                                      |
 | ------------------- | ------------------------------------------------------------------------- |
+| `npm run demo`      | Bản dùng thử đủ hub và gate ở http://localhost:5186, GitHub giả, dữ liệu bịa (D-63) |
 | `npm run lint`      | Biome: lint + kiểm tra format                                             |
 | `npm run format`    | Biome: format toàn repo                                                   |
 | `npm run typecheck` | Sinh type Worker (`wrangler types`) rồi chạy TypeScript cho mọi workspace |
@@ -51,6 +52,7 @@ apps/hub        Worker: Hono API (worker/) + React SPA (src/) phục vụ bằng
 apps/gate       Pages Functions: middleware phân quyền trước mọi file của trang; script trang sync.js (src/client)
 packages/shared Hằng số, schema và kiểu dùng chung
 packages/db     Schema Drizzle cho D1 và migration
+tools/setup     Cài đặt production: kiểm GitHub App, sinh và đặt secret, đọc lại Fail closed (docs/SETUP.md)
 tools/migrate   Công cụ di trú: tải bản đang chạy (snapshot), đối chiếu với bản deploy trên Vercel, server tĩnh, so sánh
 e2e/            Test Playwright
 docs/           PRD, ARCHITECTURE, DECISIONS, PLAN
@@ -58,12 +60,12 @@ docs/           PRD, ARCHITECTURE, DECISIONS, PLAN
 
 ## Deploy
 
-Chưa deploy. Hạ tầng (tài khoản Cloudflare, D1, Pages project, GitHub App) được tạo ở milestone M1 trong [docs/PLAN.md](docs/PLAN.md). Sau đó:
+Chưa deploy. Hướng dẫn cài đặt production từng bước (GitHub App, D1, Pages project, secret, deploy lần đầu): [docs/SETUP.md](docs/SETUP.md). Sau đó:
 
-- **Hub:** merge PR vào `main`; GitHub Actions áp migration D1 rồi chạy `wrangler deploy`. Deploy tay khi cần: `npm run deploy -w @docs-hub/hub`.
+- **Hub:** deploy tay bằng `npm run deploy -w @docs-hub/hub` sau khi áp migration D1. Chưa có workflow tự deploy khi merge.
 - **Trang:** push vào `main` của repo `docs-hub-content`; workflow `deploy-pages` deploy từng trang lên `<slug>.<pages-project>.pages.dev`.
 
-Secret production đặt bằng `npx wrangler secret put <TÊN>` (danh sách trong ARCHITECTURE §6), không bao giờ commit.
+Secret production đặt bằng `npm run setup -- secrets` (danh sách trong ARCHITECTURE §6), không bao giờ commit.
 
 ## Đóng góp
 

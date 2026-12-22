@@ -111,6 +111,8 @@ describe.runIf(existsSync(chromium.executablePath()))('comparePage', () => {
       seen.push(`${req.method} ${req.url}`)
       if (req.method === 'OPTIONS') return res.writeHead(405).end()
       const location = redirects[req.url ?? '']
+      // Slow hops: the loop is given up long after the page has loaded, as on a busy computer.
+      if (location === '/loop') return setTimeout(() => res.writeHead(302, { location }).end(), 100)
       if (location) return res.writeHead(req.url === '/save' ? 307 : 302, { location }).end()
       return res.writeHead(200, { 'content-type': 'text/plain' }).end('ok')
     })

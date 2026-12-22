@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   COMMIT_SHA_PATTERN,
+  isHiddenSiteName,
   isReservedSiteName,
   isSecretSiteName,
   isUnsafeSiteSegment,
@@ -44,6 +45,11 @@ describe('isSecretSiteName', () => {
     '.dev.vars',
     'id_rsa',
     'id_ed25519',
+    'server.pem',
+    'SERVER.KEY',
+    'cert.pfx',
+    'cert.p12',
+    '.pem',
   ])('flags %s', (name) => {
     expect(isSecretSiteName(name)).toBe(true)
   })
@@ -54,6 +60,20 @@ describe('isSecretSiteName', () => {
       expect(isSecretSiteName(name)).toBe(false)
     },
   )
+
+  it.each(['key.html', 'pem', 'keys', 'a.key.js', 'monkey'])('allows %s, which only mentions a key', (name) => {
+    expect(isSecretSiteName(name)).toBe(false)
+  })
+})
+
+describe('isHiddenSiteName', () => {
+  it.each(['.vscode', '.gitignore', '.env', '.cache', '.well-known.bak', '.nojekyll2'])('flags %s', (name) => {
+    expect(isHiddenSiteName(name)).toBe(true)
+  })
+
+  it.each(['.well-known', '.nojekyll', 'index.html', 'a.b', '_headers'])('allows %s', (name) => {
+    expect(isHiddenSiteName(name)).toBe(false)
+  })
 })
 
 describe('isUnsafeSiteSegment', () => {

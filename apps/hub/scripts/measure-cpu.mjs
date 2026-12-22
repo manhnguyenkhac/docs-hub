@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Measures the CPU time of the GitHub App client (T2.3, D-44) and the owner sign-in (T2.2, D-47) under `wrangler dev`.
+// Measures the CPU time of the GitHub App client (T2.3, D-44), the owner sign-in (T2.2, D-47), the push webhook (T2.4,
+// D-48) and publishing (T4.2) under `wrangler dev`.
 //
 // Local observability records cpu_time_ms = 0, so this script samples the Worker with the V8
 // CPU profiler through wrangler's inspector proxy instead. It starts the measurement Worker
@@ -7,7 +8,9 @@
 // prints the CPU per operation as a Markdown table. Exit code 1 when any scenario reaches 10 ms
 // of JS-attributed CPU per operation, or when the profiler captured nothing. Profiles are written to the OS temp folder; nothing is written into the repo.
 //
-// Usage: npm run measure:cpu -w @docs-hub/hub   (close any DevTools attached to wrangler first)
+// Usage: npm run measure:cpu -w @docs-hub/hub [-- <text in a scenario name>…]
+//   (close any DevTools attached to wrangler first; a busy machine multiplies every number, so compare the minimum, and
+//   the same run's api-me, with the numbers in docs/DECISIONS.md)
 
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -245,7 +248,11 @@ async function main() {
     }
 
     await post('/setup')
-    const scenarios = await (await fetch(`${base}/scenarios`)).json()
+    const wanted = process.argv.slice(2)
+    const scenarios = (await (await fetch(`${base}/scenarios`)).json()).filter(
+      (name) => wanted.length === 0 || wanted.some((text) => name.includes(text)),
+    )
+    if (scenarios.length === 0) throw new Error(`no scenario matches ${wanted.join(', ')}`)
     for (const name of ['token-memory-hit', 'request-warm', 'auth-get-session', 'api-me'])
       await post(`/scenario/${name}`)
 
@@ -264,8 +271,8 @@ async function main() {
     }
 
     const lines = [
-      `| scenario | max jsMs/op | median jsMs/op | max nonIdleMs/op | max wall ms/op |`,
-      '| --- | --- | --- | --- | --- |',
+      `| scenario | max jsMs/op | median jsMs/op | min jsMs/op | max nonIdleMs/op | max wall ms/op |`,
+      '| --- | --- | --- | --- | --- | --- |',
     ]
     let samples = 0
     let sampledUs = 0
@@ -279,7 +286,7 @@ async function main() {
         sampledUs += b.durationUs
       }
       lines.push(
-        `| ${name} | ${fmt(maxJs)}${flag} | ${fmt(median(js))} | ${fmt(Math.max(...batches.map((b) => b.nonIdleMs / REPEAT)))} | ${fmt(Math.max(...batches.map((b) => b.wallMs / REPEAT)))} |`,
+        `| ${name} | ${fmt(maxJs)}${flag} | ${fmt(median(js))} | ${fmt(Math.min(...js))} | ${fmt(Math.max(...batches.map((b) => b.nonIdleMs / REPEAT)))} | ${fmt(Math.max(...batches.map((b) => b.wallMs / REPEAT)))} |`,
       )
     }
     console.log(`Each scenario: ${BATCHES} requests x ${REPEAT} operations, CPU per operation.\n`)
@@ -287,9 +294,9 @@ async function main() {
     console.log(
       `\nEffective sampling interval: ${fmt(sampledUs / Math.max(samples, 1) / 1000)} ms (requested ${SAMPLING_INTERVAL_US} us)`,
     )
-    if (rows.find((row) => row.name === 'jwt-cold')?.batches.every((b) => b.jsSamples === 0) !== false) {
+    if (rows.every((row) => row.batches.every((b) => b.jsSamples === 0))) {
       failed = true
-      console.error('The profiler captured no JS samples for jwt-cold: it is not measuring anything.')
+      console.error('The profiler captured no JS samples: it is not measuring anything.')
     }
 
     console.log(

@@ -1,0 +1,63 @@
+# docs-hub CLI
+
+Đăng trang lên hub từ dòng lệnh, xem danh sách trang và phiên bản, khôi phục phiên bản cũ. Không có thư viện ngoài `zod`.
+
+## Cài đặt
+
+1. Trong repo này: `npm ci` (Node ≥ 22.22).
+2. Trong hub, mục **Cài đặt**, tạo token có quyền `pages:write`. Token chỉ hiện một lần.
+3. Đặt hai biến môi trường cho phiên terminal hiện tại. Token nhập qua dấu nhắc nên không hiện ra và không nằm trong lịch sử lệnh.
+
+   PowerShell:
+
+   ```powershell
+   $env:DOCS_HUB_URL = 'https://hub.example.com'
+   $env:DOCS_HUB_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'Token' -AsSecureString)).Password
+   ```
+
+   Bash:
+
+   ```bash
+   export DOCS_HUB_URL=https://hub.example.com
+   read -rs DOCS_HUB_TOKEN && export DOCS_HUB_TOKEN
+   ```
+
+`DOCS_HUB_URL` phải là `https://` (riêng `localhost` dùng được `http://`).
+
+## Dùng
+
+Trong repo này, sau `npm ci`:
+
+```bash
+npx --no -- docs-hub push ./dist --slug demo --dry-run                                             # chỉ kiểm tra, liệt kê file
+npx --no -- docs-hub push ./dist --slug demo --title "Trang thử" --type note --project "Dự án A"   # trang mới
+npx --no -- docs-hub push ./dist --slug demo --note "Sửa mục 3"                                    # phiên bản mới
+npx --no -- docs-hub list --search "cai dat"
+npx --no -- docs-hub versions demo
+npx --no -- docs-hub restore demo <commit>
+```
+
+Từ thư mục khác, gọi thẳng file:
+
+```bash
+node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
+```
+
+`npx --no -- docs-hub --help` liệt kê mọi tuỳ chọn. Thêm `--json` để dùng trong script. Kết quả ở stdout; danh sách file và quyền xem của trang in ra stderr trước khi gửi. Mã thoát: `0` thành công, `1` bị từ chối hoặc lỗi, `2` dùng sai lệnh.
+
+## An toàn
+
+- **Đừng bỏ `--no`.** Khi không thấy lệnh trong `node_modules` (ngoài repo, hoặc trong repo mà chưa `npm ci`), `npx` tìm gói trùng tên trên npm, không phải của dự án này. Trong script, CI hay shell của trợ lý AI, nó tải về và chạy luôn, không hỏi, và gói đó đọc được token trong môi trường. Với `--no`, `npx` báo lỗi rồi dừng. Dấu `--` đứng sau để `npx` không hiểu nhầm tên lệnh là giá trị của `--no`.
+- Biến môi trường đặt cho cả tài khoản (`setx`, `~/.bashrc`…) thì mọi chương trình đều đọc được, kể cả shell của trợ lý AI. Hãy đặt theo từng phiên như trên, trong terminal không chạy trợ lý. Trợ lý dùng một token riêng (xem [MCP server](../mcp/README.md#an-toàn)) để thu hồi được từng cái.
+- CLI chỉ đọc token từ biến môi trường, từ chối token gõ trên dòng lệnh, không in token ra và không đi theo chuyển hướng.
+- Xem dòng "Quyền xem" trước khi đăng hay khôi phục: trang không ở mức Riêng tư thì người khác thấy nội dung mới ngay sau khi deploy. Trang riêng tư được chia sẻ trong lúc đang gửi file thì lệnh dừng trước khi ghi phiên bản.
+- Đọc mục "Cần xem lại nội dung trước khi đăng": CLI tìm khoá riêng, token có tiền tố quen thuộc và địa chỉ IP nội bộ, nhưng chỉ cảnh báo, không chặn. File trên 5 MB và file nhị phân không được quét. Không có cảnh báo không có nghĩa là không có bí mật.
+- Dừng lệnh (Ctrl+C) đúng lúc hub đang ghi vẫn có thể để lại phiên bản mới. Chạy `versions <slug>` để biết chắc.
+
+## Cách `push` hoạt động
+
+- Thư mục là chính các file của trang, hoặc thư mục có `page.json` cạnh `site/` như `pages/<slug>/` trong repo nội dung (khi đó chỉ `site/` được đăng).
+- Nội dung thư mục thay toàn bộ phiên bản cũ; file đã có trên hub không phải gửi lại, file không còn trong thư mục sẽ bị bỏ. Không có gì đổi thì không tạo phiên bản.
+- Trang đã có giữ nguyên thông tin mô tả. `page.json` (nếu có) thay toàn bộ thông tin, tham số như `--title` thay từng mục.
+- Bị từ chối trước khi gửi: thư mục có `.git` ở gốc (đó là cả dự án, không phải trang), symlink và junction, file bí mật (`.env`, khoá SSH, `*.pem`, `*.key`, `*.pfx`, `*.p12`…), tên bắt đầu bằng dấu chấm (trừ `.well-known` và `.nojekyll`), tên dành riêng, file quá 25 MiB, quá 500 file.
+- `.git` ở thư mục con, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX` được bỏ qua và có thông báo.

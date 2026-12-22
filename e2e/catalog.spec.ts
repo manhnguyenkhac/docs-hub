@@ -74,7 +74,7 @@ test('finds "Cài đặt…" by typing "cai dat" and opens it within 10 s', asyn
 
   const list = page.getByRole('list')
   await expect(list.getByRole('listitem')).toHaveCount(1)
-  const link = list.getByRole('link', { name: 'Cài đặt máy chủ' })
+  const link = list.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })
   await expect(link).toBeVisible()
   await expect(page.getByText('1 / 3 trang')).toBeVisible()
   await link.click()
@@ -90,7 +90,7 @@ test('matches with or without accents and in any word order', async ({ page }) =
   for (const query of ['Cài Đặt', 'chu may', 'KHÁCH HÀNG B', 'cai-dat']) {
     await box.fill(query)
     await expect(page.getByRole('list').getByRole('listitem')).toHaveCount(1)
-    await expect(page.getByRole('link', { name: 'Cài đặt máy chủ' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
   }
   await box.fill('không có trang này')
   await expect(page.getByText('Không có trang nào khớp.')).toBeVisible()
@@ -137,7 +137,35 @@ test('shows access level, status, deploy problems and pages to check again', asy
   await expect(card('Sổ tay ghi chép')).toContainText('Cần kiểm lại (xác minh 01/01/2020)')
   await expect(card('Bản nháp quy trình')).toContainText('Mật khẩu')
   await expect(card('Bản nháp quy trình')).toContainText('Nháp')
-  await expect(card('Bản nháp quy trình')).toContainText('Deploy lỗi')
+  await expect(card('Bản nháp quy trình')).toContainText('Đưa lên mạng bị lỗi')
+})
+
+test('opens the page from anywhere on its card, and its screen from the button in the corner', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/go/cai-dat', (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>Trang đã mở</title>' }),
+  )
+  await page.goto('/')
+  const card = page.getByRole('article').filter({ hasText: 'Cài đặt máy chủ' })
+  const link = card.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })
+  const manage = card.getByRole('link', { name: 'Quản lý Cài đặt máy chủ' })
+  await link.focus()
+  await page.keyboard.press('Tab')
+  await expect(manage).toBeFocused()
+
+  // The bottom edge of the card and the text in it, not only the title.
+  const box = await card.boundingBox()
+  for (const position of [
+    { x: 12, y: (box?.height ?? 0) - 6 },
+    { x: (box?.width ?? 0) / 2, y: (box?.height ?? 0) / 2 },
+  ]) {
+    await card.click({ position })
+    await expect(page).toHaveTitle('Trang đã mở')
+    await page.goBack()
+    await expect(card).toBeVisible()
+  }
+  await manage.click()
+  await expect(page).toHaveURL(/\/pages\/cai-dat$/)
 })
 
 test('renders page.json text as text, never as HTML', async ({ page }) => {
@@ -145,7 +173,9 @@ test('renders page.json text as text, never as HTML', async ({ page }) => {
     pages: [entry('la', '<img src=x onerror="window.__xss=1">Trang lạ', { searchText: 'trang la', tags: ['<b>'] })],
   })
   await page.goto('/')
-  await expect(page.getByRole('link', { name: '<img src=x onerror="window.__xss=1">Trang lạ' })).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: '<img src=x onerror="window.__xss=1">Trang lạ', exact: true }),
+  ).toBeVisible()
   expect(await page.evaluate(() => (window as { __xss?: number }).__xss)).toBeUndefined()
   expect(await page.locator('main img').count()).toBe(0)
 })
@@ -206,13 +236,38 @@ test('controls are large enough to touch', async ({ page }) => {
   expect(width).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0)
 })
 
+test('keeps the header on one line on every phone', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  const title = page.getByRole('heading', { level: 1, name: 'docs-hub' })
+  const controls = [
+    page.getByRole('link', { name: 'Đăng trang' }),
+    page.getByRole('link', { name: 'Cài đặt', exact: true }),
+    page.getByRole('button', { name: 'Đăng xuất' }),
+  ]
+  for (const width of [360, 375, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    const box = await title.boundingBox()
+    // One line of text, next to the buttons.
+    expect(box?.height).toBeLessThan(40)
+    for (const control of controls) {
+      const button = await control.boundingBox()
+      expect(button?.width).toBeGreaterThanOrEqual(44)
+      expect(button?.height).toBeGreaterThanOrEqual(44)
+      expect(button?.x).toBeGreaterThanOrEqual((box?.x ?? 0) + (box?.width ?? 0))
+      expect(Math.abs((button?.y ?? 0) + 22 - ((box?.y ?? 0) + (box?.height ?? 0) / 2))).toBeLessThan(4)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+})
+
 test('wraps a long title with no spaces instead of scrolling sideways', async ({ page }) => {
   const title = `trang-${'rat-dai-khong-co-khoang-trang'.repeat(3)}`
   await mockApi(page, {
     pages: [entry('dai', title, { searchText: 'dai', summary: 'x'.repeat(120), tags: ['y'.repeat(80)] })],
   })
   await page.goto('/')
-  await expect(page.getByRole('link', { name: title })).toBeVisible()
+  await expect(page.getByRole('link', { name: title, exact: true })).toBeVisible()
   const width = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(width).toBeLessThanOrEqual(page.viewportSize()?.width ?? 0)
 })
@@ -227,6 +282,20 @@ test('says when the network is down', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Thử lại' })).toBeVisible()
 })
 
+test.describe('on a device outside Vietnam', () => {
+  test.use({ timezoneId: 'America/New_York' })
+
+  test('says in Vietnamese time when the saved copy was made', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-12T18:05:00.000Z'))
+    await mockApi(page)
+    await page.goto('/')
+    await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
+    await page.route('**/api/pages', (route) => route.abort('internetdisconnected'))
+    await page.reload()
+    await expect(page.getByText('Đang xem bản đã lưu lúc 01:05 13/12/2026.')).toBeVisible()
+  })
+})
+
 test('keeps the search when the owner comes back from a page', async ({ page }) => {
   await mockApi(page)
   await page.route('**/go/cai-dat', (route) =>
@@ -235,7 +304,7 @@ test('keeps the search when the owner comes back from a page', async ({ page }) 
   await page.goto('/')
   await page.getByRole('searchbox', { name: 'Tìm trang' }).fill('cai dat')
   await expect(page).toHaveURL(/q=cai/)
-  await page.getByRole('link', { name: 'Cài đặt máy chủ' }).click()
+  await page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true }).click()
   await page.waitForURL('**/go/cai-dat')
 
   await page.goBack()

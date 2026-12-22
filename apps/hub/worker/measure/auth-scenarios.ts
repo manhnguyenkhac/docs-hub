@@ -17,7 +17,7 @@ import {
 } from '../test/auth-flow.ts'
 import { createFakeGitHubOAuth, type FakeGitHubOAuth } from '../test/fake-github-oauth.ts'
 
-const CONFIG: AuthConfig = {
+export const CONFIG: AuthConfig = {
   secret: 'measure-only-secret-0123456789-abcdefghij',
   baseURL: TEST_HUB_ORIGIN,
   githubClientId: 'Iv-measure-client',

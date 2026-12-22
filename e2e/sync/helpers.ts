@@ -1,10 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { type APIRequestContext, type BrowserContext, expect, type Page } from '@playwright/test'
 import type { SnapshotPayload, SyncEventDetail, SyncUploadMeta } from '../../apps/gate/src/sync-protocol.ts'
 import { SYNC_E2E_ORIGIN, TEST_COOKIE, type TestRole } from './constants.ts'
 
 export interface CapturedSnapshot {
   id: number
+  /** The snapshot another device would restore. */
+  latest: boolean
+  /** `created_at` as stored by the gate. */
+  createdAt: number
   meta: SyncUploadMeta
   payload: string
   chunkBytes: number[]
@@ -21,6 +25,33 @@ declare global {
   interface Window {
     __syncEvents: SyncEventDetail[]
   }
+}
+
+export const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex')
+
+/** The sample app's own status line; the notice of sync.js has the same role, but no name. */
+export const appStatus = (page: Page) => page.getByRole('status', { name: 'Trạng thái' })
+
+/**
+ * Makes `navigator.userActivation` follow trusted input only. Playwright runs every evaluate() and locator check as if
+ * the user had asked for it, so without this a mere assertion would turn what the app writes into a user's change.
+ */
+export async function countRealInputOnly(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    let active = false
+    for (const type of ['pointerdown', 'keydown']) {
+      window.addEventListener(
+        type,
+        (event) => {
+          active ||= event.isTrusted
+        },
+        true,
+      )
+    }
+    Object.defineProperty(Navigator.prototype, 'userActivation', {
+      get: () => ({ hasBeenActive: active, isActive: active }),
+    })
+  })
 }
 
 /** Records every docs-hub:sync event in window.__syncEvents, from before sync.js runs. */
@@ -48,8 +79,34 @@ export async function openSampleApp(
   await setRole(context, role, testId)
   await recordSyncEvents(page)
   await page.goto(`${SYNC_E2E_ORIGIN}${path}`)
-  await expect(page.getByRole('status')).toHaveText('Sẵn sàng')
+  await expect(appStatus(page)).toHaveText('Sẵn sàng')
   return testId
+}
+
+/** Saves a note like a user: types it and presses the button. */
+export async function saveNote(page: Page, text: string): Promise<void> {
+  await page.getByRole('textbox', { name: 'Ghi chú' }).fill(text)
+  await page.getByRole('button', { name: 'Lưu' }).click()
+  await expect(appStatus(page)).toHaveText('Đã lưu')
+}
+
+export const note = (page: Page) => page.getByRole('textbox', { name: 'Ghi chú' })
+/** What sync.js tells the user, next to the app's own status. */
+export const notice = (page: Page) => page.getByRole('status').filter({ hasText: 'thiết bị' })
+
+/** Hides the page, so the change is pushed at once, and waits for the gate's answer. */
+export async function pushNow(page: Page): Promise<void> {
+  const after = await eventCount(page)
+  await hidePage(page)
+  await waitForSyncEvent(page, { type: 'pushed', reason: 'hidden' }, after)
+  await showPage(page)
+}
+
+/** Not before the page has pushed or restored what it found at start-up, or the change would travel with that. */
+export async function edit(page: Page, text: string): Promise<void> {
+  await waitForSyncEvent(page, { reason: 'start' })
+  await saveNote(page, text)
+  await pushNow(page)
 }
 
 export function syncEvents(page: Page): Promise<SyncEventDetail[]> {

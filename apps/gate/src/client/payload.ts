@@ -1,11 +1,11 @@
-// Turns a snapshot payload into the bytes, checksums and chunks that transport.ts uploads.
+// Turns a snapshot payload into the bytes, checksums and chunks that transport.ts uploads, and back.
 import { type SnapshotPayload, SYNC_CHUNK_MAX_BYTES, SYNC_MAX_PAYLOAD_BYTES } from '../sync-protocol'
-import { PayloadTooLargeError } from './codec'
+import { decodeValue, isRecord, PayloadTooLargeError } from './codec'
 
 export interface PreparedSnapshot {
   /** Change generation of the sync loop when the snapshot was taken. */
   gen: number
-  /** Device time of the snapshot, epoch milliseconds. */
+  /** When it was taken; the loop replaces it with SyncUploadMeta.createdAt when it uploads the snapshot. */
   createdAt: number
   /** UTF-8 bytes of the whole payload. */
   size: number
@@ -15,6 +15,8 @@ export interface PreparedSnapshot {
   chunks: Uint8Array[]
   /** SHA-256 hex of each chunk, same order as chunks. */
   chunkChecksums: string[]
+  /** Time of the user's last unsent change in it, set by the loop; null when the user changed nothing. */
+  changedAt?: number | null
 }
 
 export interface PayloadLimits {
@@ -53,6 +55,64 @@ export function splitUtf8(bytes: Uint8Array, maxBytes: number): Uint8Array[] {
   }
   chunks.push(bytes.subarray(start))
   return chunks
+}
+
+export function joinChunks(chunks: Uint8Array[]): Uint8Array {
+  const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0))
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+const isText = (value: unknown) => typeof value === 'string'
+const isKeyPath = (value: unknown) => isText(value) || (Array.isArray(value) && value.every(isText))
+const isListOf = (value: unknown, check: (item: unknown) => boolean) => Array.isArray(value) && value.every(check)
+
+function isDatabaseDump(db: unknown): boolean {
+  return (
+    isRecord(db) &&
+    isText(db.name) &&
+    Number.isSafeInteger(db.version) &&
+    (db.version as number) > 0 &&
+    isListOf(
+      db.stores,
+      (store) =>
+        isRecord(store) &&
+        isText(store.name) &&
+        (store.keyPath === null || isKeyPath(store.keyPath)) &&
+        typeof store.autoIncrement === 'boolean' &&
+        isListOf(
+          store.indexes,
+          (index) =>
+            isRecord(index) &&
+            isText(index.name) &&
+            isKeyPath(index.keyPath) &&
+            typeof index.unique === 'boolean' &&
+            typeof index.multiEntry === 'boolean',
+        ) &&
+        isListOf(store.records, (record) => Array.isArray(record) && record.length === 2),
+    )
+  )
+}
+
+/** Strict inverse of serializePayload: throws when the bytes are not a payload v1 this browser can write back. */
+export function parsePayload(bytes: Uint8Array): SnapshotPayload {
+  const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+  if (
+    !isRecord(payload) ||
+    payload.v !== 1 ||
+    !isListOf(payload.localStorage, (entry) => Array.isArray(entry) && entry.length === 2 && entry.every(isText)) ||
+    !isListOf(payload.indexedDB, isDatabaseDump)
+  ) {
+    throw new Error('the snapshot is not a payload of version 1')
+  }
+  const valid = payload as unknown as SnapshotPayload
+  // Decoding every value once finds an unknown type before any storage is touched.
+  for (const db of valid.indexedDB) for (const store of db.stores) decodeValue(store.records)
+  return valid
 }
 
 export async function preparePayload(

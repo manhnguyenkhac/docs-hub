@@ -1,0 +1,101 @@
+import type { CatalogPage, PageMeta } from '@docs-hub/shared'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
+import { afterEach, expect, it, vi } from 'vitest'
+import { pagesQuery } from './api'
+import { accessQuery } from './api-access'
+import { fetchPageMeta, showMetaInCatalog, updatePageMeta } from './api-publish'
+import { versionsQuery } from './api-versions'
+
+afterEach(() => vi.unstubAllGlobals())
+
+const META: PageMeta = {
+  title: 'Tên mới',
+  type: 'note',
+  project: 'Dự án A',
+  status: 'active',
+  tags: [],
+  entry: 'index.html',
+  spa: false,
+  sync: false,
+}
+const page = (title: string): CatalogPage => ({
+  slug: 'thu',
+  title,
+  type: 'note',
+  project: 'Dự án A',
+  customer: null,
+  status: 'active',
+  summary: null,
+  tags: [],
+  appliesTo: null,
+  verifiedAt: null,
+  searchText: 'thu',
+  visibility: 'private',
+  deployStatus: 'live',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+})
+
+it('shows saved metadata at once and never goes back to a catalog asked for before the save', async () => {
+  // Each request of the catalog is answered by the test.
+  const answers: ((title: string) => void)[] = []
+  vi.stubGlobal('fetch', (path: string) => {
+    if (path !== '/api/pages') return Promise.resolve(Response.json({ slug: 'thu' }))
+    return new Promise<Response>((resolve) => {
+      answers.push((title) => resolve(Response.json({ pages: [page(title)] })))
+    })
+  })
+  const client = new QueryClient()
+  client.setQueryData(pagesQuery.queryKey, { pages: [page('Tên cũ')] })
+  client.setQueryData(accessQuery('thu').queryKey, { slug: 'cu' } as never)
+  const titles: (string | undefined)[] = []
+  const title = () => client.getQueryData(pagesQuery.queryKey)?.pages[0]?.title
+  const unsubscribe = new QueryObserver(client, pagesQuery).subscribe(() => titles.push(title()))
+  const unsubscribeAccess = new QueryObserver(client, accessQuery('thu')).subscribe(() => {})
+
+  // The screen got the focus again: a request is on its way when the owner saves.
+  void client.invalidateQueries({ queryKey: pagesQuery.queryKey, exact: true })
+  await vi.waitFor(() => expect(answers).toHaveLength(1))
+  titles.length = 0
+  showMetaInCatalog(client, 'thu', META)
+  expect(title()).toBe('Tên mới')
+  await vi.waitFor(() => expect(answers).toHaveLength(2))
+  answers[0]?.('Tên cũ')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(title()).toBe('Tên mới')
+  // What the hub has now is the truth, also about what the screen cannot know.
+  answers[1]?.('Tên mới, theo hub')
+  await vi.waitFor(() => expect(title()).toBe('Tên mới, theo hub'))
+  expect(titles).not.toContain('Tên cũ')
+  await vi.waitFor(() => expect(client.getQueryData(accessQuery('thu').queryKey)?.slug).toBe('thu'))
+  unsubscribe()
+  unsubscribeAccess()
+  client.clear()
+})
+
+it('says when a change of page.json may have been saved although the request failed', async () => {
+  const answer = (make: () => Response | Promise<never>) => vi.stubGlobal('fetch', async () => make())
+  const refused = (status: number, code: string) => () => Response.json({ error: { code } }, { status })
+  const lost = () => Promise.reject(new TypeError('Failed to fetch'))
+  for (const make of [refused(502, 'github_error'), lost, () => new Response('<html>', { status: 200 })]) {
+    answer(make)
+    await expect(updatePageMeta('thu', META, 'tree')).rejects.toMatchObject({ code: 'commit_unknown' })
+  }
+  answer(refused(409, 'page_changed'))
+  await expect(updatePageMeta('thu', META, 'tree')).rejects.toMatchObject({ code: 'page_changed', status: 409 })
+
+  // Reading changes nothing: the same answers stay ordinary errors there.
+  answer(refused(502, 'github_error'))
+  await expect(fetchPageMeta('thu')).rejects.toMatchObject({ code: 'github_error', status: 502 })
+  answer(lost)
+  await expect(fetchPageMeta('thu')).rejects.toThrow(TypeError)
+})
+
+it('loads the versions of the page again: the one the owner just made is missing from the list', () => {
+  const client = new QueryClient()
+  for (const slug of ['thu', 'khac']) client.setQueryData(versionsQuery(slug).queryKey, { pages: [], pageParams: [] })
+  showMetaInCatalog(client, 'thu', META)
+  const isStale = (slug: string) => client.getQueryState(versionsQuery(slug).queryKey)?.isInvalidated
+  expect(isStale('thu')).toBe(true)
+  expect(isStale('khac')).toBe(false)
+  client.clear()
+})

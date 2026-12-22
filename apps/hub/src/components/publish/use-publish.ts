@@ -1,0 +1,92 @@
+import { type PublishOptions, type PublishProgress, publishPage } from '@docs-hub/shared'
+import { useEffect, useRef, useState } from 'react'
+import { hubFetch } from '@/lib/api-publish'
+import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
+
+export type PublishJob = Pick<PublishOptions, 'slug' | 'meta' | 'files' | 'base' | 'note'>
+
+export type PublishState =
+  | { status: 'idle' }
+  | { status: 'running'; progress: PublishProgress }
+  | {
+      status: 'failed'
+      code: string
+      message: string
+      /** The address this attempt was for; the form may show another one by now. */
+      slug: string
+      /** "Taken" or "changed", probably by an earlier attempt of the same version whose answer was lost. */
+      maybeDone: boolean
+    }
+  | { status: 'done' }
+
+/** A pause that ends at once when the owner cancels. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
+}
+
+/** Runs one publish at a time and keeps its progress for the screen; leaving the screen cancels it. */
+export function usePublish(onDone: (job: PublishJob, commit: string) => void) {
+  const [state, setState] = useState<PublishState>({ status: 'idle' })
+  const controller = useRef<AbortController | null>(null)
+  /** Attempts (address and version replaced) whose answer was lost: the hub may have published them. */
+  const unanswered = useRef(new Set<string>())
+  useEffect(() => () => controller.current?.abort(), [])
+
+  const start = async (job: PublishJob): Promise<void> => {
+    const current = new AbortController()
+    controller.current = current
+    const { signal } = current
+    let progress: PublishProgress = {
+      phase: 'upload',
+      filesDone: 0,
+      filesTotal: job.files.length,
+      bytesDone: 0,
+      bytesTotal: job.files.reduce((sum, file) => sum + file.size, 0),
+    }
+    const report = (next: PublishProgress) => {
+      // A wait before sending the commit again is reported as an upload; the commit phase does not go back.
+      progress = { ...next, phase: progress.phase === 'commit' ? 'commit' : next.phase }
+      setState({ status: 'running', progress })
+    }
+    report(progress)
+    try {
+      const commit = await publishPage({
+        ...job,
+        hub: hubFetch(signal),
+        signal,
+        onProgress: report,
+        sleep: async (ms) => {
+          await pause(ms, signal)
+          const { waiting: _, ...rest } = progress
+          report(rest)
+        },
+      })
+      setState({ status: 'done' })
+      onDone(job, commit)
+    } catch (error) {
+      const code = publishErrorCode(error, progress.phase)
+      const attempt = `${job.slug} ${job.base?.tree ?? ''}`
+      if (code === 'commit_unknown') unanswered.current.add(attempt)
+      setState({
+        status: 'failed',
+        code,
+        message: code === 'commit_unknown' ? errorMessage(code) : failureMessage(error),
+        slug: job.slug,
+        maybeDone: unanswered.current.has(attempt) && (code === 'slug_taken' || code === 'page_changed'),
+      })
+    }
+  }
+
+  return { state, start, cancel: () => controller.current?.abort(), reset: () => setState({ status: 'idle' }) }
+}

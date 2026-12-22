@@ -1,5 +1,4 @@
 // sync.js in a real browser against the gate test double (e2e/sync/server.ts), docs/ARCHITECTURE.md §4.6.
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -8,6 +7,7 @@ import {
   type EncodedValue,
   type SnapshotPayload,
   type StoreDump,
+  SYNC_CHUNK_MAX_BYTES,
   SYNC_MARKER_HEADER,
   SYNC_META_HEADER,
   SYNC_SNAPSHOT_PATH,
@@ -15,6 +15,7 @@ import {
 } from '../apps/gate/src/sync-protocol.ts'
 import { E2E_PAGE_EXCLUDE, SYNC_E2E_ORIGIN } from './sync/constants.ts'
 import {
+  appStatus,
   type CapturedSnapshot,
   captured,
   eventCount,
@@ -22,6 +23,8 @@ import {
   hidePage,
   openSampleApp,
   parsePayload,
+  saveNote,
+  sha256,
   showPage,
   snapshotPosts,
   syncEvents,
@@ -87,12 +90,6 @@ async function settle(page: Page): Promise<void> {
   await hidePage(page)
   await waitForSyncEvent(page, { reason: 'hidden' }, after)
   await showPage(page)
-}
-
-async function saveNote(page: Page, text: string): Promise<void> {
-  await page.getByRole('textbox', { name: 'Ghi chú' }).fill(text)
-  await page.getByRole('button', { name: 'Lưu' }).click()
-  await expect(page.getByRole('status')).toHaveText('Đã lưu')
 }
 
 async function latest(request: Parameters<typeof captured>[0], testId: string): Promise<CapturedSnapshot | undefined> {
@@ -246,12 +243,12 @@ test.describe('sync.js', () => {
       await showPage(page)
     }
     await page.reload()
-    await expect(page.getByRole('status')).toHaveText('Sẵn sàng')
+    await expect(appStatus(page)).toHaveText('Sẵn sàng')
     await waitForSyncEvent(page, { type: 'unchanged', reason: 'start' })
     expect(snapshotPosts(await captured(request, testId))).toHaveLength(posts)
   })
 
-  test('uploads a 4 MB snapshot in at most 1.9 MB UTF-8-safe chunks', async ({ context, page, request }) => {
+  test('uploads a 4 MB snapshot in UTF-8-safe chunks within the limit', async ({ context, page, request }) => {
     const testId = await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
     await settle(page)
@@ -276,25 +273,19 @@ test.describe('sync.js', () => {
     })
     const after = await eventCount(page)
     await hidePage(page)
-    await waitForSyncEvent(page, { type: 'pushed', reason: 'hidden', chunks: 3 }, after)
+    await waitForSyncEvent(page, { type: 'pushed', reason: 'hidden', chunks: 23 }, after)
 
     const state = await captured(request, testId)
     const snap = state.snapshots.at(-1) as CapturedSnapshot
-    expect(snap.chunkBytes).toHaveLength(3)
-    for (const bytes of snap.chunkBytes) expect(bytes).toBeLessThanOrEqual(1_900_000)
+    expect(snap.chunkBytes).toHaveLength(23)
+    for (const bytes of snap.chunkBytes) expect(bytes).toBeLessThanOrEqual(SYNC_CHUNK_MAX_BYTES)
     expect([snap.checksumOk, snap.utf8Ok]).toEqual([true, true])
     const posts = state.requests.filter((r) => r.meta?.upload === snap.meta.upload)
-    expect(posts.map((r) => [r.meta?.idx, r.status])).toEqual([
-      [0, 202],
-      [1, 202],
-      [2, 201],
-    ])
+    expect(posts.map((r) => [r.meta?.idx, r.status])).toEqual(
+      Array.from({ length: 23 }, (_, idx) => [idx, idx < 22 ? 202 : 201]),
+    )
     const big = record(store(parsePayload(snap), 'files'), 'big')?.blob as Record<string, string>
-    expect(
-      createHash('sha256')
-        .update(Buffer.from(big.b64 ?? '', 'base64'))
-        .digest('hex'),
-    ).toBe(sha)
+    expect(sha256(Buffer.from(big.b64 ?? '', 'base64'))).toBe(sha)
   })
 
   for (const [role, status] of [
@@ -327,12 +318,12 @@ test.describe('sync.js', () => {
     await waitForSyncEvent(page, { type: 'failed', reason: 'start', status: 500 })
     await saveNote(page, 'Vẫn lưu được khi lỗi')
     await page.reload()
-    await expect(page.getByRole('status')).toHaveText('Sẵn sàng')
+    await expect(appStatus(page)).toHaveText('Sẵn sàng')
     await expect(page.getByRole('textbox', { name: 'Ghi chú' })).toHaveValue('Vẫn lưu được khi lỗi')
     expect(errors).toEqual([])
   })
 
-  test('second device does not overwrite existing data before restore exists', async ({
+  test('a second device does not overwrite existing data: it takes it over and pushes nothing', async ({
     browser,
     context,
     page,
@@ -340,6 +331,7 @@ test.describe('sync.js', () => {
   }) => {
     const testId = await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
+    await saveNote(page, 'Ghi chú từ máy thứ nhất')
     await settle(page)
     const before = await captured(request, testId)
     const fromA = before.snapshots.at(-1) as CapturedSnapshot
@@ -347,17 +339,13 @@ test.describe('sync.js', () => {
     const contextB = await browser.newContext()
     const pageB = await contextB.newPage()
     await openSampleApp(contextB, pageB, 'owner', testId)
-    await waitForSyncEvent(pageB, { type: 'needs-restore', latestId: fromA.id })
-    // Until restore exists (T5.3) sync stops completely on that device: patches and listeners are removed.
-    expect(await nativeStorageMethods(pageB)).toBe(true)
-    await saveNote(pageB, 'Ghi chú từ máy thứ hai')
+    await expect(pageB.getByRole('textbox', { name: 'Ghi chú' })).toHaveValue('Ghi chú từ máy thứ nhất')
+    await waitForSyncEvent(pageB, { type: 'unchanged', reason: 'start' })
     await hidePage(pageB)
     await expectNoNewPosts(request, testId, snapshotPosts(before).length)
     const state = await captured(request, testId)
     await contextB.close()
-
-    expect(snapshotPosts(state)).toHaveLength(snapshotPosts(before).length)
-    expect(state.snapshots.at(-1)?.id).toBe(fromA.id)
+    expect(state.snapshots.map((s) => [s.id, s.latest])).toEqual(before.snapshots.map((s) => [s.id, s.id === fromA.id]))
   })
 
   test('leaves auth SDK storage and the page exclusions out of the snapshot', async ({ context, page, request }) => {
@@ -429,8 +417,10 @@ test.describe('sync.js', () => {
   test('sync.js is one small IIFE without globals', async ({ context, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'pixel', 'checks the build output once')
     const script = readFileSync(SYNC_SCRIPT)
-    expect(script.byteLength).toBeLessThanOrEqual(24_576)
-    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(9_216)
+    // Raised with restore and conflicts (T5.3) from 24,576 and 9,216. Private pages are sent with no-store, so every page
+    // load downloads it again: keep it small.
+    expect(script.byteLength).toBeLessThanOrEqual(32_768)
+    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(12_288)
     expect(script.toString('utf8')).not.toMatch(/^\s*(import|export)\b/m)
     await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })

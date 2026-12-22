@@ -39,6 +39,7 @@ describe('exclude', () => {
     expect(matcher.localStorageKey('sample:note')).toBe(false)
     expect(matcher.database('firebaseLocalStorageDb')).toBe(true)
     expect(matcher.database(SYNC_META_DB)).toBe(true)
+    expect(matcher.localStorageKey(SYNC_META_DB)).toBe(true)
     expect(matcher.database('sample-app')).toBe(false)
   })
 

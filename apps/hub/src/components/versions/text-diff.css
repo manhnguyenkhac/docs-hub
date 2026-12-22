@@ -1,0 +1,109 @@
+/* Phone layout for the table diff2html writes (its own style sheet needs a wide screen). One column of line numbers:
+   the old number on removed lines, the new one on all others. Long lines wrap. */
+
+.text-diff {
+  --diff-added: oklch(0.955 0.045 155);
+  --diff-added-word: oklch(0.87 0.11 155);
+  --diff-removed: oklch(0.955 0.03 20);
+  --diff-removed-word: oklch(0.87 0.085 20);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 1rem 1rem;
+  overflow: hidden;
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  .text-diff {
+    --diff-added: oklch(0.29 0.045 155);
+    --diff-added-word: oklch(0.42 0.085 155);
+    --diff-removed: oklch(0.29 0.05 20);
+    --diff-removed-word: oklch(0.43 0.11 20);
+  }
+}
+
+/* File name, "Viewed" box: the hub has its own header. */
+.text-diff .d2h-file-header {
+  display: none;
+}
+
+.text-diff .d2h-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.text-diff td {
+  padding: 0;
+  vertical-align: top;
+}
+
+.text-diff .d2h-code-linenumber {
+  width: 3.25rem;
+  padding-inline: 0.25rem 0.5rem;
+  border-inline-end: 1px solid var(--border);
+  color: var(--muted-foreground);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+/* Context lines have both numbers. */
+.text-diff .d2h-cntx .line-num1 {
+  display: none;
+}
+
+.text-diff .d2h-code-line {
+  display: flex;
+  padding-inline: 0.25rem 0.5rem;
+}
+
+.text-diff .d2h-code-line-prefix {
+  flex: none;
+  width: 1.5ch;
+  user-select: none;
+}
+
+.text-diff .d2h-code-line-content {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.text-diff .d2h-ins {
+  background: var(--diff-added);
+}
+
+.text-diff .d2h-del {
+  background: var(--diff-removed);
+}
+
+.text-diff .d2h-ins.d2h-code-linenumber,
+.text-diff .d2h-del.d2h-code-linenumber {
+  color: var(--foreground);
+}
+
+.text-diff ins,
+.text-diff del {
+  border-radius: 0.2rem;
+  text-decoration: none;
+}
+
+.text-diff ins {
+  background: var(--diff-added-word);
+}
+
+.text-diff del {
+  background: var(--diff-removed-word);
+}
+
+.text-diff .d2h-info {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+}
