@@ -281,6 +281,10 @@ describe('decide when a page opens', () => {
       // Sent while the page was left, and the answer was lost: it is in the history already.
       const sent = [...promoted(1, 900), snapshot(4, 400, ME, 1)]
       expect(run(sent, { ...basedOn(1, 100), changedAt: 400 }, { checksum: 'sum-4' })).toEqual(restore(false, false))
+      // Changed and changed back before it was chosen: the data is what this device last sent, a change still noted.
+      expect(run(promoted(1, 900), { ...basedOn(3, 300), changedAt: 500 }, { checksum: 'sum-3' })).toEqual(
+        restore(false, false),
+      )
     })
 
     it('a change that was sent while the page was left, and replaced by the older snapshot, is not taken for unsent', () => {

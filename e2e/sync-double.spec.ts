@@ -207,7 +207,10 @@ test.describe('sync test double', () => {
     expect((await gate.state()).latest).toMatchObject({ id: first.body.id })
     const after = await gate.upload(['một, sửa sau'], Number(latest?.createdAt) + 500, Number(first.body.id))
     const { latest: now2, history } = await gate.state()
-    expect(now2).toMatchObject({ id: after.body.id, createdAt: Number(latest?.createdAt) + 500 })
+    // At most the gate's clock, which may still be behind that time.
+    expect(now2?.id).toBe(after.body.id)
+    expect(now2?.createdAt).toBeGreaterThan(Number(latest?.createdAt))
+    expect(now2?.createdAt).toBeLessThanOrEqual(Number(latest?.createdAt) + 500)
     expect(history.find((s) => s.id === before.body.id)?.createdAt).toBe(now - 7_000)
   })
 
