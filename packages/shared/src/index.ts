@@ -1,5 +1,6 @@
 // Explicit .ts extensions: plain Node (prepare-site) loads this package through type stripping.
 export * from './access.ts'
+export * from './access-log.ts'
 export * from './backup.ts'
 export * from './catalog.ts'
 export * from './content-scan.ts'

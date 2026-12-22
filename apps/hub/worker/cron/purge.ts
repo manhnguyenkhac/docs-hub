@@ -1,4 +1,5 @@
 import type { Db } from '@docs-hub/db'
+import { ACCESS_LOG_DAYS, DENIED_LOG_DAYS } from '@docs-hub/shared'
 
 // Rows D1 only needs for a while (docs/ARCHITECTURE.md §5). Plain SQL in one batch, like the reconcile: the cron has
 // the same 10 ms CPU as a request, and the query builder's per-statement cost dominated there (D-48).
@@ -19,11 +20,17 @@ const RULES: { table: string; column: string; keepMs: number; only?: string; for
   // The gate refuses an expired grant itself. The extra hour keeps a used `jti` known even if its clock runs late.
   { table: 'used_grants', column: 'expires_at', keepMs: HOUR_MS },
   { table: 'rate_limits', column: 'window_start', keepMs: DAY_MS },
-  { table: 'access_log', column: 'at', keepMs: 180 * DAY_MS },
+  { table: 'access_log', column: 'at', keepMs: ACCESS_LOG_DAYS * DAY_MS },
   // Anybody can cause refusals, up to 4,320 rows a day (apps/gate access-log.ts); visits are what the owner looks up.
   // Without the lower bound every run would read all visits of the last 180 days to find them. Refusals that a long
   // outage of the cron left behind go with the rule above.
-  { table: 'access_log', column: 'at', keepMs: 14 * DAY_MS, only: "kind = 'denied'", forgetMs: 16 * DAY_MS },
+  {
+    table: 'access_log',
+    column: 'at',
+    keepMs: DENIED_LOG_DAYS * DAY_MS,
+    only: "kind = 'denied'",
+    forgetMs: (DENIED_LOG_DAYS + 2) * DAY_MS,
+  },
 ]
 
 /**

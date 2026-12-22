@@ -92,7 +92,8 @@ describe('unzipSite', () => {
     const content = strToU8('<h1>Xin chào</h1>')
     const stored = zipSync({ 'a/anh.png': strToU8('x'), 'a/index.html': [content, { level: 0 }] })
     const damaged = stored.slice()
-    const at = damaged.lastIndexOf('X'.charCodeAt(0))
+    // Not just the last X: the directory after the content holds the time of packing, which has that byte at times.
+    const at = stored.findIndex((_, i) => text(stored.subarray(i, i + 3)) === 'Xin')
     damaged[at] = 'Y'.charCodeAt(0)
     expect(codeOf(() => unzipSite(stored))).toBe('ok')
     expect(codeOf(() => unzipSite(damaged))).toBe('corrupt index.html')

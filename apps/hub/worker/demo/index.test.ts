@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { createDb, pages, pageVersions } from '@docs-hub/db'
+import { ACCESS_KINDS, accessLog, createDb, pages, pageVersions } from '@docs-hub/db'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import hubConfig from '../../wrangler.jsonc?raw'
 import demo, { type DemoEnv } from './index.ts'
@@ -83,6 +83,12 @@ describe('the demo', () => {
     const versions = await db.select({ status: pageVersions.deployStatus }).from(pageVersions)
     expect(versions).toHaveLength(SAMPLE_PAGES.reduce((sum, page) => sum + page.versions.length, 0))
     expect(new Set(versions.map(({ status }) => status))).toEqual(new Set(['live']))
+  })
+
+  it('has visits of every kind to look at', async () => {
+    await get(`${HUB}/api/health`)
+    const kinds = await createDb(env.DB).select({ kind: accessLog.kind }).from(accessLog)
+    expect(new Set(kinds.map(({ kind }) => kind))).toEqual(new Set(ACCESS_KINDS))
   })
 
   it('puts the gate in front of every page', async () => {

@@ -229,6 +229,8 @@ Middleware gate chạy trước mọi request (`_routes.json` bao `/*`):
 8. Khi vượt hạn mức Pages Functions, project phải **fail closed**: trả lỗi, không phục vụ file. Mặc định của Cloudflare là mở, riêng cho từng môi trường, và `wrangler.toml` không đặt được, nên T1.7 đặt `fail_open` = `false` cho cả preview lẫn production rồi đọc lại.
 9. Trang có `manifest.webmanifest` mà không công khai cần `crossorigin="use-credentials"` trong thẻ `<link rel="manifest">`, nếu không trình duyệt tải manifest không kèm cookie và nhận 401 (M6).
 
+**Xem nhật ký trên hub (T4.8, D-78):** hợp đồng `packages/shared/src/access-log.ts`, chỉ phiên của chủ. `GET /api/access-log?slug=&kind=&before=` → `{entries[], next}`; mỗi mục có `id`, `slug`, `title` (`null` khi trang không còn trong danh mục), `kind`, `path`, `at`; không có `ip_hash`. 50 mục mỗi lần, mới nhất trước; gửi lại `next` ở `before` để lấy tiếp. Tham số sai → 400. `kind=denied` chỉ tìm trong 14 ngày gần nhất. Màn hình `/access-log` (bộ lọc trên URL, nhóm theo ngày giờ Việt Nam) mở từ Cài đặt và từ mục Quyền truy cập của trang.
+
 ### 4.6 Đồng bộ dữ liệu ứng dụng (`sync: true`)
 
 Chỉ đồng bộ cho phiên chủ sở hữu; người xem khác dùng dữ liệu cục bộ như bình thường. Phía trình duyệt là `sync.js` (T5.1, D-45): mã nguồn `apps/gate/src/client/`, build bằng Vite thành một IIFE `apps/gate/dist/client/sync.js` (~41 KB, ~15,4 KB gzip, trần trong test 44.000 và 16.384 byte; không tạo biến toàn cục), prepare-site chép thành `/__hub/sync.js`. Hợp đồng với gate nằm ở `apps/gate/src/sync-protocol.ts`; T5.2 dựng phía gate theo đúng file này.

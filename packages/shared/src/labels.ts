@@ -1,3 +1,4 @@
+import type { AccessLogKind } from './access-log.ts'
 import type { CatalogDeployStatus, CatalogVisibility } from './catalog.ts'
 import type { PageStatus, PageType } from './page-meta.ts'
 import type { CustomerChange } from './publish.ts'
@@ -31,6 +32,13 @@ export const VISIBILITY_LABELS: Record<CatalogVisibility, string> = {
   link: 'Link chia sẻ',
   public: 'Công khai',
   gone: 'Đã gỡ',
+}
+
+export const ACCESS_KIND_LABELS: Record<AccessLogKind, string> = {
+  owner: 'Chủ sở hữu',
+  password: 'Mật khẩu',
+  link: 'Link chia sẻ',
+  denied: 'Bị từ chối',
 }
 
 /** State of the newest deploy. For one version of a page use versionDeployLabel: an older one ran before. */

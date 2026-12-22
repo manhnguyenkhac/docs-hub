@@ -131,7 +131,8 @@
       Xong khi: `npx --no -- docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối. (Lệnh đổi theo D-62: `npx docs-hub` có thể tải nhầm gói trên npm.)
       Đã kiểm với hub giả (D-58, D-69): `tools/cli/src/bin.test.ts` (tiến trình thật tạo phiên bản mới; token bị từ chối thì không gửi gì), `main.test.ts`, `restore.test.ts`, `routes/tokens.test.ts` và `e2e/settings.spec.ts` (tạo, hiện một lần, thu hồi), `e2e/fullstack.spec.ts` (token đăng được trang tới khi bị thu hồi). Còn lại: hub production và GitHub thật (T2.9).
 - [~] **T4.8** Màn hình nhật ký truy cập: ai đã mở trang, ai bị từ chối. #61
-      Xong khi: trên khung iPhone, chủ xem được nhật ký của một trang và của mọi trang, lọc được lượt bị từ chối.
+      Xong khi: trên khung iPhone, chủ xem được nhật ký của một trang và của mọi trang, lọc được lượt bị từ chối; API không vượt 10 ms CPU.
+      Đã kiểm (D-78): `e2e/access-log.spec.ts` (API giả), `routes/access-log.test.ts` (D1 trong workerd: lọc, phân trang, token bị từ chối, không lộ `ip_hash`, số hàng phải đọc), `gate-flow.test.ts` (gate thật ghi, hub thật đọc). Còn lại: đo CPU khi máy rảnh (`measure:cpu -- access-log`) và trên production (T3.7).
 
 ## M5 — Dữ liệu ứng dụng
 
@@ -172,7 +173,7 @@
       Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.
 - [~] **T6.5** Repo app riêng (P7, P8): workflow build rồi đăng trang lên hub bằng token API (D-77, hướng dẫn `docs/APP-REPO.md`). #62
       Xong khi: push vào repo app thì trang cập nhật trên địa chỉ mới.
-      Đã kiểm trên máy: `tools/cli/src/app-repo.test.ts` (luật an toàn của workflow; script của workflow chạy với hub giả và một ứng dụng nhỏ; commit cũ không đăng đè), `main.test.ts`, `routes/publish.test.ts`, `catalog/reconcile.test.ts`. Còn lại: tag `cli-v1.0.0`, GitHub Actions và hub thật (T2.9), rồi P7 và P8.
+      Đã kiểm trên máy: `tools/cli/src/app-repo.test.ts` (luật an toàn của workflow; script của workflow chạy với hub giả và một ứng dụng nhỏ; commit cũ không đăng đè), `main.test.ts`, `routes/publish.test.ts`, `catalog/reconcile.test.ts`. Đã kiểm trên GitHub (22/12/2026, một nhánh tạm): gọi bằng mã commit thì bước đầu nhận đúng phiên bản, và từ chối đăng từ nhánh không phải mặc định. Còn lại: tag `cli-v1.0.0`, một lượt đăng trọn vẹn với hub thật (T2.9), rồi P7 và P8.
 - [ ] **T6.6** Thay 8 địa chỉ cũ bằng trang chuyển hướng (cần bạn đồng ý).
       Xong khi: 8 địa chỉ cũ chuyển hướng tới địa chỉ mới; ghi vào `INVENTORY.md`.
 

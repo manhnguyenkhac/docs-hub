@@ -960,3 +960,21 @@
 - **Đánh đổi:** `pages:write` áp dụng cho mọi trang, nên token trong một repo ứng dụng ghi được mọi trang. Hub không kiểm chứng được `appCommit`. Bật `allow-secrets` cho một khoá API web thì khoá riêng lọt vào sau này cũng không bị chặn. Commit mới nhất có `[skip ci]` thì phải chạy tay.
 - **Đã loại:** composite action (chạy trong job của ứng dụng, token nằm cạnh mã ứng dụng); commit thẳng vào repo nội dung (cần token GitHub ghi được cả repo, bỏ qua mọi kiểm tra của hub); trường `source` tự do (giả được nguồn); thêm input `ref` cho phiên bản CLI (hai chỗ ghim có thể lệch nhau).
 - **Đề xuất, chưa làm:** token gắn với một trang. Cần migration: thêm cột `slug` (có thể null) vào `api_tokens`; token có `slug` chỉ dùng được các route của trang đó, `GET /api/pages` chỉ trả trang đó, và `GET /api/blobs/:sha` phải chặn hoặc kiểm blob thuộc trang. Lý do: hiện ai push được một nhánh bất kỳ vào repo ứng dụng đều lấy được token mở mọi trang.
+
+### D-78 · Xem nhật ký truy cập trên hub (T4.8, 22/12/2026)
+
+- **Bối cảnh:** gate ghi `access_log` từ T3.2 (D-64) nhưng hub chưa có chỗ đọc.
+- **Lựa chọn:**
+  - `GET /api/access-log`, chỉ phiên của chủ, không có trong `TOKEN_ROUTES`. Lọc theo `slug` và `kind` (cả bốn loại), 50 hàng mỗi lần, mới nhất trước.
+  - Phân trang theo khoá `(at, id)`, không dùng OFFSET: `next` là `<at>-<id>` của hàng cuối. Hai chỉ mục có sẵn `(at)` và `(slug, at)` đã kết thúc bằng rowid nên không cần migration và SQLite không phải sắp xếp.
+  - Lọc "Bị từ chối" chỉ tìm trong 14 ngày gần nhất, đúng thời hạn giữ hàng `denied`. Không có chỉ mục nào chứa `kind`, nên thiếu mốc này thì mỗi lần lọc phải đọc mọi lượt mở của 180 ngày.
+  - `ip_hash` không bao giờ nằm trong câu `SELECT`. Hub cũng **không trả nhãn phân biệt người xem**.
+  - Các con số trên màn hình (180 ngày, 14 ngày, 10 phút, 3 lượt mỗi phút) là hằng số ở `packages/shared/src/access-log.ts`. Cron dọn D1 dùng hai số đầu; một test so hai số sau với hằng số của gate.
+  - Màn hình nói rõ "Bị từ chối" gồm cả người vừa thấy form mật khẩu và chính chủ khi mở thẳng trang chưa qua hub: gate ghi `denied` cho các lượt đó, nên phần lớn hàng `denied` là bình thường.
+  - Đường dẫn được giải mã để đọc được tiếng Việt. Đường dẫn chứa ký tự ẩn hoặc ký tự đảo chiều chữ thì giữ dạng mã hoá, vì người lạ tự chọn được đường dẫn của lượt bị từ chối.
+- **Đã loại:**
+  - Nhãn "mạng A, mạng B" suy ra từ `ip_hash`: điện thoại đổi Wi-Fi và 4G thành hai nhãn, nhiều người sau một mạng thành một nhãn, nên dễ kết luận sai rằng link đã bị chuyển tiếp. Chủ cũng không có thao tác nào theo từng mạng.
+  - Chỉ mục có `kind`: thêm một lượt ghi cho mỗi hàng log vào ngân sách ghi của D-64 (và một lượt nữa lúc xoá).
+- **Giới hạn đã biết, không thêm migration:** không chỉ mục nào chứa `kind`. Lọc "Chủ sở hữu", "Mật khẩu" hay "Link chia sẻ" cho mọi trang phải đọc qua các hàng `denied`, tệ nhất khoảng 60.000 hàng sau hai tuần bị dò liên tục. Đo trên D1 local với 60.000 hàng `denied`: 60.030 hàng cho một lần đọc, tức khoảng 80 lần là hết 5 triệu lượt đọc của ngày, mà gate dùng chung hạn mức đó. Không lọc loại, hoặc lọc "Bị từ chối" lúc đó, chỉ đọc 51 hàng.
+  - Vì vậy danh sách **không tự đọc lại khi quay lại app** (`refetchOnWindowFocus: false`): mỗi lần đọc lại là đọc lại mọi phần đã tải. Nó đọc lại khi mở lại màn hình sau 30 giây hoặc khi có mạng trở lại. Không màn hình nào có sẵn nút tải lại lúc bình thường nên không thêm: app để mở qua đêm thì phải rời màn hình rồi vào lại, và chữ "Hôm nay" là theo lần đọc cuối (ngày bên cạnh vẫn đúng).
+- **Nhật ký trống không có nghĩa là không ai mở.** Màn hình nói rõ điều này, vì chủ sẽ dùng nó để đoán xem một link bị lộ đã có người dùng chưa. Không có hàng: trang công khai; script và công cụ tải không gửi như trình duyệt; file không phải HTML do người đã vào được mở; lượt thử mật khẩu khi form đang khoá (429); mật khẩu sai trong cùng phút mạng đó vừa bị từ chối; lượt bị từ chối vượt trần 3 hàng mỗi phút.

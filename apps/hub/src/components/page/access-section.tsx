@@ -1,6 +1,8 @@
 import { type CatalogPage, type PageAccess, VISIBILITY_LABELS } from '@docs-hub/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { cn } from 'cn'
+import { Ban, History } from 'lucide-react'
 import { type Ref, type RefObject, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorAlert } from '@/components/error-alert'
@@ -11,7 +13,7 @@ import { ShareLinks } from '@/components/page/share-links'
 import { Section } from '@/components/screen'
 import { SecretOnce } from '@/components/secret-once'
 import { StaleNotice } from '@/components/stale-notice'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   accessQuery,
   errorText,
@@ -69,6 +71,14 @@ export function AccessSection({ page }: { page: CatalogPage }) {
           </Button>
         </>
       )}
+      <Link
+        to="/access-log"
+        search={{ slug: page.slug }}
+        className={cn(buttonVariants({ variant: 'outline' }), 'mt-4 min-h-11 px-4')}
+      >
+        <History aria-hidden="true" />
+        Xem nhật ký truy cập
+      </Link>
     </Section>
   )
 }

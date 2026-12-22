@@ -1,6 +1,7 @@
 // DEMO ONLY. Fills the empty database and content repo with the sample pages, through the same push and deploy as
 // everything else in the demo, at dates in the past.
 import {
+  type AccessKind,
   accessLog,
   apiTokens,
   type Db,
@@ -20,7 +21,24 @@ import type { FakeContentRepo } from '../test/fake-content-repo.ts'
 import { SAMPLE_PAGES, SAMPLE_PASSWORD, type SamplePage, type SampleVersion } from './sample-pages.ts'
 import { PASSWORD_PEPPER } from './settings.ts'
 
-const DAY_MS = 24 * 60 * 60 * 1000
+const MINUTE_MS = 60 * 1000
+const DAY_MS = 24 * 60 * MINUTE_MS
+
+/** Earlier visits, as the gate would have logged them; the last one is of a page that was removed since. */
+const SAMPLE_VISITS: [minutesAgo: number, slug: string, kind: AccessKind, path: string][] = [
+  [12, 'so-tay-nhan-su', 'password', '/'],
+  [13, 'so-tay-nhan-su', 'denied', '/__hub/login'],
+  [15, 'so-tay-nhan-su', 'denied', '/'],
+  [95, 'kiem-tra-may-chu', 'owner', '/'],
+  [96, 'kiem-tra-may-chu', 'denied', '/'],
+  [26 * 60, 'so-chi-tieu', 'link', '/'],
+  [27 * 60, 'so-chi-tieu', 'denied', '/'],
+  [31 * 60, 'ke-hoach-quy-toi', 'denied', '/wp-login.php'],
+  [3 * 24 * 60, 'so-chi-tieu', 'link', '/'],
+  [5 * 24 * 60, 'so-tay-nhan-su', 'password', '/'],
+  [5 * 24 * 60 + 40, 'ke-hoach-quy-toi', 'owner', '/'],
+  [30 * 24 * 60, 'cong-thuc-nau-an', 'owner', '/m%C3%B3n-canh.html'],
+]
 
 /** The time of the hub and of the commits: the present, except while the samples are made. Whole seconds, as in git. */
 export interface Clock {
@@ -89,4 +107,12 @@ export async function seedSamples(options: {
     const password = visibility === 'password' ? { passwordHash: hash, passwordSalt: salt } : {}
     await db.insert(pageAccess).values({ slug, visibility, ...password })
   }
+  await db.insert(accessLog).values(
+    SAMPLE_VISITS.map(([minutesAgo, slug, kind, path]) => ({
+      slug,
+      kind,
+      path,
+      at: new Date(today - minutesAgo * MINUTE_MS),
+    })),
+  )
 }

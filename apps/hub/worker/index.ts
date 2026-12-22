@@ -6,6 +6,7 @@ import { runCron } from './cron/index.ts'
 import { GITHUB_WEBHOOK_PATH } from './github/webhook.ts'
 import { apiError } from './lib/api-error.ts'
 import { accessRoutes } from './routes/access.ts'
+import { accessLogRoutes } from './routes/access-log.ts'
 import { authRoutes } from './routes/auth.ts'
 import { backupRoutes } from './routes/backup.ts'
 import { blobRoutes, contentRoutes } from './routes/content.ts'
@@ -50,6 +51,7 @@ export function createApp(
   app.route('/api/tokens', tokensRoutes)
   app.route('/api/backup', backupRoutes)
   app.route('/api/devices', devicesRoutes)
+  app.route('/api/access-log', accessLogRoutes)
   app.route(GITHUB_WEBHOOK_PATH, githubWebhookRoutes(webhookDeps))
   // Outside /api, so outside requireOwner: it checks the owner's session itself (D-47).
   app.route('/go', goRoutes(resolveAuth))
