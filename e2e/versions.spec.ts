@@ -611,6 +611,56 @@ test.describe('restore', () => {
     )
   })
 
+  test('asks what it means when the old version names another customer', async ({ page }) => {
+    const api = await mockApi(page)
+    const bodies: { customerChange?: string }[] = []
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const body = route.request().postDataJSON() as { customerChange?: string }
+      bodies.push(body)
+      if (!body.customerChange) {
+        const refusal = { code: 'customer_change_required', message: 'x', customer }
+        return route.fulfill({ status: 409, json: { error: refusal } })
+      }
+      const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+      api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
+      return route.fulfill({ json: { commit: V4 } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await expect(confirm(page)).toContainText(
+      'Nếu bản này ghi một khách hàng khác, bạn sẽ được hỏi trước khi khôi phục.',
+    )
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    const question = confirm(page).getByRole('radiogroup', {
+      name: 'Khách hàng đổi từ “Khách hàng C” sang “Khách hàng B”. Thay đổi này là:',
+    })
+    await expect(question).toBeFocused()
+    await expect(question.getByRole('radio', { checked: true })).toHaveCount(0)
+    // The question takes the place of the refusal and of the sentence that announced it.
+    await expect(confirm(page).getByRole('alert')).toBeEmpty()
+    await expect(confirm(page)).not.toContainText('bạn sẽ được hỏi')
+    await expect(question.getByRole('radio', { name: 'Giao cho khách khác' })).toHaveAccessibleDescription(
+      /dữ liệu ứng dụng đã lưu bị xoá khỏi hub và không hoàn tác được\.$/,
+    )
+
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(question).toHaveAttribute('aria-invalid', 'true')
+    await expect(question).toContainText('Chọn một trong hai để tiếp tục.')
+    await expect(question).toBeFocused()
+    expect(bodies).toHaveLength(1)
+    await question.getByRole('radio', { name: 'Giao cho khách khác' }).check()
+    await expect(question).not.toHaveAttribute('aria-invalid', 'true')
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page)).toBeHidden()
+    expect(bodies).toEqual([{ commit: V2 }, { commit: V2, customerChange: 'transfer' }])
+
+    // The next restore starts without a question.
+    await restoreButton(page, 2).click()
+    await expect(confirm(page)).toContainText('bạn sẽ được hỏi')
+    await expect(confirm(page).getByRole('radiogroup')).toHaveCount(0)
+  })
+
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {
     await mockApi(page)
     let called = false

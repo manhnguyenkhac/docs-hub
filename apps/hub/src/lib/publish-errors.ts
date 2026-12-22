@@ -13,6 +13,8 @@ const MESSAGES: Record<string, string> = {
   commit_refused:
     'GitHub không cho hub ghi vào nhánh main của repo nội dung, nên chưa có gì thay đổi. Kiểm tra quy tắc bảo vệ nhánh của repo trên GitHub rồi thử lại.',
   invalid_site: 'Máy chủ từ chối danh sách file. Kiểm tra lại file và thông tin mô tả.',
+  customer_change_required:
+    'Khách hàng của trang đã khác nên hub cần biết đó là sửa tên hay giao cho khách khác. Chọn một trong hai rồi thử lại.',
   invalid_meta: 'File page.json của trang bị thiếu hoặc sai nên hub không sửa được. Hãy sửa bằng git trên máy tính.',
   bad_request: 'Máy chủ từ chối dữ liệu gửi lên. Kiểm tra lại thông tin mô tả.',
   unknown_blob: 'GitHub chưa nhận đủ file. Hãy thử lại.',

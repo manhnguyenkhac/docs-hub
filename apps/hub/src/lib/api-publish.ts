@@ -1,6 +1,7 @@
 import {
   type CatalogResponse,
   type CommitResponse,
+  type CustomerChange,
   type GitTree,
   GitTreeSchema,
   type HubFetch,
@@ -55,9 +56,14 @@ export const pageFilesQuery = (slug: string, commit: string) =>
   })
 
 /** Commits page.json; fails with `commit_unknown` when the change may have been saved all the same. */
-export async function updatePageMeta(slug: string, meta: PageMeta, baseTree: string): Promise<CommitResponse> {
+export async function updatePageMeta(
+  slug: string,
+  meta: PageMeta,
+  baseTree: string,
+  customerChange: CustomerChange | null = null,
+): Promise<CommitResponse> {
   try {
-    const body = { meta, baseTree } satisfies UpdateMeta
+    const body = { meta, baseTree, ...(customerChange && { customerChange }) } satisfies UpdateMeta
     return await sendJson<CommitResponse>('PUT', `/api/pages/${slug}/meta`, body)
   } catch (error) {
     throw mayHaveCommitted(error) ? new ApiError(0, 'commit_unknown') : error
@@ -75,10 +81,18 @@ export function hubFetch(signal: AbortSignal): HubFetch {
  * another customer, the new version and its deploy, sync turned on or off). A request that was already on its way is
  * dropped: it may hold the state before the commit.
  */
-export function showMetaInCatalog(queryClient: QueryClient, slug: string, meta: PageMeta): void {
+export function showMetaInCatalog(
+  queryClient: QueryClient,
+  slug: string,
+  meta: PageMeta,
+  customerChange: CustomerChange | null = null,
+): void {
   queryClient.setQueryData(pagesQuery.queryKey, (catalog: CatalogResponse | undefined) =>
     catalog
-      ? { ...catalog, pages: catalog.pages.map((page) => (page.slug === slug ? withMeta(page, meta) : page)) }
+      ? {
+          ...catalog,
+          pages: catalog.pages.map((page) => (page.slug === slug ? withMeta(page, meta, customerChange) : page)),
+        }
       : undefined,
   )
   void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey, exact: true })

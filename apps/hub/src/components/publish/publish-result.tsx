@@ -21,12 +21,15 @@ export function PublishResult({
   title,
   commit,
   isNew,
+  transferred,
   onAgain,
 }: {
   slug: string
   title: string
   commit: string
   isNew: boolean
+  /** The owner gave the page to another customer: the hub reset its access and deleted its saved app data. */
+  transferred: boolean
   onAgain: () => void
 }) {
   const listed = (pages: { slug: string }[] | undefined) => pages?.some((page) => page.slug === slug) ?? false
@@ -62,6 +65,10 @@ export function PublishResult({
       <p className="mt-2 text-muted-foreground text-sm">
         Nội dung đã lưu trên GitHub.
         {isNew && ' Trang mới ở mức Riêng tư: chỉ mình bạn mở được cho tới khi bạn đổi quyền truy cập.'}
+        {transferred &&
+          (gone
+            ? ' Dữ liệu ứng dụng đã lưu của trang đã bị xoá; trang vẫn ở trạng thái Đã gỡ.'
+            : ' Trang đã về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền truy cập nếu cần.')}
       </p>
       <p role="status" className="mt-3 flex min-w-0 items-start gap-2 text-sm">
         {progress ? (

@@ -1,11 +1,11 @@
 import type { CatalogPage, PageMeta } from '@docs-hub/shared'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
-import { pagesQuery } from './api'
+import { ApiError, pagesQuery } from './api'
 import { accessQuery } from './api-access'
 import { fetchPageMeta, showMetaInCatalog, updatePageMeta } from './api-publish'
 import { snapshotsQuery } from './api-snapshots'
-import { versionsQuery } from './api-versions'
+import { restoreVersion, versionsQuery } from './api-versions'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -99,6 +99,41 @@ it('loads the versions of the page again: the one the owner just made is missing
   expect(isStale('thu')).toBe(true)
   expect(isStale('khac')).toBe(false)
   client.clear()
+})
+
+it('sends what another customer means and reads both names from the refusal', async () => {
+  const bodies: unknown[] = []
+  const customer = { from: 'Khách hàng B', to: null }
+  vi.stubGlobal('fetch', async (_path: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'customer_change_required', message: 'x', customer } }, { status: 409 })
+  })
+  await expect(updatePageMeta('thu', META, 'tree')).rejects.toMatchObject({
+    code: 'customer_change_required',
+    status: 409,
+    customer,
+  })
+  await expect(updatePageMeta('thu', META, 'tree', 'rename')).rejects.toBeInstanceOf(ApiError)
+  await expect(restoreVersion('thu', 'c'.repeat(40), 'transfer')).rejects.toMatchObject({ customer })
+  await expect(restoreVersion('thu', 'c'.repeat(40))).rejects.toMatchObject({ customer })
+  expect(bodies).toEqual([
+    { meta: META, baseTree: 'tree' },
+    { meta: META, baseTree: 'tree', customerChange: 'rename' },
+    { commit: 'c'.repeat(40), customerChange: 'transfer' },
+    { commit: 'c'.repeat(40) },
+  ])
+})
+
+it('keeps the access of a page whose customer name was only corrected', () => {
+  const queryClient = new QueryClient()
+  const linked = { ...page('Tên cũ'), customer: 'Khách hàng B', visibility: 'link' as const }
+  const show = (change: 'rename' | 'transfer') => {
+    queryClient.setQueryData(pagesQuery.queryKey, { pages: [linked] })
+    showMetaInCatalog(queryClient, 'thu', { ...META, customer: 'Khách hàng C' }, change)
+    return queryClient.getQueryData(pagesQuery.queryKey)?.pages[0]?.visibility
+  }
+  expect(show('rename')).toBe('link')
+  expect(show('transfer')).toBe('private')
 })
 
 it('loads the saved app data of the page again: page.json may have turned sync on or off', () => {

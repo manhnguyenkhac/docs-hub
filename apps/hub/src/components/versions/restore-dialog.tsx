@@ -1,10 +1,14 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog'
-import { formatDateTime, type PageVersion } from '@docs-hub/shared'
+import { type CustomerNames, formatDateTime, type PageVersion } from '@docs-hub/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
+import { CustomerChoice } from '@/components/publish/customer-choice'
 import { Button } from '@/components/ui/button'
-import { pagesQuery } from '@/lib/api'
+import { ApiError, pagesQuery } from '@/lib/api'
+import { accessQuery } from '@/lib/api-access'
 import { restoreVersion, versionsQuery } from '@/lib/api-versions'
+import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { restoreErrorMessage } from '@/lib/versions/errors'
 import { versionName } from '@/lib/versions/labels'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
@@ -27,25 +31,56 @@ export function RestoreDialog({
   onRestored: (commit: string) => void
 }) {
   const queryClient = useQueryClient()
+  // Only the hub knows the customer of the old version: it names both when the restore would change it (409).
+  const [customer, setCustomer] = useState<CustomerNames | null>(null)
+  const { answer, setAnswer } = useCustomerAnswer(customer)
+  const [missing, setMissing] = useState(false)
+  const choice = useRef<HTMLDivElement>(null)
   const restore = useMutation({
-    mutationFn: () => restoreVersion(slug, version.commit),
+    mutationFn: () => restoreVersion(slug, version.commit, answer),
     onSuccess: ({ commit }) => {
       onRestored(commit)
-      onClose()
+      finish()
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === 'customer_change_required' && error.customer) {
+        setCustomer(error.customer)
+      }
     },
     // After an error too: most of them mean that the list on the screen is out of date.
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: versionsQuery(slug).queryKey })
       void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey })
+      // Another customer resets the access of the page.
+      void queryClient.invalidateQueries({ queryKey: accessQuery(slug).queryKey })
     },
   })
   useSessionEnd(restore.error)
+  /** The question replaces the hub's refusal: it is what the owner has to answer. */
+  const asking = customer !== null
+  useEffect(() => {
+    if (asking) choice.current?.focus()
+  }, [asking])
+  const finish = () => {
+    restore.reset()
+    setCustomer(null)
+    setMissing(false)
+    onClose()
+  }
   const close = () => {
     // The dialog waits for an answer: closing it must not look like the restore was cancelled.
     if (restore.isPending) return
-    restore.reset()
-    onClose()
+    finish()
   }
+  const submit = () => {
+    if (asking && answer === null) {
+      setMissing(true)
+      choice.current?.focus()
+      return
+    }
+    restore.mutate()
+  }
+  const asked = restore.error instanceof ApiError && restore.error.code === 'customer_change_required'
 
   return (
     <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
@@ -72,23 +107,36 @@ export function RestoreDialog({
               </p>
             ) : (
               <>
-                <p>
-                  Nếu bản này ghi một khách hàng khác, quyền truy cập trở về Riêng tư, mật khẩu bị xoá và mọi link chia
-                  sẻ bị thu hồi.
-                </p>
+                {!asking && <p>Nếu bản này ghi một khách hàng khác, bạn sẽ được hỏi trước khi khôi phục.</p>}
                 <p>Phiên bản mới được đưa lên mạng sau vài phút. Trong lúc chờ, bản đang chạy vẫn mở được.</p>
               </>
             )}
           </AlertDialog.Description>
+          {customer && (
+            <div className="mt-4">
+              <CustomerChoice
+                ref={choice}
+                names={customer}
+                value={answer}
+                onChange={(change) => {
+                  setAnswer(change)
+                  setMissing(false)
+                }}
+                gone={gone}
+                missing={missing}
+                disabled={restore.isPending}
+              />
+            </div>
+          )}
           <ErrorAlert
-            message={restore.isError ? restoreErrorMessage(restore.error) : null}
+            message={restore.isError && !(asked && asking) ? restoreErrorMessage(restore.error) : null}
             className="mt-3 empty:mt-0"
           />
           <div className="mt-5 flex flex-wrap justify-end gap-2">
             <AlertDialog.Close render={<Button variant="outline" className="h-11 px-5" disabled={restore.isPending} />}>
               Huỷ
             </AlertDialog.Close>
-            <Button className="h-11 px-5" disabled={restore.isPending} onClick={() => restore.mutate()}>
+            <Button className="h-11 px-5" disabled={restore.isPending} onClick={submit}>
               {restore.isPending ? 'Đang khôi phục…' : 'Khôi phục'}
             </Button>
           </div>

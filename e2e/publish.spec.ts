@@ -725,6 +725,88 @@ test('starts from the newest version after a conflict, without losing files or t
   })
 })
 
+test('asks what another customer of a new version means, and says what the page lost', async ({ page }) => {
+  const sent = await mockApi(page)
+  await mockExisting(page, { 'index.html': 'cũ' })
+  await page.goto('/publish?slug=cai-dat')
+  await picker(page).setInputFiles([file('index.html', 'mới')])
+  await page.getByText('Sửa tiêu đề, dự án và thông tin khác').click()
+  await page.getByText('Thông tin thêm: khách hàng').click()
+  await page.getByLabel('Khách hàng', { exact: true }).fill('Khách hàng D')
+  const question = page.getByRole('radiogroup', {
+    name: 'Khách hàng đổi từ “Khách hàng B” sang “Khách hàng D”. Thay đổi này là:',
+  })
+  await expect(question.getByRole('radio', { checked: true })).toHaveCount(0)
+  await newVersionButton(page).click()
+  await expect(page.getByText('Cần sửa trước khi đăng: Khách hàng.')).toBeVisible()
+  await expect(question).toBeFocused()
+  expect(sent.commits).toEqual([])
+  await question.getByRole('radio', { name: 'Giao cho khách khác' }).check()
+  await newVersionButton(page).click()
+  await expect(page.getByRole('heading', { name: 'Đã đăng phiên bản mới' })).toBeVisible()
+  await expect(
+    page.getByText('Trang đã về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền truy cập nếu cần.'),
+  ).toBeVisible()
+  expect(sent.commits).toEqual([
+    {
+      slug: 'cai-dat',
+      meta: { ...META, customer: 'Khách hàng D' },
+      files: [listed('index.html', 'mới')],
+      baseTree: BASE.tree,
+      customerChange: 'transfer',
+    },
+  ])
+})
+
+test('publishes a corrected customer name without a word about access', async ({ page }) => {
+  const sent = await mockApi(page)
+  await mockExisting(page, { 'index.html': 'cũ' })
+  await page.goto('/publish?slug=cai-dat')
+  await picker(page).setInputFiles([file('index.html', 'mới')])
+  await page.getByText('Sửa tiêu đề, dự án và thông tin khác').click()
+  await page.getByText('Thông tin thêm: khách hàng').click()
+  await page.getByLabel('Khách hàng', { exact: true }).fill('Khách hàng B.')
+  await page.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+  await newVersionButton(page).click()
+  await expect(page.getByRole('heading', { name: 'Đã đăng phiên bản mới' })).toBeVisible()
+  await expect(page.getByRole('main')).not.toContainText('Riêng tư')
+  expect(sent.commits[0]).toMatchObject({ meta: { customer: 'Khách hàng B.' }, customerChange: 'rename' })
+})
+
+test('never asks about the customer of a new page', async ({ page }) => {
+  const sent = await mockApi(page)
+  await page.goto('/publish')
+  await paste(page, HTML)
+  await page.getByLabel('Địa chỉ').fill('doi-mat-khau')
+  await fillRequired(page)
+  await page.getByText('Thông tin thêm: khách hàng').click()
+  await page.getByLabel('Khách hàng', { exact: true }).fill('Khách hàng D')
+  await expect(page.getByText('Thay đổi này là:')).toHaveCount(0)
+  await publishButton(page).click()
+  await expect(published(page)).toBeVisible()
+  expect(sent.commits[0]).not.toHaveProperty('customerChange')
+})
+
+test('names the fields a newer version changed when typed text comes back', async ({ page }) => {
+  await mockApi(page)
+  await mockExisting(page, { 'index.html': 'cũ' })
+  await page.goto('/publish?slug=cai-dat')
+  await page.getByText('Sửa tiêu đề, dự án và thông tin khác').click()
+  await page.getByLabel('Tiêu đề').fill('Cài đặt máy chủ 2027')
+  const newer = { commit: 'd'.repeat(40), tree: 'f'.repeat(40) }
+  const newerMeta = { ...META, project: 'Dự án C', title: 'Tiêu đề từ máy tính' }
+  await mockExisting(page, { 'index.html': 'cũ' }, { base: newer })
+  await page.route('**/api/pages/cai-dat/meta', (route) => route.fulfill({ json: { meta: newerMeta, ...newer } }))
+  await page.reload()
+  await expect(
+    page.getByText(
+      'Từ lần điền trước, trang đã có phiên bản mới hơn. Phiên bản đó cũng đã sửa: Tiêu đề; form đang giữ phần bạn gõ.',
+    ),
+  ).toBeVisible()
+  await expect(page.getByLabel('Tiêu đề')).toHaveValue('Cài đặt máy chủ 2027')
+  await expect(page.getByLabel('Dự án', { exact: true })).toHaveValue('Dự án C')
+})
+
 test('says when the page to update is gone or the hub has no GitHub access', async ({ page }) => {
   await mockApi(page)
   await page.route('**/api/pages/cai-dat/meta', (route) => apiError(route, 503, 'github_not_configured'))
@@ -913,6 +995,7 @@ test('keeps typed text across a reload, but not the pasted page', async ({ page 
   await expect(page.getByLabel('Tiêu đề')).toHaveValue('Hướng dẫn đổi mật khẩu')
   await expect(page.getByLabel('Địa chỉ')).toHaveValue('doi-mat-khau')
   await expect(page.getByLabel('Loại trang')).toHaveValue('guide')
+  await expect(page.getByText('Từ lần điền trước')).toHaveCount(0)
   expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage }))).not.toContain('<h1>')
   await page.getByRole('button', { name: 'Xoá và điền lại' }).click()
   await expect(page.getByLabel('Tiêu đề')).toHaveValue('')
@@ -927,7 +1010,9 @@ test('cannot turn on data sync for a new page, and says why', async ({ page }) =
   await page.getByText('Nâng cao: file mở đầu tiên').click()
   const sync = page.getByLabel('Đồng bộ dữ liệu trình duyệt')
   await expect(sync).toBeDisabled()
-  await expect(sync).toHaveAccessibleDescription(/^Chưa bật được/)
+  await expect(sync).toHaveAccessibleDescription(
+    /^Chưa bật được từ hub: hub chưa có cách chọn những dữ liệu không được đồng bộ\./,
+  )
   // Task numbers mean nothing to the owner.
   await expect(page.getByRole('main')).not.toContainText(/T\d\.\d/)
 })

@@ -1,5 +1,7 @@
 import {
   type CatalogPage,
+  type CustomerChange,
+  type CustomerNames,
   isValidSlug,
   MAX_SLUG_LENGTH,
   PAGE_STATUSES,
@@ -155,9 +157,15 @@ export function rebaseDraft(
   }
 }
 
-/** A page given to another customer loses its access settings (D-48), so nobody keeps reading it by accident. */
-export function customerChanged(draft: MetaDraft, saved: PageMeta | null): boolean {
-  return saved !== null && draft.customer.trim() !== (saved.customer ?? '')
+/**
+ * The customer before and after the change when the draft names another one, so the owner says what that means
+ * (rename or transfer); null when it stays the same or the page is new.
+ */
+export function customerNames(draft: MetaDraft, saved: PageMeta | null): CustomerNames | null {
+  if (saved === null) return null
+  const to = draft.customer.trim() || null
+  const from = saved.customer ?? null
+  return to === from ? null : { from, to }
 }
 
 /** An address for the title: "Cài đặt máy chủ (bản 2)" → "cai-dat-may-chu-ban-2"; empty when nothing is usable. */
@@ -192,9 +200,10 @@ export function slugProblem(
 }
 
 /** The catalog entry after a saved change, shown while the hub's own answer is on its way. */
-export function withMeta(page: CatalogPage, meta: PageMeta): CatalogPage {
+export function withMeta(page: CatalogPage, meta: PageMeta, customerChange: CustomerChange | null = null): CatalogPage {
   const searchable = [meta.title, meta.summary, meta.project, meta.customer, meta.appliesTo, ...meta.tags, page.slug]
-  const reassigned = (meta.customer ?? null) !== page.customer
+  // A corrected name keeps the access; another customer, or a change the owner did not explain, resets it (D-48).
+  const reassigned = (meta.customer ?? null) !== page.customer && customerChange !== 'rename'
   return {
     ...page,
     title: meta.title,

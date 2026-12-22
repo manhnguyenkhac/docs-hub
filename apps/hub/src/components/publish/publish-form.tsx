@@ -17,6 +17,7 @@ import { fetchPageMeta, pageFilesQuery, showMetaInCatalog } from '@/lib/api-publ
 import { clearDraft, loadDraft, publishDraftKey, saveDraft } from '@/lib/draft-store'
 import { cleanPastedHtml, detectTitle, looksLikeHtml, TITLE_SEARCH_CHARS } from '@/lib/html-text'
 import {
+  customerNames,
   draftOf,
   EMPTY_DRAFT,
   type FieldErrors,
@@ -32,6 +33,7 @@ import {
 import { errorCode, errorMessage } from '@/lib/publish-errors'
 import { readErrorMessage, readPickedFiles } from '@/lib/read-files'
 import { type ChosenFile, entryOptions, fitEntry, removedPaths, withoutFile } from '@/lib/site-files'
+import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { catalogValues, conflictText } from './catalog-values'
 import { Disclosure, TextField } from './field'
 import { MetaFields } from './meta-fields'
@@ -65,7 +67,7 @@ export function PublishForm({
   slug: string | null
   initialBase: PageMetaResponse | null
   page: CatalogPage | null
-  onDone: (published: { slug: string; title: string; commit: string }) => void
+  onDone: (published: { slug: string; title: string; commit: string; transferred: boolean }) => void
 }) {
   const queryClient = useQueryClient()
   const pages = useQuery(pagesQuery).data?.pages
@@ -75,11 +77,12 @@ export function PublishForm({
   const [base, setBase] = useState(initialBase)
   const saved = useMemo(() => (base ? draftOf(base.meta) : EMPTY_DRAFT), [base])
   const [stored] = useState(() => loadDraft(key))
-  const [draft, setDraft] = useState<MetaDraft>(() =>
-    // The entry belongs to the chosen files, which a reload forgets.
-    stored ? { ...rebaseDraft(stored.draft, stored.saved, saved).draft, entry: saved.entry } : saved,
-  )
+  /** The kept draft moved onto the version read now; fields that version changed as well are named to the owner. */
+  const [rebased] = useState(() => stored && rebaseDraft(stored.draft, stored.saved, saved))
+  // The entry belongs to the chosen files, which a reload forgets.
+  const [draft, setDraft] = useState<MetaDraft>(() => (rebased ? { ...rebased.draft, entry: saved.entry } : saved))
   const [restored, setRestored] = useState(stored !== null)
+  const restoredConflicts = rebased?.conflicts.filter((field) => field !== 'entry') ?? []
   const [typedSlug, setTypedSlug] = useState(stored?.slugEdited ? (stored.slug ?? '') : null)
   const [note, setNote] = useState(stored?.note ?? '')
 
@@ -132,17 +135,25 @@ export function PublishForm({
   const fieldErrors = attempts > 0 ? (parsed.errors ?? NO_ERRORS) : NO_ERRORS
   // An address that is taken or malformed shows at once; a missing one only after the owner tries to publish.
   const slugError = slugIssue && (attempts > 0 || slugText !== '') ? slugIssue : null
+  const names = customerNames(draft, base?.meta ?? null)
+  const { answer, setAnswer } = useCustomerAnswer(names)
+  const unanswered = names !== null && answer === null
+  const metaFields = new Set<MetaField>([
+    ...(Object.keys(parsed.errors ?? {}) as MetaField[]),
+    ...(unanswered ? (['customer'] as const) : []),
+  ])
   const blockers = [
     ...(siteProblems.length > 0 ? ['File của trang'] : []),
     ...(consentMissing ? ['Xác nhận bỏ file cũ'] : []),
     ...(slugIssue ? ['Địa chỉ'] : []),
-    ...(Object.keys(parsed.errors ?? {}) as MetaField[]).map((field) => META_FIELD_LABELS[field]),
+    ...[...metaFields].map((field) => META_FIELD_LABELS[field]),
   ]
 
   const { state, start, cancel, reset } = usePublish((job: PublishJob, commit: string) => {
     clearDraft(key)
-    showMetaInCatalog(queryClient, job.slug, job.meta)
-    onDone({ slug: job.slug, title: job.meta.title, commit })
+    const change = job.customerChange ?? null
+    showMetaInCatalog(queryClient, job.slug, job.meta, change)
+    onDone({ slug: job.slug, title: job.meta.title, commit, transferred: change === 'transfer' })
   })
   const running = state.status === 'running'
   /** Something about the chosen files is not known yet. */
@@ -256,7 +267,7 @@ export function PublishForm({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (running || checking) return
-    if (siteProblems.length > 0 || consentMissing || slugIssue || !parsed.meta) {
+    if (siteProblems.length > 0 || consentMissing || slugIssue || !parsed.meta || unanswered) {
       setAttempts((count) => count + 1)
       return
     }
@@ -266,7 +277,14 @@ export function PublishForm({
       size: blob.size,
       read: async () => new Uint8Array(await blob.arrayBuffer()),
     }))
-    void start({ slug: slugText, meta: parsed.meta, files, base, note: note.trim() })
+    void start({
+      slug: slugText,
+      meta: parsed.meta,
+      files,
+      base,
+      note: note.trim(),
+      ...(answer && { customerChange: answer }),
+    })
   }
 
   useEffect(() => {
@@ -312,6 +330,7 @@ export function PublishForm({
       errors={fieldErrors}
       saved={base?.meta ?? null}
       gone={page?.visibility === 'gone'}
+      customer={{ names, answer, onAnswer: setAnswer, missing: attempts > 0 && unanswered }}
       projects={projects}
       customers={customers}
       entries={entries}
@@ -332,7 +351,8 @@ export function PublishForm({
       }
     />
   )
-  const metaError = Object.keys(fieldErrors).length > 0
+  // Also opened for a question about the customer, as when a kept draft names another one.
+  const metaError = Object.keys(fieldErrors).length > 0 || names !== null
 
   return (
     <form ref={form} noValidate onSubmit={submit} className="min-w-0">
@@ -340,6 +360,8 @@ export function PublishForm({
         <div className="mt-4">
           <Notice>
             Đã giữ lại thông tin bạn đang điền. File hoặc HTML đã chọn thì cần chọn lại.
+            {restoredConflicts.length > 0 &&
+              ` Từ lần điền trước, trang đã có phiên bản mới hơn.${conflictText(restoredConflicts)}`}
             <Button variant="outline" className="mt-2 flex h-11 px-4" onClick={startOver}>
               Xoá và điền lại
             </Button>

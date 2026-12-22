@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { hubFetch } from '@/lib/api-publish'
 import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
 
-export type PublishJob = Pick<PublishOptions, 'slug' | 'meta' | 'files' | 'base' | 'note'>
+export type PublishJob = Pick<PublishOptions, 'slug' | 'meta' | 'files' | 'base' | 'note' | 'customerChange'>
 
 export type PublishState =
   | { status: 'idle' }

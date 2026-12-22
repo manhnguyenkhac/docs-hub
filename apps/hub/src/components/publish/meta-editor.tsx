@@ -1,5 +1,6 @@
 import {
   type CatalogPage,
+  type CustomerChange,
   checkSiteFiles,
   type PageMeta,
   type PageMetaResponse,
@@ -14,7 +15,7 @@ import { pagesQuery } from '@/lib/api'
 import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
 import { clearDraft, loadDraft, metaDraftKey, saveDraft } from '@/lib/draft-store'
 import {
-  customerChanged,
+  customerNames,
   draftOf,
   type FieldErrors,
   META_FIELD_LABELS,
@@ -25,6 +26,7 @@ import {
 } from '@/lib/meta-form'
 import { errorCode, errorMessage, failureMessage } from '@/lib/publish-errors'
 import { entryOptions } from '@/lib/site-files'
+import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { catalogValues, conflictText } from './catalog-values'
 import { MetaFields } from './meta-fields'
 
@@ -94,12 +96,19 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const key = metaDraftKey(slug)
   const [base, setBase] = useState(initialBase)
   const saved = useMemo(() => draftOf(base.meta), [base])
-  const [draft, setDraft] = useState(() => {
+  /** Typed on an earlier visit, moved onto the version read now. */
+  const [restored] = useState(() => {
     const stored = loadDraft(key)
-    return stored ? rebaseDraft(stored.draft, stored.saved, saved).draft : saved
+    return stored && rebaseDraft(stored.draft, stored.saved, saved)
   })
+  const [draft, setDraft] = useState(restored?.draft ?? saved)
   const [attempts, setAttempts] = useState(0)
-  const [reloadNote, setReloadNote] = useState<string | null>(null)
+  // A newer version may have changed a field the owner typed in too: say so, as after "load the latest version".
+  const [reloadNote, setReloadNote] = useState(() =>
+    restored && restored.conflicts.length > 0
+      ? `Đã giữ lại phần bạn gõ lần trước, nhưng trang đã có phiên bản mới hơn.${conflictText(restored.conflicts)} Kiểm tra lại rồi lưu.`
+      : null,
+  )
   const files = useQuery(pageFilesQuery(slug, base.commit)).data ?? null
 
   useEffect(() => {
@@ -121,26 +130,41 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   }, [draft, files, saved])
   const errors: FieldErrors = { ...siteErrors, ...parsed.errors }
   const invalid = Object.keys(errors) as MetaField[]
+  const names = customerNames(draft, base.meta)
+  const { answer, setAnswer } = useCustomerAnswer(names)
+  const unanswered = names !== null && answer === null
+  const blockers = new Set<MetaField>([...invalid, ...(unanswered ? (['customer'] as const) : [])])
 
   /** The version whose change got no clear answer: it may have been saved. */
   const [unclearTree, setUnclearTree] = useState<string | null>(null)
   const maybeSaved = unclearTree === base.tree
 
-  const finish = (meta: PageMeta, commit?: string) => {
+  const finish = (meta: PageMeta, change: CustomerChange | null, commit?: string) => {
     clearDraft(key)
-    showMetaInCatalog(queryClient, slug, meta)
-    if (gone) return onSaved('Đã lưu. Trang vẫn ở trạng thái Đã gỡ.')
-    const reset = customerChanged(draft, base.meta)
-    if (reset) return onSaved('Đã lưu. Quyền truy cập của trang về Riêng tư; hãy đặt lại nếu cần.', commit)
+    showMetaInCatalog(queryClient, slug, meta, change)
+    const transferred = change === 'transfer'
+    if (gone) {
+      return onSaved(
+        transferred
+          ? 'Đã lưu. Trang vẫn ở trạng thái Đã gỡ; dữ liệu ứng dụng đã lưu của trang đã bị xoá.'
+          : 'Đã lưu. Trang vẫn ở trạng thái Đã gỡ.',
+      )
+    }
+    if (transferred) {
+      return onSaved(
+        'Đã lưu. Quyền truy cập của trang về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền nếu cần.',
+        commit,
+      )
+    }
     onSaved(commit ? 'Đã lưu.' : 'Đã lưu. Trang cập nhật sau ít phút.', commit)
   }
   const save = useMutation({
     mutationFn: async () => {
       if (!parsed.meta) throw new Error('Invalid metadata')
-      const { commit } = await updatePageMeta(slug, parsed.meta, base.tree)
-      return { meta: parsed.meta, commit }
+      const { commit } = await updatePageMeta(slug, parsed.meta, base.tree, answer)
+      return { meta: parsed.meta, change: answer, commit }
     },
-    onSuccess: ({ meta, commit }) => finish(meta, commit),
+    onSuccess: ({ meta, change, commit }) => finish(meta, change, commit),
     onError: (error) => {
       if (errorCode(error) === 'commit_unknown') setUnclearTree(base.tree)
     },
@@ -153,7 +177,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     onSuccess: (latest) => {
       // As it is written to page.json, without the spaces around it.
       const wanted = parseDraft(draft, latest.meta).meta
-      if (maybeSaved && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) return finish(latest.meta)
+      if (maybeSaved && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) return finish(latest.meta, answer)
       const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
       setBase(latest)
       setDraft(rebased.draft)
@@ -174,7 +198,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (save.isPending) return
-    if (invalid.length > 0) {
+    if (blockers.size > 0) {
       setAttempts((count) => count + 1)
       return
     }
@@ -196,6 +220,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
           errors={attempts > 0 ? errors : siteErrors}
           saved={base.meta}
           gone={gone}
+          customer={{ names, answer, onAnswer: setAnswer, missing: attempts > 0 && unanswered }}
           projects={projects}
           customers={customers}
           entries={files && entryOptions(files.map((file) => file.path))}
@@ -211,8 +236,8 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
             ? errorMessage(errorCode(reload.error))
             : save.isError
               ? saveFailure(save.error, maybeSaved)
-              : attempts > 0 && invalid.length > 0
-                ? `Cần sửa trước khi lưu: ${invalid.map((field) => META_FIELD_LABELS[field]).join(', ')}.`
+              : attempts > 0 && blockers.size > 0
+                ? `Cần sửa trước khi lưu: ${[...blockers].map((field) => META_FIELD_LABELS[field]).join(', ')}.`
                 : null
         }
         className="empty:sr-only"

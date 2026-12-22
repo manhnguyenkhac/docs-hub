@@ -1,4 +1,10 @@
-import { type CatalogResponse, type SiteProblem, siteProblemsOf } from '@docs-hub/shared'
+import {
+  type CatalogResponse,
+  type CustomerNames,
+  customerNamesOf,
+  type SiteProblem,
+  siteProblemsOf,
+} from '@docs-hub/shared'
 import { queryOptions } from '@tanstack/react-query'
 import { forgetSavedCatalog, withSavedCopy } from './saved-catalog'
 
@@ -9,13 +15,21 @@ export class ApiError extends Error {
   readonly code: string
   /** What is wrong with the files of the page, for `invalid_site`. */
   readonly problems: readonly SiteProblem[]
+  /** The customer before and after the change, for `customer_change_required`. */
+  readonly customer: CustomerNames | null
 
-  constructor(status: number, code: string, problems: readonly SiteProblem[] = []) {
+  constructor(
+    status: number,
+    code: string,
+    problems: readonly SiteProblem[] = [],
+    customer: CustomerNames | null = null,
+  ) {
     super(`API ${status} ${code}`)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.problems = problems
+    this.customer = customer
   }
 }
 
@@ -33,6 +47,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       response.status,
       typeof code === 'string' ? code : `http_${response.status}`,
       siteProblemsOf(body),
+      customerNamesOf(body),
     )
   }
   return (await response.json()) as T

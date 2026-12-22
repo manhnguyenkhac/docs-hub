@@ -1,7 +1,16 @@
-import { PAGE_STATUSES, PAGE_TYPES, type PageMeta, STATUS_LABELS, TYPE_LABELS } from '@docs-hub/shared'
+import {
+  type CustomerChange,
+  type CustomerNames,
+  PAGE_STATUSES,
+  PAGE_TYPES,
+  type PageMeta,
+  STATUS_LABELS,
+  TYPE_LABELS,
+} from '@docs-hub/shared'
 import type { ReactNode } from 'react'
 import { label } from '@/lib/catalog-labels'
-import { customerChanged, type FieldErrors, META_FIELD_LABELS, type MetaDraft, type MetaField } from '@/lib/meta-form'
+import { type FieldErrors, META_FIELD_LABELS, type MetaDraft, type MetaField } from '@/lib/meta-form'
+import { CustomerChoice } from './customer-choice'
 import { CheckField, Disclosure, SelectField, TextAreaField, TextField } from './field'
 import { Notice } from './notice'
 
@@ -11,6 +20,16 @@ const ADVANCED_FIELDS: MetaField[] = ['entry', 'spa', 'sync']
 const TYPE_OPTIONS = PAGE_TYPES.map((type) => [type, label(TYPE_LABELS, type)] as const)
 const STATUS_OPTIONS = PAGE_STATUSES.map((status) => [status, label(STATUS_LABELS, status)] as const)
 
+/** The question asked when the draft names another customer than the saved page.json. */
+export interface CustomerQuestion {
+  /** null while the customer stays the same, and for a new page. */
+  names: CustomerNames | null
+  answer: CustomerChange | null
+  onAnswer: (change: CustomerChange) => void
+  /** The owner tried to save without an answer. */
+  missing: boolean
+}
+
 /** The fields of page.json, required ones first; used to publish a page and to edit its metadata. */
 export function MetaFields({
   draft,
@@ -18,6 +37,7 @@ export function MetaFields({
   errors,
   saved,
   gone,
+  customer,
   projects,
   customers,
   entries,
@@ -31,6 +51,7 @@ export function MetaFields({
   saved: PageMeta | null
   /** The page was taken down: nobody can open it, so another customer changes nothing about its access. */
   gone: boolean
+  customer: CustomerQuestion
   projects: readonly string[]
   customers: readonly string[]
   /** HTML files to pick the entry from; null when the files are not known. */
@@ -45,7 +66,7 @@ export function MetaFields({
     error: errors[field],
     onChange: (value: string) => onChange({ [field]: value }),
   })
-  // Data sync needs the snapshot store (T5.2) and its exclusions (T5.6) before a page may turn it on.
+  // Turning data sync on needs the exclusions of T5.6 first; a page that has it may only turn it off.
   const syncAllowed = saved?.sync === true
 
   return (
@@ -78,18 +99,23 @@ export function MetaFields({
       <Disclosure
         title="Thông tin thêm: khách hàng, mô tả, thẻ, ngày xác minh"
         unfolded={unfolded}
-        hasError={OPTIONAL_FIELDS.some((field) => errors[field])}
+        // A question about the customer opens it too, also for a draft kept from an earlier visit.
+        hasError={OPTIONAL_FIELDS.some((field) => errors[field]) || customer.names !== null}
       >
         <div className="flex min-w-0 flex-col gap-4">
           <TextField {...text('customer')} suggestions={customers} />
-          <div aria-live="polite" className="-mt-2 empty:sr-only">
-            {customerChanged(draft, saved) && !gone && (
-              <Notice tone="warning">
-                Đổi khách hàng sẽ đưa quyền truy cập của trang về Riêng tư: mật khẩu và link chia sẻ cũ ngừng hoạt động.
-                Sau khi lưu, hãy đặt lại quyền nếu cần.
-              </Notice>
-            )}
-          </div>
+          <p aria-live="polite" className="sr-only">
+            {customer.names && 'Khách hàng đã khác. Hãy chọn ý nghĩa của thay đổi ở ngay bên dưới.'}
+          </p>
+          {customer.names && (
+            <CustomerChoice
+              names={customer.names}
+              value={customer.answer}
+              onChange={customer.onAnswer}
+              gone={gone}
+              missing={customer.missing}
+            />
+          )}
           <TextAreaField {...text('summary')} rows={3} />
           <TextField {...text('tags')} autoCapitalize="none" hint="Cách nhau bằng dấu phẩy, ví dụ: máy chủ, cài đặt." />
           <TextField {...text('appliesTo')} hint="Hệ thống hoặc phiên bản mà tài liệu nói tới." />
@@ -136,13 +162,21 @@ export function MetaFields({
             hint={
               syncAllowed
                 ? 'Hub sao lưu dữ liệu ứng dụng lưu trên trình duyệt và đồng bộ giữa các thiết bị.'
-                : 'Chưa bật được: hub chưa có chỗ lưu dữ liệu này. Dữ liệu trang ghi trên trình duyệt vẫn nằm riêng ở từng thiết bị.'
+                : 'Chưa bật được từ hub: hub chưa có cách chọn những dữ liệu không được đồng bộ. Dữ liệu trang ghi trên trình duyệt vẫn nằm riêng ở từng thiết bị.'
             }
             checked={draft.sync}
             disabled={!syncAllowed}
             error={errors.sync}
             onChange={(sync) => onChange({ sync })}
           />
+          <div aria-live="polite" className="empty:hidden">
+            {syncAllowed && !draft.sync && (
+              <Notice tone="warning">
+                Sau khi lưu, hub ngừng sao lưu và đồng bộ dữ liệu của trang này giữa các thiết bị, và không bật lại được
+                từ hub.
+              </Notice>
+            )}
+          </div>
         </div>
       </Disclosure>
     </div>

@@ -1,4 +1,11 @@
-import { type CommitResponse, type GitTree, GitTreeSchema, type Restore, type VersionsResponse } from '@docs-hub/shared'
+import {
+  type CommitResponse,
+  type CustomerChange,
+  type GitTree,
+  GitTreeSchema,
+  type Restore,
+  type VersionsResponse,
+} from '@docs-hub/shared'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 import { ApiError, request, sendJson } from './api'
 import { type CompareResult, compareFiles } from './versions/compare'
@@ -74,6 +81,11 @@ export const textDiffQuery = ({ oldSha, newSha, kind, maxRows }: TextComparison)
   })
 
 /** Makes a new version with the content of an old one; nothing is overwritten. */
-export function restoreVersion(slug: string, commit: string): Promise<CommitResponse> {
-  return sendJson<CommitResponse>('POST', `${pageUrl(slug)}/restore`, { commit } satisfies Restore)
+export function restoreVersion(
+  slug: string,
+  commit: string,
+  customerChange: CustomerChange | null = null,
+): Promise<CommitResponse> {
+  const body = { commit, ...(customerChange && { customerChange }) } satisfies Restore
+  return sendJson<CommitResponse>('POST', `${pageUrl(slug)}/restore`, body)
 }

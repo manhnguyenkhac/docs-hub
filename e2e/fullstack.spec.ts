@@ -364,6 +364,58 @@ test('a share link opens the page until it is revoked', async ({ page, browser }
   await reader.context().close()
 })
 
+test('a corrected customer name keeps the share link, another customer ends it', async ({ page, browser }) => {
+  await signIn(page)
+  const slug = await deployedPage(page, 'doi-khach', 'Trang đổi khách')
+  await chooseLevel(page, 'Link chia sẻ')
+  await page.getByRole('button', { name: 'Áp dụng' }).click()
+  await page.getByLabel('Gửi cho ai').fill('Người đọc thử')
+  await page.getByRole('button', { name: 'Tạo link' }).click()
+  const url = await secretIn(page, 'Link đã tạo')
+  const reader = await newVisitor(browser)
+  await reader.goto(url)
+  await expect(reader.getByText(PRIVATE_TEXT)).toBeVisible()
+
+  const access = async () => {
+    const answer = await page.request.get(`/api/pages/${slug}/access`)
+    return (await answer.json()) as { visibility: string; links: { revokedAt: string | null }[] }
+  }
+  /** The push of a version reaches the hub before its deploy ends: the hub has compared the catalog with it by then. */
+  const deployed = (count: number) =>
+    expect
+      .poll(
+        async () => {
+          const answer = await page.request.get(`/api/pages/${slug}/versions`)
+          const { versions } = (await answer.json()) as { versions: { deployStatus: string }[] }
+          return `${versions.length} ${versions[0]?.deployStatus}`
+        },
+        { timeout: DEPLOY_TIMEOUT },
+      )
+      .toBe(`${count} live`)
+  /** Saves another customer with this answer and waits until its version is deployed. */
+  const changeCustomer = async (customer: string, answer: string, saved: RegExp, count: number) => {
+    await page.getByRole('button', { name: 'Sửa thông tin' }).click()
+    await page.getByLabel('Khách hàng', { exact: true }).fill(customer)
+    await page.getByRole('radio', { name: answer }).check()
+    await page.getByRole('button', { name: 'Lưu thông tin' }).click()
+    await expect(page.getByText(saved)).toBeVisible()
+    await deployed(count)
+  }
+
+  await changeCustomer('Khách hàng thử', 'Chỉ sửa tên khách', /^Đã lưu\./, 2)
+  expect(await access()).toMatchObject({ visibility: 'link', links: [{ revokedAt: null }] })
+  await reader.reload()
+  await expect(reader.getByText(PRIVATE_TEXT)).toBeVisible()
+
+  await changeCustomer('Khách hàng khác', 'Giao cho khách khác', /^Đã lưu\. Quyền truy cập của trang về Riêng tư/, 3)
+  expect(await access()).toMatchObject({ visibility: 'private', links: [{ revokedAt: expect.any(String) }] })
+  await expect(async () => {
+    await reader.goto(url)
+    await expect(reader.getByText(PRIVATE_TEXT)).toBeHidden({ timeout: 2_000 })
+  }).toPass({ timeout: RULE_TIMEOUT })
+  await reader.context().close()
+})
+
 test('a page that is taken down is gone for everyone until it is put back', async ({ page, browser }) => {
   const title = 'Trang sẽ gỡ'
   await signIn(page)

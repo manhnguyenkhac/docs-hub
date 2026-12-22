@@ -34,7 +34,7 @@ function PublishScreen() {
   return slug ? <NewVersion key={slug} slug={slug} /> : <NewPage key="new" />
 }
 
-type Published = { slug: string; title: string; commit: string } | null
+type Published = { slug: string; title: string; commit: string; transferred: boolean } | null
 
 function NewPage() {
   const [published, setPublished] = useState<Published>(null)

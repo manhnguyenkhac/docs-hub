@@ -1,7 +1,7 @@
 import type { CatalogPage, PageMeta } from '@docs-hub/shared'
 import { describe, expect, it } from 'vitest'
 import {
-  customerChanged,
+  customerNames,
   draftOf,
   EMPTY_DRAFT,
   type MetaDraft,
@@ -130,11 +130,23 @@ it('explains why an address cannot be used', () => {
   })
 })
 
-it('sees a page given to another customer', () => {
-  expect(customerChanged(draftOf(META), META)).toBe(false)
-  expect(customerChanged({ ...draftOf(META), customer: ' Khách hàng B ' }, META)).toBe(false)
-  expect(customerChanged({ ...draftOf(META), customer: '' }, META)).toBe(true)
-  expect(customerChanged({ ...EMPTY_DRAFT, customer: 'Khách hàng D' }, null)).toBe(false)
+it('names the customer before and after when the draft names another one', () => {
+  expect(customerNames(draftOf(META), META)).toBeNull()
+  expect(customerNames({ ...draftOf(META), customer: ' Khách hàng B ' }, META)).toBeNull()
+  expect(customerNames({ ...draftOf(META), customer: ' Khách hàng D ' }, META)).toEqual({
+    from: 'Khách hàng B',
+    to: 'Khách hàng D',
+  })
+  // Removing the customer, or adding one where there was none, is a change too.
+  expect(customerNames({ ...draftOf(META), customer: '  ' }, META)).toEqual({ from: 'Khách hàng B', to: null })
+  const { customer: _, ...without } = META
+  expect(customerNames(draftOf(without), without)).toBeNull()
+  expect(customerNames({ ...draftOf(without), customer: 'Khách hàng D' }, without)).toEqual({
+    from: null,
+    to: 'Khách hàng D',
+  })
+  // A new page has nobody to take it from.
+  expect(customerNames({ ...EMPTY_DRAFT, customer: 'Khách hàng D' }, null)).toBeNull()
 })
 
 it('shows saved metadata in the catalog, with the access reset of a new customer', () => {
@@ -147,6 +159,13 @@ it('shows saved metadata in the catalog, with the access reset of a new customer
   })
   expect(next.searchText).toBe('doi ten tung buoc du an a khach hang b he thong x moi cai-dat')
   expect(withMeta(PAGE, { ...META, customer: 'Khách hàng D' }).visibility).toBe('private')
+  expect(withMeta(PAGE, { ...META, customer: 'Khách hàng D' }, 'transfer').visibility).toBe('private')
+  // A corrected name keeps the access.
+  expect(withMeta(PAGE, { ...META, customer: 'Khách hàng D' }, 'rename')).toMatchObject({
+    customer: 'Khách hàng D',
+    visibility: 'link',
+  })
   const gone = { ...PAGE, visibility: 'gone' as const }
-  expect(withMeta(gone, { ...META, customer: 'Khách hàng D' }).visibility).toBe('gone')
+  expect(withMeta(gone, { ...META, customer: 'Khách hàng D' }, 'transfer').visibility).toBe('gone')
+  expect(withMeta(gone, { ...META, customer: 'Khách hàng D' }, 'rename').visibility).toBe('gone')
 })

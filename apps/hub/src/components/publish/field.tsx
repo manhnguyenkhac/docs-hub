@@ -34,7 +34,15 @@ function Shell({ id, label, hint, error, announce, children }: FieldProps & { id
   )
 }
 
-function FieldError({ id, announce, children }: { id: string; announce?: boolean | undefined; children: ReactNode }) {
+export function FieldError({
+  id,
+  announce,
+  children,
+}: {
+  id: string
+  announce?: boolean | undefined
+  children: ReactNode
+}) {
   return (
     <div id={id} aria-live={announce ? 'polite' : undefined}>
       {children && (

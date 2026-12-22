@@ -89,11 +89,17 @@ async function mockApi(page: Page, onSave?: (route: Route, count: number) => Pro
     if (route.request().method() === 'GET') {
       return route.fulfill({ json: { meta: state.meta, ...state.base } })
     }
-    const saved = route.request().postDataJSON() as { meta: typeof META }
+    const saved = route.request().postDataJSON() as { meta: typeof META; customerChange?: string }
     state.saves.push(saved)
     if (await onSave?.(route, state.saves.length)) return
     const { title, type, project, customer = null, status, summary = null, tags, verifiedAt = null } = saved.meta
-    const reset = customer !== state.entry.customer && state.entry.visibility !== 'gone'
+    // Like the hub: another customer needs an answer, and only a transfer resets the access.
+    const before = (state.meta.customer as string | undefined) ?? null
+    if (customer !== before && !saved.customerChange) {
+      const error = { code: 'customer_change_required', message: 'x', customer: { from: before, to: customer } }
+      return route.fulfill({ status: 409, json: { error } })
+    }
+    const reset = saved.customerChange === 'transfer' && state.entry.visibility !== 'gone'
     const visibility = reset ? 'private' : state.entry.visibility
     const row = { title, type, project, customer, status, summary, tags, verifiedAt, visibility }
     state.entry = { ...state.entry, ...row } as typeof ENTRY
@@ -107,6 +113,10 @@ const editButton = (page: Page) => section(page).getByRole('button', { name: 'S�
 const saveButton = (page: Page) => section(page).getByRole('button', { name: 'Lưu thông tin' })
 /** What the section says about the last change. The editor has a status of its own, before this one, until it closes. */
 const outcome = (page: Page) => section(page).getByRole('status').last()
+/** The customer field; the question below it names customers too. */
+const customerField = (page: Page) => page.getByLabel('Khách hàng', { exact: true })
+const question = (page: Page, name: string) => section(page).getByRole('radiogroup', { name })
+const B_TO_D = 'Khách hàng đổi từ “Khách hàng B” sang “Khách hàng D”. Thay đổi này là:'
 
 test('shows page.json and saves a change with the version it started from', async ({ page }) => {
   const state = await mockApi(page)
@@ -197,34 +207,106 @@ test('follows a saved change until visitors get it', async ({ page }) => {
   await expect(section(page).getByText('Đã lưu.')).toHaveCount(0)
 })
 
-test('says that another customer resets the access, before and after saving', async ({ page }) => {
-  await mockApi(page)
+test('asks what another customer means, with nothing chosen, and keeps the access of a corrected name', async ({
+  page,
+}) => {
+  const state = await mockApi(page)
   await page.goto('/pages/cai-dat')
   await editButton(page).click()
-  const warning = section(page).getByText('Đổi khách hàng sẽ đưa quyền truy cập của trang về Riêng tư')
-  await expect(warning).toBeHidden()
-  await page.getByLabel('Khách hàng').fill('Khách hàng D')
-  await expect(warning).toBeVisible()
-  await page.getByLabel('Khách hàng').fill('Khách hàng B')
-  await expect(warning).toBeHidden()
-  await page.getByLabel('Khách hàng').fill('Khách hàng D')
+  await expect(section(page).getByRole('radiogroup')).toHaveCount(0)
+  await customerField(page).fill('Khách hàng D')
+  const asked = question(page, B_TO_D)
+  await expect(asked).toBeVisible()
+  await expect(asked.getByRole('radio', { checked: true })).toHaveCount(0)
+  await expect(asked.getByRole('radio', { name: 'Chỉ sửa tên khách' })).toHaveAccessibleDescription(
+    'Trang vẫn của khách cũ: quyền truy cập, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu giữ nguyên.',
+  )
+  // The same customer again asks nothing; removing it asks as well.
+  await customerField(page).fill('Khách hàng B')
+  await expect(section(page).getByRole('radiogroup')).toHaveCount(0)
+  await customerField(page).fill('')
+  await expect(question(page, 'Trang không còn ghi khách hàng “Khách hàng B”. Thay đổi này là:')).toBeVisible()
+  await customerField(page).fill('Khách hàng D')
+
+  await saveButton(page).click()
+  await expect(section(page).getByRole('alert')).toHaveText('Cần sửa trước khi lưu: Khách hàng.')
+  await expect(asked).toBeFocused()
+  await expect(asked).toHaveAttribute('aria-invalid', 'true')
+  await expect(asked).toContainText('Chọn một trong hai để tiếp tục.')
+  expect(state.saves).toEqual([])
+  await asked.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+  // An answer is for the names it was given for.
+  await customerField(page).fill('Khách hàng E')
+  await expect(section(page).getByRole('radio', { checked: true })).toHaveCount(0)
+  await customerField(page).fill('Khách hàng D')
+  await asked.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+
   const access = page.getByRole('region', { name: 'Quyền truy cập' }).getByText(/^Mức truy cập: /)
   await expect(access).toHaveText('Mức truy cập: Link chia sẻ')
   await saveButton(page).click()
-  await expect(outcome(page)).toContainText('Quyền truy cập của trang về Riêng tư')
-  await expect(access).toHaveText('Mức truy cập: Riêng tư')
+  await expect(outcome(page)).toHaveText('Đã lưu. Đang đưa lên mạng, thường mất vài phút.')
+  await expect(access).toHaveText('Mức truy cập: Link chia sẻ')
+  expect(state.saves).toEqual([
+    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'rename' },
+  ])
 })
 
-test('does not speak of private access for a page that was taken down', async ({ page }) => {
+test('says what a page loses when it goes to another customer, before and after saving', async ({ page }) => {
+  const state = await mockApi(page)
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await customerField(page).fill('Khách hàng D')
+  const transfer = question(page, B_TO_D).getByRole('radio', { name: 'Giao cho khách khác' })
+  await expect(transfer).toHaveAccessibleDescription(
+    'Trang trở về Riêng tư, mật khẩu và link chia sẻ cũ ngừng hoạt động, dữ liệu ứng dụng đã lưu bị xoá khỏi hub và không hoàn tác được.',
+  )
+  await transfer.check()
+  const access = page.getByRole('region', { name: 'Quyền truy cập' }).getByText(/^Mức truy cập: /)
+  await saveButton(page).click()
+  await expect(outcome(page)).toHaveText(
+    'Đã lưu. Quyền truy cập của trang về Riêng tư và dữ liệu ứng dụng đã lưu đã bị xoá; hãy đặt lại quyền nếu cần. Đang đưa lên mạng, thường mất vài phút.',
+  )
+  await expect(access).toHaveText('Mức truy cập: Riêng tư')
+  expect(state.saves).toEqual([
+    { meta: { ...META, customer: 'Khách hàng D' }, baseTree: BASE.tree, customerChange: 'transfer' },
+  ])
+})
+
+test('keeps a page that was taken down gone with either answer', async ({ page }) => {
   const state = await mockApi(page, undefined, { ...ENTRY, visibility: 'gone' })
   await page.goto('/pages/cai-dat')
   await editButton(page).click()
-  await page.getByLabel('Khách hàng').fill('Khách hàng D')
+  await customerField(page).fill('Khách hàng D')
+  const asked = question(page, B_TO_D)
+  await expect(asked.getByRole('radio', { name: 'Chỉ sửa tên khách' })).toHaveAccessibleDescription(
+    'Trang vẫn của khách cũ: trạng thái Đã gỡ, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu giữ nguyên.',
+  )
+  await expect(asked.getByRole('radio', { name: 'Giao cho khách khác' })).toHaveAccessibleDescription(
+    'Trang vẫn ở trạng thái Đã gỡ, mật khẩu và link chia sẻ cũ ngừng hoạt động, dữ liệu ứng dụng đã lưu bị xoá khỏi hub và không hoàn tác được.',
+  )
   await expect(section(page).getByText('Riêng tư')).toHaveCount(0)
+  await asked.getByRole('radio', { name: 'Giao cho khách khác' }).check()
   await saveButton(page).click()
-  await expect(outcome(page)).toHaveText('Đã lưu. Trang vẫn ở trạng thái Đã gỡ.')
+  await expect(outcome(page)).toHaveText(
+    'Đã lưu. Trang vẫn ở trạng thái Đã gỡ; dữ liệu ứng dụng đã lưu của trang đã bị xoá.',
+  )
   expect(state.saves).toHaveLength(1)
   await expect(page.getByText('Trang đã được gỡ', { exact: true })).toBeVisible()
+})
+
+test('warns before data sync is turned off, which the hub cannot undo', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await section(page).getByText('Nâng cao: file mở đầu tiên').click()
+  const sync = page.getByLabel('Đồng bộ dữ liệu trình duyệt')
+  const warning = section(page).getByText('Sau khi lưu, hub ngừng sao lưu và đồng bộ dữ liệu của trang này')
+  await expect(sync).toBeChecked()
+  await expect(warning).toBeHidden()
+  await sync.uncheck()
+  await expect(warning).toContainText('không bật lại được từ hub')
+  await sync.check()
+  await expect(warning).toBeHidden()
 })
 
 test('names what does not fit when the hub refuses a change', async ({ page }) => {
@@ -419,10 +501,36 @@ test('keeps typed text across a reload, and drops it on request', async ({ page 
   await page.getByLabel('Tiêu đề').fill('Đang gõ dở')
   await page.reload()
   await expect(page.getByLabel('Tiêu đề')).toHaveValue('Đang gõ dở')
+  await expect(section(page).getByText('Đã giữ lại phần bạn gõ lần trước')).toHaveCount(0)
   await section(page).getByRole('button', { name: 'Bỏ thay đổi' }).click()
   await page.reload()
   await expect(editButton(page)).toBeVisible()
   await expect(page.getByLabel('Tiêu đề')).toBeHidden()
+})
+
+test('names the fields a newer version changed when typed text comes back', async ({ page }) => {
+  const state = await mockApi(page)
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await page.getByLabel('Tiêu đề').fill('Tiêu đề gõ trên điện thoại')
+  await page.getByLabel('Áp dụng cho').fill('Hệ thống X')
+  // Meanwhile a computer pushes a version that changes the title as well.
+  state.meta = { ...META, title: 'Tiêu đề từ máy tính', summary: 'Mô tả từ máy tính' }
+  state.base = NEWER
+  await page.reload()
+  await expect(section(page).getByRole('status').first()).toHaveText(
+    'Đã giữ lại phần bạn gõ lần trước, nhưng trang đã có phiên bản mới hơn. Phiên bản đó cũng đã sửa: Tiêu đề; form đang giữ phần bạn gõ. Kiểm tra lại rồi lưu.',
+  )
+  await expect(page.getByLabel('Tiêu đề')).toHaveValue('Tiêu đề gõ trên điện thoại')
+  await expect(page.getByLabel('Mô tả ngắn')).toHaveValue('Mô tả từ máy tính')
+  await saveButton(page).click()
+  await expect(outcome(page)).toHaveText('Đã lưu. Đang đưa lên mạng, thường mất vài phút.')
+  expect(state.saves).toEqual([
+    {
+      meta: { ...META, title: 'Tiêu đề gõ trên điện thoại', summary: 'Mô tả từ máy tính', appliesTo: 'Hệ thống X' },
+      baseTree: NEWER.tree,
+    },
+  ])
 })
 
 test('says why page.json cannot be read and offers a retry', async ({ page }) => {
