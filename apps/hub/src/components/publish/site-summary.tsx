@@ -78,7 +78,7 @@ export function SiteSummary({
       <div
         ref={summary}
         tabIndex={-1}
-        className="min-w-0 rounded-2xl border border-border bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+        className="min-w-0 rounded-2xl border border-border bg-card p-4 focus-visible:outline-2 focus-visible:outline-foreground"
       >
         <p className="flex items-center gap-2 font-medium">
           <FileCheck aria-hidden="true" className="size-4 shrink-0" />

@@ -48,6 +48,8 @@ export interface PageAccess {
   slug: string
   visibility: CatalogVisibility
   hasPassword: boolean
+  /** Where the page opens for a visitor; null while the hub does not know the host of the pages. */
+  url: string | null
   /** Newest first; revoked and expired links included. */
   links: ShareLink[]
 }

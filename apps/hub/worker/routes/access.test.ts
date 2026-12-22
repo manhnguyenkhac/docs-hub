@@ -172,6 +172,7 @@ describe('GET /api/pages/:slug/access', () => {
       slug: 'cai-dat',
       visibility: 'private',
       hasPassword: false,
+      url: 'https://cai-dat.pages.test/',
       links: [],
     })
     // Reading writes nothing.
@@ -189,6 +190,7 @@ describe('GET /api/pages/:slug/access', () => {
       slug: 'cai-dat',
       visibility: 'link',
       hasPassword: true,
+      url: 'https://cai-dat.pages.test/',
       links: [
         { id: last, label: 'Mới', expiresAt: FUTURE.toISOString(), revokedAt: null, lastUsedAt: null, useCount: 0 },
         {
@@ -201,6 +203,30 @@ describe('GET /api/pages/:slug/access', () => {
         },
       ],
     })
+  })
+})
+
+describe('the address of the page', () => {
+  it('comes with every answer and names the entry file when that is not index.html', async () => {
+    await seedPage(db, 'ghi-chu', { entry: 'ban do.html' })
+    const url = 'https://ghi-chu.pages.test/ban%20do.html'
+    for (const [method, path, body] of [
+      ['GET', '/access'],
+      ['PUT', '/access', { visibility: 'public' }],
+      ['POST', '/take-down'],
+      ['POST', '/put-back'],
+    ] as [string, string, unknown?][]) {
+      expect(await ok(call(method, `/ghi-chu${path}`, body))).toMatchObject({ slug: 'ghi-chu', url })
+    }
+    expect(await ok(call('POST', '/ghi-chu/access/password', {}))).toMatchObject({ access: { url } })
+  })
+
+  it('is null while the host of the pages is not configured, and the rule still loads', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const app = createApp(() => getAuthState(env))
+    const response = await app.request(hubRequest('/api/pages/cai-dat/access', { jar }), {}, { ...env, PAGES_HOST: '' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ visibility: 'private', url: null })
   })
 })
 

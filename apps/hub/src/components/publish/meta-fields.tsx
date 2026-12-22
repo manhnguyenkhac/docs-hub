@@ -73,7 +73,8 @@ export function MetaFields({
     <div className="flex min-w-0 flex-col gap-4">
       <TextField {...text('title')} required enterKeyHint="next" />
       {address}
-      <div className="grid grid-cols-2 gap-3">
+      {/* Side by side, or one below the other when larger text leaves no room for their values. */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-3">
         <SelectField
           label={META_FIELD_LABELS.type}
           value={draft.type}

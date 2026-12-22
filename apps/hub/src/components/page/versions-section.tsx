@@ -1,6 +1,6 @@
 import { type CatalogPage, formatDateTime, type PageVersion, runningCommit } from '@docs-hub/shared'
 import { useIsMutating } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { Section } from '@/components/screen'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,7 @@ import { restoreKey } from '@/lib/api-versions'
 import { accessResetText } from '@/lib/customer-outcome'
 import { failedRestoreMessage, loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
+import { useFocusAdded, useHistoryFold } from '@/lib/versions/history-fold'
 import { aboutVersion, PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useFollowedVersions } from '@/lib/versions/use-followed-versions'
 import { type LeftRestore, useLeftRestore, useTellRestores } from '@/lib/versions/use-left-restore'
@@ -59,6 +60,11 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   useTellRestores(slug, versions.length > 0)
   const leftSource = versions.find(({ commit }) => commit === left?.source) ?? null
   const leftNote = left?.status === 'done' && left.accessReset ? accessResetText(left.accessReset, gone) : null
+  const running = gone ? null : runningCommit(versions)
+  const { shown, folded, unfold } = useHistoryFold(slug, versions, [running, left?.source])
+  const items = useRef<HTMLUListElement>(null)
+  const moreButton = useRef<HTMLButtonElement>(null)
+  const focusAdded = useFocusAdded(items, moreButton, versions, shown)
 
   if (list.isPending) {
     return (
@@ -104,14 +110,16 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   }
   /** The version that the running restore brings back. */
   const bringingBack = left?.status === 'running' ? left.source : restoring?.version.commit
-  const running = gone ? null : runningCommit(versions)
   return (
     <>
       <div role="status">
         {message && <p className="mb-3 rounded-lg border border-border bg-muted/60 p-3 text-sm">{message}</p>}
       </div>
-      <ul className="min-w-0 divide-y divide-border rounded-2xl border border-border bg-card text-card-foreground">
-        {versions.map((version, index) => (
+      <ul
+        ref={items}
+        className="min-w-0 divide-y divide-border rounded-2xl border border-border bg-card text-card-foreground"
+      >
+        {versions.slice(0, shown).map((version, index) => (
           <VersionItem
             key={version.commit}
             slug={slug}
@@ -133,12 +141,19 @@ function VersionHistory({ page }: { page: CatalogPage }) {
         className="mt-3 empty:mt-0"
       />
       <ErrorAlert message={leftFailure(left, leftSource, gone)} className="mt-3 empty:mt-0" />
-      {list.hasNextPage && (
+      {(folded || list.hasNextPage) && (
         <Button
+          ref={moreButton}
           variant="outline"
           className="mt-3 min-h-11 w-full px-4"
           disabled={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
+          focusableWhenDisabled
+          onClick={() => {
+            focusAdded()
+            unfold()
+            // The loaded ones first; the next press loads more.
+            if (!folded) void list.fetchNextPage()
+          }}
         >
           {list.isFetchingNextPage ? 'Đang tải…' : 'Xem thêm phiên bản cũ'}
         </Button>

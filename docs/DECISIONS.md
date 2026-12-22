@@ -978,3 +978,13 @@
 - **Giới hạn đã biết, không thêm migration:** không chỉ mục nào chứa `kind`. Lọc "Chủ sở hữu", "Mật khẩu" hay "Link chia sẻ" cho mọi trang phải đọc qua các hàng `denied`, tệ nhất khoảng 60.000 hàng sau hai tuần bị dò liên tục. Đo trên D1 local với 60.000 hàng `denied`: 60.030 hàng cho một lần đọc, tức khoảng 80 lần là hết 5 triệu lượt đọc của ngày, mà gate dùng chung hạn mức đó. Không lọc loại, hoặc lọc "Bị từ chối" lúc đó, chỉ đọc 51 hàng.
   - Vì vậy danh sách **không tự đọc lại khi quay lại app** (`refetchOnWindowFocus: false`): mỗi lần đọc lại là đọc lại mọi phần đã tải. Nó đọc lại khi mở lại màn hình sau 30 giây hoặc khi có mạng trở lại. Không màn hình nào có sẵn nút tải lại lúc bình thường nên không thêm: app để mở qua đêm thì phải rời màn hình rồi vào lại, và chữ "Hôm nay" là theo lần đọc cuối (ngày bên cạnh vẫn đúng).
 - **Nhật ký trống không có nghĩa là không ai mở.** Màn hình nói rõ điều này, vì chủ sẽ dùng nó để đoán xem một link bị lộ đã có người dùng chưa. Không có hàng: trang công khai; script và công cụ tải không gửi như trình duyệt; file không phải HTML do người đã vào được mở; lượt thử mật khẩu khi form đang khoá (429); mật khẩu sai trong cùng phút mạng đó vừa bị từ chối; lượt bị từ chối vượt trần 3 hàng mỗi phút.
+
+### D-79 · Hub hiện địa chỉ của trang và thu gọn lịch sử dài (T3.5, T4.3, 22/12/2026)
+
+- **Bối cảnh:** đi hết sản phẩm trên bản dùng thử (22/12/2026) thấy mức Mật khẩu bảo gửi địa chỉ và mật khẩu cho người xem, nhưng hub không hiện địa chỉ ở đâu. Trang nhiều phiên bản đẩy "Đăng phiên bản mới" và "Sửa thông tin" xuống dưới cả danh sách: mỗi phiên bản cao khoảng 155 px.
+- **Lựa chọn:**
+  - Mức Mật khẩu và Công khai hiện địa chỉ, có sao chép và chia sẻ. Worker tính địa chỉ (`PageAccess.url`) từ slug, `entry` và `PAGES_HOST`, không lấy gì từ request; `null` khi gate chưa được cấu hình. Chỉ phiên của chủ nhận được.
+  - Không hiện ở Riêng tư (người khác mở sẽ bị đưa về trang đăng nhập) và Link chia sẻ (địa chỉ trần không mở được, mỗi link đã có địa chỉ riêng).
+  - Bộ nhớ tạm chỉ giữ một thứ: sao chép địa chỉ thì ô mật khẩu thôi báo "Đã sao chép", để mật khẩu chỉ hiện một lần không bị ẩn đi khi chưa lưu.
+  - Lịch sử bắt đầu với 5 bản mới nhất, xuống tới bản đang chạy. Bản đã hiện thì không bị giấu lại khi có bản mới hơn; hub nhớ theo từng trang tới khi tải lại.
+- **Đã loại:** đưa `PAGES_HOST` vào bản build của SPA (thêm một chỗ phải cấu hình và có thể lệch với Worker); chuyển "Đăng phiên bản mới" lên đầu màn hình ("Sửa thông tin" vẫn nằm dưới danh sách dài).

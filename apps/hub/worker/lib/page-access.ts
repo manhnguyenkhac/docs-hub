@@ -10,13 +10,17 @@ import type { CatalogVisibility, PageAccess, PasswordRecord, SetVisibility } fro
 
 type Statement = [sql: string, ...params: (string | number)[]]
 
-export interface AccessChange {
+export interface AccessState {
+  /** The rule and the links; null when the page is not in the catalog. */
+  access: Omit<PageAccess, 'url'> | null
+  /** Entry file of the page, for its URL. */
+  entry: string
+}
+
+/** The state after a write. */
+export interface AccessChange extends AccessState {
   /** False when a condition of the write did not hold: `access` tells which. */
   changed: boolean
-  /** The state after the write; null when the page is not in the catalog. */
-  access: PageAccess | null
-  /** Entry file of the page, for its share URL. */
-  entry: string
 }
 
 const IN_CATALOG = 'EXISTS (SELECT 1 FROM pages WHERE pages.slug = ?1)'
@@ -93,8 +97,8 @@ async function run(db: Db, slug: string, write?: Statement, ...more: Statement[]
   }
 }
 
-export async function readAccess(db: Db, slug: string): Promise<PageAccess | null> {
-  return (await run(db, slug)).access
+export function readAccess(db: Db, slug: string): Promise<AccessState> {
+  return run(db, slug)
 }
 
 /** Not changed when the page is `gone`, or for `password` while no password is set. */

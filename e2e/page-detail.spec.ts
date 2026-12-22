@@ -51,6 +51,15 @@ test('says so when the page is not in the catalog or the address is invalid', as
   }
 })
 
+test('an address the hub does not have says so in Vietnamese and leads back to the catalog', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/khong-co-man-hinh-nay')
+  await expect(page.getByRole('heading', { level: 1, name: 'Không có địa chỉ này' })).toBeVisible()
+  await expect(page).toHaveTitle(/Không có địa chỉ này/)
+  await page.getByRole('link', { name: 'Danh mục' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Tìm trang' })).toBeVisible()
+})
+
 test('sends a signed-out visitor to the login screen', async ({ page }) => {
   await page.route('**/api/me', (route) => route.fulfill({ status: 401, json: { error: { code: 'unauthorized' } } }))
   for (const path of ['/pages/cai-dat', '/publish', '/settings']) {

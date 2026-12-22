@@ -1,8 +1,8 @@
 import { Check, Copy, Share2, TriangleAlert } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef } from 'react'
+import { CopyStatus } from '@/components/copy-status'
 import { Button } from '@/components/ui/button'
-
-type CopyState = 'idle' | 'copied' | 'failed'
+import { canShare, shareUrl, useCopy } from '@/lib/use-copy'
 
 /**
  * A password, share URL or API token the server answers only once. It stays on screen until the owner says it is
@@ -24,19 +24,9 @@ export function SecretOnce({
 }) {
   const id = useId()
   const ref = useRef<HTMLDivElement>(null)
-  const [copy, setCopy] = useState<CopyState>('idle')
-  const canShare = shareable && typeof navigator.share === 'function'
+  const [copied, copy] = useCopy()
 
   useEffect(() => ref.current?.focus(), [])
-
-  const copySecret = async () => {
-    try {
-      await navigator.clipboard.writeText(secret)
-      setCopy('copied')
-    } catch {
-      setCopy('failed')
-    }
-  }
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls; this group only shows a value.
@@ -45,7 +35,7 @@ export function SecretOnce({
       role="group"
       tabIndex={-1}
       aria-labelledby={id}
-      className="rounded-2xl border border-foreground/40 bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+      className="rounded-2xl border border-foreground/40 bg-card p-4 focus-visible:outline-2 focus-visible:outline-foreground"
     >
       <h3 id={id} className="font-semibold text-base">
         {title}
@@ -58,17 +48,12 @@ export function SecretOnce({
         <span>{warning}</span>
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button className="min-h-11 px-4" onClick={() => void copySecret()}>
-          {copy === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <Button className="min-h-11 px-4" onClick={() => void copy(secret)}>
+          {copied === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           Sao chép
         </Button>
-        {canShare && (
-          <Button
-            variant="outline"
-            className="min-h-11 px-4"
-            // Rejects when the owner closes the share sheet: nothing to report.
-            onClick={() => void navigator.share({ url: secret }).catch(() => {})}
-          >
+        {shareable && canShare() && (
+          <Button variant="outline" className="min-h-11 px-4" onClick={() => shareUrl(secret)}>
             <Share2 aria-hidden="true" />
             Chia sẻ
           </Button>
@@ -77,10 +62,7 @@ export function SecretOnce({
           Đã lưu, ẩn đi
         </Button>
       </div>
-      <p role="status" className="mt-1 min-h-5 text-muted-foreground text-sm">
-        {copy === 'copied' && 'Đã sao chép.'}
-        {copy === 'failed' && 'Không sao chép được. Nhấn giữ vào nội dung ở trên để chọn và sao chép.'}
-      </p>
+      <CopyStatus state={copied} />
     </div>
   )
 }

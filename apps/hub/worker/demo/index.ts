@@ -24,6 +24,8 @@ const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize'
 const AUTHORIZE_PATH = '/login/oauth/authorize'
 /** The same paths as `assets.run_worker_first` in the hub's wrangler.jsonc. */
 const HUB_WORKER_PATHS = /^\/(api|go)(\/|$)/
+/** The access of a page answers with the address of that page. */
+const ACCESS_PATHS = /^\/api\/pages\/[^/]+\/(access|links|take-down|put-back)(\/|$)/
 const PAGE_ORIGIN = new RegExp(`https://([a-z0-9-]+)\\.${PAGES_HOST.replaceAll('.', '\\.')}`, 'g')
 
 interface Demo {
@@ -61,9 +63,10 @@ async function startDemo(env: DemoEnv, origin: string): Promise<Demo> {
     const headers = new Headers(response.headers)
     const location = headers.get('Location')
     if (location !== null) headers.set('Location', localAddresses(location))
-    // Only the sign-in and a new share link answer with an address, both to a POST.
+    // The other answers with an address, the sign-in, are to a POST.
+    const hasAddress = request.method === 'POST' || ACCESS_PATHS.test(new URL(request.url).pathname)
     const isJson = headers.get('Content-Type')?.startsWith('application/json') ?? false
-    if (request.method !== 'POST' || !isJson) return new Response(response.body, { status: response.status, headers })
+    if (!hasAddress || !isJson) return new Response(response.body, { status: response.status, headers })
     headers.delete('Content-Length')
     return new Response(localAddresses(await response.text()), { status: response.status, headers })
   }

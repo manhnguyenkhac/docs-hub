@@ -59,6 +59,11 @@ export function grantUrl(pagesHost: string, slug: string, grant: string, to: str
   return `https://${slug}.${pagesHost}${GATE_GRANT_PATH}?${query}`
 }
 
+/** Where the page opens; who gets in is up to its level. */
+export function pageUrl(pagesHost: string, slug: string, entry: string): string {
+  return `https://${slug}.${pagesHost}${startPath(entry)}`
+}
+
 export function shareUrl(pagesHost: string, slug: string, entry: string, token: string): string {
-  return `https://${slug}.${pagesHost}${startPath(entry)}?${new URLSearchParams({ [SHARE_TOKEN_PARAM]: token })}`
+  return `${pageUrl(pagesHost, slug, entry)}?${new URLSearchParams({ [SHARE_TOKEN_PARAM]: token })}`
 }

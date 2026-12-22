@@ -775,6 +775,21 @@ test('says why page.json cannot be read and offers a retry', async ({ page }) =>
   await expect(page.getByLabel('Tiêu đề')).toHaveValue('Đọc được rồi')
 })
 
+test('type and status share a row, and get a row each when the text is twice as large', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  const type = page.getByLabel('Loại')
+  const status = page.getByLabel('Trạng thái')
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 700 })
+    expect((await type.boundingBox())?.y).toBe((await status.boundingBox())?.y)
+  }
+  await page.addStyleTag({ content: 'html { font-size: 200% }' })
+  expect((await status.boundingBox())?.y).toBeGreaterThan((await type.boundingBox())?.y ?? Number.POSITIVE_INFINITY)
+  expect((await type.boundingBox())?.width).toBeGreaterThan(200)
+})
+
 test('leads to a new version, at touch size and without sideways scrolling', async ({ page }) => {
   await mockApi(page)
   await page.goto('/pages/cai-dat')

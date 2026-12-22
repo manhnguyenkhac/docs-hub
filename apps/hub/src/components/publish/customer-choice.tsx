@@ -51,7 +51,7 @@ export function CustomerChoice({
       aria-required
       aria-invalid={missing || undefined}
       aria-describedby={missing ? `${id}-error` : undefined}
-      className="min-w-0 rounded-xl outline-none focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-4"
+      className="min-w-0 rounded-xl focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-4"
     >
       <p id={id} className="mb-2 font-medium text-sm [overflow-wrap:anywhere]">
         {question(names)}

@@ -70,7 +70,7 @@ function CompareScreen() {
         <Link
           to="/pages/$slug"
           params={{ slug }}
-          className="-ml-2 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
+          className="-ml-2 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
         >
           <ArrowLeft aria-hidden="true" className="size-4 shrink-0" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>

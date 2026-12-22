@@ -59,7 +59,7 @@ export function PageCard({ page, stale }: { page: CatalogPage; stale: boolean })
         to="/pages/$slug"
         params={{ slug: page.slug }}
         aria-label={`Quản lý ${page.title}`}
-        className="absolute top-1.5 right-1.5 inline-flex size-11 items-center justify-center rounded-xl text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
+        className="absolute top-1.5 right-1.5 inline-flex size-11 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
       >
         <Settings2 aria-hidden="true" className="size-5" />
       </Link>

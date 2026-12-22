@@ -22,7 +22,7 @@ export function ScreenHeader({ title, children }: { title: string; children?: Re
         to="/"
         // Back to the list as the owner left it: same search, same filters.
         search={lastCatalogSearch()}
-        className="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
+        className="-ml-2 inline-flex h-11 items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
       >
         <ArrowLeft aria-hidden="true" className="size-4" />
         Danh mục

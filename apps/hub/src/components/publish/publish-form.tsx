@@ -491,7 +491,7 @@ function SlugError({ message, takenSlug }: { message: string; takenSlug: string 
           <Link
             to="/publish"
             search={{ slug: takenSlug }}
-            className="flex min-h-11 w-fit items-center rounded underline underline-offset-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+            className="flex min-h-11 w-fit items-center rounded underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-foreground"
           >
             đăng phiên bản mới cho trang đó
           </Link>

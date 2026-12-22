@@ -139,7 +139,7 @@ function FileItem({ change, openAtFirst }: { change: FileChange; openAtFirst: bo
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen(!open)}
-          className="flex min-h-14 w-full gap-2 rounded-2xl p-4 text-left outline-none hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-foreground"
+          className="flex min-h-14 w-full gap-2 rounded-2xl p-4 text-left hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-foreground"
         >
           {summary}
           <ChevronDown

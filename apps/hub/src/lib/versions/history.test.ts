@@ -1,6 +1,6 @@
 import type { PageVersion } from '@docs-hub/shared'
 import { describe, expect, it } from 'vitest'
-import { deployState, flattenVersions, previousVersion, unsettledCommits } from './history'
+import { deployState, flattenVersions, newestCount, previousVersion, unsettledCommits } from './history'
 
 const version = (letter: string, deployStatus: PageVersion['deployStatus'] = null): PageVersion => ({
   commit: letter.repeat(40),
@@ -26,6 +26,29 @@ it('previousVersion finds the next older version among the loaded ones', () => {
   expect(previousVersion(versions, 'a'.repeat(40))?.commit[0]).toBe('b')
   expect(previousVersion(versions, 'b'.repeat(40))).toBeUndefined()
   expect(previousVersion(versions, 'c'.repeat(40))).toBeUndefined()
+})
+
+describe('newestCount', () => {
+  const versions = [...'abcdefgh'].map((letter) => version(letter))
+
+  const commit = (letter: string) => letter.repeat(40)
+
+  it('folds a long history and leaves a short one as it is', () => {
+    expect(newestCount(versions, [])).toBe(5)
+    expect(newestCount(versions.slice(0, 3), [])).toBe(3)
+    expect(newestCount([], [commit('a')])).toBe(0)
+  })
+
+  it('reaches down to the oldest of the versions that have to stay in sight', () => {
+    expect(newestCount(versions, [commit('b')])).toBe(5)
+    expect(newestCount(versions, [commit('g'), commit('f')])).toBe(7)
+    expect(newestCount(versions, [null, undefined, commit('z')])).toBe(5)
+  })
+
+  it('takes no row away when newer versions arrive', () => {
+    const newer = [version('y'), version('x'), ...versions]
+    expect(newestCount(newer, [commit('e')])).toBe(7)
+  })
 })
 
 describe('deployState', () => {

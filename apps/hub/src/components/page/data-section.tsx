@@ -157,11 +157,7 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
           }`}
       </p>
       {/* The dialog was closed before the answer came. */}
-      <div
-        ref={failed}
-        tabIndex={-1}
-        className="rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-foreground"
-      >
+      <div ref={failed} tabIndex={-1} className="rounded-lg focus-visible:outline-2 focus-visible:outline-foreground">
         <ErrorAlert message={failedLater} className="mt-3 empty:mt-0" />
       </div>
       {snapshots.length === 0 ? (

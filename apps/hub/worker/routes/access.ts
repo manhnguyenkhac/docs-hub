@@ -14,9 +14,10 @@ import {
 import { type Context, Hono } from 'hono'
 import type { AppEnv } from '../auth/middleware.ts'
 import { apiError } from '../lib/api-error.ts'
-import { readGateEnv, shareUrl } from '../lib/gate-env.ts'
+import { pageUrl, readGateEnv, shareUrl } from '../lib/gate-env.ts'
 import { readJsonBody } from '../lib/json-body.ts'
 import {
+  type AccessState,
   addShareLink,
   putBack,
   readAccess,
@@ -37,19 +38,27 @@ const pageGone = (c: Context) => apiError(c, 409, 'page_gone', 'The page was tak
 const badRequest = (c: Context) => apiError(c, 400, 'bad_request', 'Invalid request body')
 const notConfigured = (c: Context) => apiError(c, 503, 'gate_not_configured', 'Page access is not configured')
 
+/** The state as the owner sees it, with the address of the page; null when the page is not in the catalog. */
+function forOwner(c: Context<AppEnv>, { access, entry }: AccessState): PageAccess | null {
+  if (!access) return null
+  const gate = readGateEnv(c.env)
+  return { ...access, url: gate && pageUrl(gate.pagesHost, access.slug, entry) }
+}
+
 export const accessRoutes = new Hono<AppEnv>()
 
 accessRoutes.get('/:slug/access', async (c) => {
-  const access = await readAccess(createDb(c.env.DB), c.req.param('slug'))
+  const access = forOwner(c, await readAccess(createDb(c.env.DB), c.req.param('slug')))
   return access ? c.json<PageAccess>(access) : pageNotFound(c)
 })
 
 accessRoutes.put('/:slug/access', async (c) => {
   const body = await readJsonBody(c, SetVisibilitySchema)
   if (!body) return badRequest(c)
-  const { changed, access } = await setVisibility(createDb(c.env.DB), c.req.param('slug'), body.visibility, Date.now())
+  const state = await setVisibility(createDb(c.env.DB), c.req.param('slug'), body.visibility, Date.now())
+  const access = forOwner(c, state)
   if (!access) return pageNotFound(c)
-  if (changed) return c.json<PageAccess>(access)
+  if (state.changed) return c.json<PageAccess>(access)
   if (access.visibility === 'gone') return pageGone(c)
   return apiError(c, 409, 'password_required', 'Set a password first')
 })
@@ -61,9 +70,10 @@ accessRoutes.post('/:slug/access/password', async (c) => {
   if (!gate) return notConfigured(c)
   const password = body.password ?? generatePassword()
   const record = await hashPassword(password, gate.passwordPepper)
-  const { changed, access } = await setPassword(createDb(c.env.DB), c.req.param('slug'), record, Date.now())
+  const state = await setPassword(createDb(c.env.DB), c.req.param('slug'), record, Date.now())
+  const access = forOwner(c, state)
   if (!access) return pageNotFound(c)
-  return changed ? c.json<PasswordCreated>({ password, access }) : pageGone(c)
+  return state.changed ? c.json<PasswordCreated>({ password, access }) : pageGone(c)
 })
 
 accessRoutes.post('/:slug/links', async (c) => {
@@ -88,7 +98,7 @@ accessRoutes.post('/:slug/links', async (c) => {
 
 accessRoutes.delete('/:slug/links/:id', async (c) => {
   const id = /^[1-9]\d{0,14}$/.test(c.req.param('id')) ? Number(c.req.param('id')) : 0
-  const { access } = await revokeShareLink(createDb(c.env.DB), c.req.param('slug'), id, Date.now())
+  const access = forOwner(c, await revokeShareLink(createDb(c.env.DB), c.req.param('slug'), id, Date.now()))
   if (!access) return pageNotFound(c)
   // Revoking a revoked link again is fine: the owner gets what they asked for.
   if (!access.links.some((link) => link.id === id)) return apiError(c, 404, 'link_not_found', 'No such share link')
@@ -96,12 +106,13 @@ accessRoutes.delete('/:slug/links/:id', async (c) => {
 })
 
 accessRoutes.post('/:slug/take-down', async (c) => {
-  const { access } = await takeDown(createDb(c.env.DB), c.req.param('slug'), Date.now())
+  const access = forOwner(c, await takeDown(createDb(c.env.DB), c.req.param('slug'), Date.now()))
   return access ? c.json<PageAccess>(access) : pageNotFound(c)
 })
 
 accessRoutes.post('/:slug/put-back', async (c) => {
-  const { changed, access } = await putBack(createDb(c.env.DB), c.req.param('slug'), Date.now())
+  const state = await putBack(createDb(c.env.DB), c.req.param('slug'), Date.now())
+  const access = forOwner(c, state)
   if (!access) return pageNotFound(c)
-  return changed ? c.json<PageAccess>(access) : apiError(c, 409, 'not_gone', 'The page is not taken down')
+  return state.changed ? c.json<PageAccess>(access) : apiError(c, 409, 'not_gone', 'The page is not taken down')
 })
