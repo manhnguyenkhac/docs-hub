@@ -349,7 +349,7 @@ async function sendIndex(res: ServerResponse, url: URL, ns: Namespace): Promise<
   if (list) {
     const bare = Buffer.from(html.replace(SYNC_SCRIPT_TAG, ''))
     const tag = syncScriptTag(E2E_PAGE_EXCLUDE)
-    html = Buffer.from(injectSyncScript(bare, list === '1' ? tag : tag.replace('{', '{,'))).toString()
+    html = Buffer.from(injectSyncScript(bare, list === '1' ? tag : tag.replaceAll('{', '{,'))).toString()
   }
   if (url.searchParams.get('again')) html = html.replace('<meta charset', `${SYNC_SCRIPT_TAG}<meta charset`)
   if (!ns.isExcludeFixed) ns.exclude = await excludeFingerprint(excludedNames(list ? E2E_PAGE_EXCLUDE : {}))

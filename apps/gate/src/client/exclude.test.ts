@@ -65,7 +65,7 @@ describe('exclude', () => {
     expect(short).not.toBe(long)
     for (const pattern of [short, long]) {
       const matcher = createExcludeMatcher({ localStorage: [pattern], indexedDB: [pattern] })
-      for (const name of [short, long].map((p) => p.replace('*', 'số 1'))) {
+      for (const name of [short, long].map((p) => p.replaceAll('*', 'số 1'))) {
         expect([matcher.localStorageKey(name), matcher.database(name)]).toEqual([true, true])
       }
       expect(matcher.localStorageKey('khoa số 1')).toBe(false)
