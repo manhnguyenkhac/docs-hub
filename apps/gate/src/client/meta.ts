@@ -21,6 +21,11 @@ export interface SyncMeta {
   fresh: boolean
   /** Like `fresh`, but stays true when the user writes something: all the data was made here, since sync.js first ran. */
   startedEmpty: boolean
+  /**
+   * A restore was given up and the page opened without sync: nobody can say for which page this data was made, so it
+   * counts as from before any reset. Missing in records written before it existed.
+   */
+  gaveUp?: boolean
   /** `reset` of the last state for which it is settled whose data this is (SyncStateResponse.reset). */
   reset: number
   /** Left by a restore for the page load that follows it, which reports it and never restores again. */
@@ -46,6 +51,7 @@ export const UNKNOWN_DATA = {
   changedAt: null,
   fresh: false,
   startedEmpty: false,
+  gaveUp: false,
   restored: null,
 } satisfies Partial<SyncMeta>
 
@@ -58,9 +64,10 @@ export interface StoredPayload {
 /**
  * How far a restore got, saved before the step it names. No phase: nothing of the app's data has been touched yet.
  * 'writing': it may be half old, half new. 'resumed': the same, and the page has already reloaded once by itself
- * because the flag that announces the restore was missing.
+ * because the flag that announces the restore was missing. 'given-up': the owner chose to open the page without sync;
+ * what he changes there must not be written over.
  */
-export type RestorePhase = 'writing' | 'resumed'
+export type RestorePhase = 'writing' | 'resumed' | 'given-up'
 
 /**
  * A restore that was decided but is not finished. While this record exists nothing is pushed. Once it has a phase, only
@@ -119,6 +126,7 @@ export function isSyncMeta(value: unknown): value is SyncMeta {
     Number.isFinite(value.clockSkew) &&
     typeof value.fresh === 'boolean' &&
     typeof value.startedEmpty === 'boolean' &&
+    (value.gaveUp === undefined || typeof value.gaveUp === 'boolean') &&
     Number.isSafeInteger(value.reset) &&
     (restored === null ||
       (isRecord(restored) &&
@@ -208,7 +216,8 @@ export function createMetaStore(factory: IDBFactory, name = SYNC_META_DB): MetaS
         phase.onsuccess = () => done([restore.result, phase.result])
       })
       if (!isPendingRestore(restore)) return null
-      return phase === undefined ? restore : { ...restore, phase: phase === 'resumed' ? phase : 'writing' }
+      if (phase === undefined) return restore
+      return { ...restore, phase: phase === 'resumed' || phase === 'given-up' ? phase : 'writing' }
     },
     async stageRestore(restore) {
       await run<null>('readwrite', (store, done) => {

@@ -432,7 +432,7 @@ test.describe('sync.js', () => {
     // Raised with restore and conflicts (T5.3) from 24,576 and 9,216. Private pages are sent with no-store, so every page
     // load downloads it again: keep it small.
     expect(script.byteLength).toBeLessThanOrEqual(40_960)
-    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(14_848)
+    expect(gzipSync(script).byteLength).toBeLessThanOrEqual(15_360)
     expect(script.toString('utf8')).not.toMatch(/^\s*(import|export)\b/m)
     await openSampleApp(context, page, 'owner')
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })

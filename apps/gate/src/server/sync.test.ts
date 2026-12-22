@@ -244,12 +244,20 @@ describe('the history while a snapshot is being backed up', () => {
   })
 
   it('leaves it out before a change the owner made, however new the one being backed up is', async () => {
-    // 30 changes by the owner and the latest; 40 is what the app wrote by itself, and only kept for the backup.
-    for (const id of range(1, SYNC_KEEP_SNAPSHOTS)) await seed(id, { edited: true })
-    await seed(40)
-    await seed(41, { createdAt: NOW })
+    // 27 changes by the owner, the latest and two newer uploads without a change by the owner, which keep their place;
+    // 40 is what the app wrote by itself before those, and only kept for the backup.
+    for (const id of range(1, SYNC_KEEP_SNAPSHOTS - 3)) await seed(id, { edited: true })
+    for (const id of [40, 41, 42]) await seed(id)
+    await seed(43, { createdAt: NOW })
     await setBackup(40)
-    expect(await history()).toEqual([...range(1, SYNC_KEEP_SNAPSHOTS), 41])
+    expect(await history()).toEqual([...range(1, SYNC_KEEP_SNAPSHOTS - 3), 41, 42, 43])
+  })
+
+  it('lists the newest few without a change by the owner, like the pruning', async () => {
+    for (const id of range(1, SYNC_KEEP_SNAPSHOTS + 1)) await seed(id, { edited: true })
+    for (const id of [40, 41]) await seed(id)
+    await seed(42, { createdAt: NOW, edited: true })
+    expect(await history()).toEqual([...range(4, SYNC_KEEP_SNAPSHOTS + 1), 40, 41, 42])
   })
 
   it('leaves that snapshot out only when nothing else keeps it', async () => {

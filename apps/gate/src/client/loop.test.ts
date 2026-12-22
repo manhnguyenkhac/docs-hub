@@ -67,6 +67,8 @@ function setup(opts: SetupOptions = {}) {
     checksum: `sum-${content}`,
     chunks: Array.from({ length: opts.chunks ?? 1 }, () => new Uint8Array(1)),
     chunkChecksums: [],
+    // No key and no record left.
+    ...(content === '' ? { empty: true } : {}),
   })
   const meta: SyncMeta = opts.sharedMeta ?? { ...newSyncMeta(), deviceId: 'dev-a', ...opts.meta }
   /** What the gate answers when the loop asks again. */
@@ -343,7 +345,9 @@ describe('sync loop', () => {
     await t.loop.tick()
     await t.loop.flush('pagehide')
     expect(t.uploads).toHaveLength(2)
-    expect(t.meta).toMatchObject({ changedAt: 1_000_001, lastPushed: { checksum: 'sum-v0' } })
+    // Made at the same moment as the base; the upload goes above it all the same.
+    expect(t.meta).toMatchObject({ changedAt: 1_000_000, lastPushed: { checksum: 'sum-v0' } })
+    expect(t.sentAt.at(-1)).toBe(1_000_001)
     await t.advance(1)
     await t.loop.tick()
     expect(t.uploads.at(-1)).toMatchObject({ reason: 'interval', checksum: 'sum-v1' })
@@ -630,7 +634,8 @@ describe('time of a change', () => {
     // Before the gate could be asked, so the difference between the clocks is not known yet.
     await t.loop.offline()
     t.write('v1')
-    expect(t.meta.changedAt).toBe(9_000_001)
+    // The device's own time until the gate says how wrong it is.
+    expect(t.meta.changedAt).toBe(1_000_000)
     const state = stateOf({ id: 7, createdAt: 9_000_000, checksum: 'old', deviceId: 'dev-b' })
     await t.loop.start({ ...state, skew: 8_500_000 })
     expect(t.sentAt[0]).toBeGreaterThan(9_000_000)
@@ -1170,7 +1175,7 @@ describe('whose write it is', () => {
     expect(t.types()).not.toContain('needs-restore')
   })
 
-  it('empty storage is nobody’s work: it gets the lowest time and is not marked, with or without a known start', async () => {
+  it('empty storage is nobody’s work unless the owner emptied it: then it is a change like any other', async () => {
     const empty = (gen: number) => ({
       gen,
       createdAt: 0,
@@ -1184,8 +1189,9 @@ describe('whose write it is', () => {
       const t = setup({ now: T, meta: { changedAt } })
       t.setPrepare(async (gen) => empty(gen))
       await t.loop.start(enabled)
-      expect(t.sentAt).toEqual([1])
-      expect(t.uploads[0]?.edited).toBe(false)
+      // A browser that deletes the data deletes the change time with it; only the owner leaves one.
+      expect(t.sentAt).toEqual([changedAt ?? 1])
+      expect(t.uploads[0]?.edited).toBe(changedAt !== null)
     }
     // And real data replaces it without keeping it or telling anybody.
     const t = setup({ now: T })
@@ -1193,6 +1199,45 @@ describe('whose write it is', () => {
     await t.loop.start(stateOf({ id: 8, createdAt: T - 1, deviceId: 'dev-b' }))
     expect(t.steps).toEqual(['download', 'stage', 'reload'])
     expect(t.staged[0]?.conflict).toBe(false)
+  })
+
+  it('the owner deleting the last of the data is a change: it gets its time, is marked, and stays unsent until sent', async () => {
+    const t = await open()
+    await t.advance(60_000)
+    t.write('')
+    await t.loop.flush('hidden')
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-', edited: true }])
+    expect(t.sentAt).toEqual([T + 60_000])
+    expect(t.meta).toMatchObject({ changedAt: null, baseVersion: 10, baseCreatedAt: T + 60_000 })
+  })
+
+  it('a clock set back while offline: the change keeps its own time, corrected once the gate is reached', async () => {
+    const HOUR = 3_600_000
+    // Right when it last synced; now an hour behind. The owner changes something at T + 60 s, the phone at T + 120 s.
+    const t = setup({ now: T - HOUR, meta: synced })
+    await t.loop.offline()
+    await t.advance(60_000)
+    t.write('typed')
+    await t.advance(240_000)
+    const phone = info({ id: 8, createdAt: T + 120_000, checksum: 'sum-phone', deviceId: 'dev-b', baseVersion: 5 })
+    await t.loop.start({ ...stateOf(phone), history: [phone, own], skew: HOUR })
+    // The page is in use, so it is not reloaded: the change goes to the history, below the phone's, and he is told.
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-typed', edited: true }])
+    expect(t.sentAt).toEqual([T + 60_000])
+    expect(t.notices).toEqual(['newer'])
+  })
+
+  it('emptied by the owner without a connection, it beats an older change of another device on the next load', async () => {
+    const t = setup({ now: T, meta: synced })
+    await t.loop.offline()
+    await t.advance(60_000)
+    t.write('')
+    await t.advance(5_000)
+    const phone = info({ id: 8, createdAt: T + 30_000, checksum: 'sum-phone', deviceId: 'dev-b', baseVersion: 5 })
+    await t.loop.start({ ...stateOf(phone), history: [phone, own] })
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-', edited: true, reason: 'start' }])
+    expect(t.sentAt).toEqual([T + 60_000])
+    expect(t.staged).toEqual([])
   })
 
   it('a few words typed on a new phone without a connection never beat a full data set, now or later', async () => {
@@ -1274,7 +1319,8 @@ describe('whose write it is', () => {
     t.neverUsed()
     t.appWrite('rewritten')
     await t.loop.start(stateOf({ ...own, createdAt: T - 10 }))
-    expect(t.uploads).toMatchObject([{ reason: 'archive', edited: false, ids: { baseVersion: null } }])
+    // Marked like a change by the owner: it may be the only copy, and must not be pruned before newer app writes.
+    expect(t.uploads).toMatchObject([{ reason: 'archive', edited: true, ids: { baseVersion: null } }])
     expect(t.sentAt).toEqual([T - 11])
     expect(t.staged).toMatchObject([{ id: 5, createdAt: T - 10, conflict: false }])
     expect(t.notices).toEqual([])
@@ -1491,6 +1537,19 @@ describe('a page that the hub has reset', () => {
     open.write('typed')
     await open.loop.flush('hidden')
     expect(open.uploads).toEqual([])
+  })
+
+  it('asks about data that nobody can vouch for, after a restore was given up and the page opened without sync', async () => {
+    // As the first data of a device it beats nothing, but it can be the earlier customer's.
+    const meta = { fresh: true, startedEmpty: true }
+    const t = setup({ now: T, meta: { ...meta, gaveUp: true } })
+    await t.loop.start(reset())
+    expect(t.notices).toEqual(['reset'])
+    expect(t.uploads).toEqual([])
+    const made = setup({ now: T, meta })
+    await made.loop.start(reset())
+    expect(made.notices).toEqual([])
+    expect(made.sentAt).toEqual([1])
   })
 
   it('does not ask when there is nothing from before: empty, made since, or the same as the page has now', async () => {

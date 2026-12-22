@@ -39,6 +39,11 @@ export const SYNC_MAX_CHUNKS = Math.ceil(SYNC_MAX_PAYLOAD_BYTES / (SYNC_CHUNK_MA
  * of SyncStateResponse has one entry more at most: sync.js refuses a longer one.
  */
 export const SYNC_KEEP_SNAPSHOTS = 30
+/**
+ * Of those, the newest snapshots without a change by the owner keep their place however many have one: what a device
+ * that lost a conflict, or the copy that the hub has just replaced by an older one, may be the only copy of.
+ */
+export const SYNC_KEEP_UNEDITED = 3
 /** Browsers allow 64 KiB of keepalive body per document; stay below it with room for the page's own beacons. */
 export const SYNC_KEEPALIVE_MAX_BYTES = 60_000
 

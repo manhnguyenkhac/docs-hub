@@ -12,6 +12,10 @@ describe('meta', () => {
     expect(isSyncMeta({ ...fresh, restored: { ok: true, conflict: false } })).toBe(true)
     expect(isSyncMeta({ ...fresh, restored: { ok: false, conflict: false, tries: 2 }, reset: 7 })).toBe(true)
     expect(isSyncMeta(newSyncMeta())).toBe(true)
+    expect(isSyncMeta({ ...fresh, gaveUp: true })).toBe(true)
+    // Written before that field existed.
+    const { gaveUp: _, ...older } = fresh
+    expect(isSyncMeta(older)).toBe(true)
   })
 
   it('isSyncMeta rejects anything else, so a corrupted or forged record gets a new device id', () => {
@@ -35,6 +39,7 @@ describe('meta', () => {
       { ...fresh, restored: { ok: false, conflict: false, tries: '2' } },
       { ...fresh, startedEmpty: undefined },
       { ...fresh, reset: undefined },
+      { ...fresh, gaveUp: 'yes' },
     ]) {
       expect(isSyncMeta(bad), JSON.stringify(bad)).toBe(false)
     }

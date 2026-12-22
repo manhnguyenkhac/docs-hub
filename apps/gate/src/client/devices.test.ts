@@ -39,13 +39,16 @@ interface Snapshot extends SyncSnapshotInfo {
 const SEEDS = Array.from({ length: 600 }, (_, i) => i + 1)
 const START = Date.UTC(2026, 11, 1)
 const MINUTE = 60_000
-/** SYNC_KEEP_SNAPSHOTS. */
+/** SYNC_KEEP_SNAPSHOTS, and SYNC_KEEP_UNEDITED of them for the newest without a change by the owner. */
 const KEPT = 30
+const KEPT_UNEDITED = 3
 /** Below it nobody has changed the data (SyncUploadMeta.createdAt). */
 const FIRST_CHANGE = 1e12
 /** What the app creates on a device without data. */
 const SEED = 'seed'
 const HALF = 'half-written'
+/** Checksum of storage without any key or record. */
+const EMPTY = 'nothing'
 const isEdit = (edit: string | undefined) => edit !== undefined && edit !== SEED && edit !== HALF
 const checksumOf = ({ edit, rewrite }: Data) => JSON.stringify({ edit, rewrite })
 const settle = async () => {
@@ -93,7 +96,9 @@ class Gate {
 
   private prune(stored: Snapshot) {
     const last = this.inOrder()[0]
-    const rank = (s: Snapshot) => (s === stored ? 2e9 : s.edited ? 1e9 : 0) + s.id
+    const unedited = this.snapshots.filter((s) => !s.edited).toSorted((a, b) => b.id - a.id)
+    const reserved = unedited.slice(0, KEPT_UNEDITED)
+    const rank = (s: Snapshot) => (s === stored ? 3e9 : reserved.includes(s) ? 2e9 : s.edited ? 1e9 : 0) + s.id
     const kept = this.snapshots.toSorted((a, b) => rank(b) - rank(a)).slice(0, KEPT)
     this.snapshots = this.snapshots.filter((s) => s === last || kept.includes(s))
   }
@@ -130,6 +135,8 @@ class World {
    * what was made from that one may lose to it.
    */
   hasChosen = false
+  /** Edits that the owner went back to later, with the very same bytes: they can come back after newer ones. */
+  readonly wentBackTo = new Set<string>()
   /** What the owner changed when he made each edit. */
   readonly madeFrom = new Map<string, string>()
   /** Broken promises. Not thrown: the loop would take an error for a failed upload and go on. */
@@ -204,6 +211,10 @@ class Device {
   trouble: number
   /** Set while an edit and its time are being saved; see edit(). */
   private steady = false
+  /** The data before the last edit made here: the owner can take that edit back, which gives the very same bytes. */
+  private undo: Data | null = null
+  /** The owner emptied the storage here, and the gate may not have that yet. */
+  private emptied = false
   /** Answers to uploads that became the latest with a change by the owner in them. */
   private readonly winners = new WeakSet<UploadResult>()
   /** Epoch of every data this device has sent or may send, by checksum. */
@@ -237,7 +248,7 @@ class Device {
     const { pending, world } = this
     if (!pending) return true
     const hasChanged = pending.previous
-      ? !this.data || checksumOf(this.data) !== pending.previous.checksum
+      ? (this.data ? checksumOf(this.data) : EMPTY) !== pending.previous.checksum
       : !this.meta.fresh || this.meta.changedAt !== null
     if (!pending.phase && hasChanged) {
       this.say('drops the restore: the data has changed')
@@ -266,12 +277,12 @@ class Device {
     }
     const next = world.gate.all.find((s) => s.id === pending.id)
     if (!next) throw new Error('restored a snapshot the gate never had')
-    const isCertain = !world.lostTheTime && !world.hasChosen && !isGone
+    const isCertain = !world.lostTheTime && !world.hasChosen && !isGone && !world.wentBackTo.has(next.edit)
     if (before && isCertain && world.isOlder(next.edit, before.edit)) {
       world.violated(`${this.name} replaces ${before.edit} by ${next.edit}, which it was made from`)
     }
-    // It belongs to the page as it was when the restore was decided.
-    this.data = { ...(JSON.parse(next.checksum) as Data), epoch: this.meta.reset }
+    // It belongs to the page as it was when the restore was decided. Empty: the app creates its data when it starts.
+    this.data = next.checksum === EMPTY ? null : { ...(JSON.parse(next.checksum) as Data), epoch: this.meta.reset }
     if (pending.createdAt >= FIRST_CHANGE) this.joined = true
     this.tries = MAX_RESTORE_TRIES
     Object.assign(this.meta, {
@@ -300,8 +311,8 @@ class Device {
   private upload(page: Page, snap: PreparedSnapshot, ids: UploadIds, reason: string): UploadResult {
     const { world } = this
     const { gate } = world
-    if (snap.empty) return gate.store(snap, SEED, ids)
-    const { edit } = JSON.parse(snap.checksum) as Data
+    // Empty data is stored like the app's first data; emptied by the owner, it is real data all the same.
+    const edit = snap.empty ? SEED : (JSON.parse(snap.checksum) as Data).edit
     if (edit === HALF) world.violated('half-written data is pushed')
     const isFirst = !gate.has(edit)
     const before = gate.snapshots
@@ -310,6 +321,7 @@ class Device {
       `pushes ${edit} (${reason}${snap.edited ? ', edited' : ''}) as #${result.ok ? result.id : result.status}, at ${Math.round((snap.createdAt - START) / 1000)}s`,
     )
     if (!result.ok) return result
+    if (edit === SEED) this.emptied = false
     if (isEdit(edit) && this.epochs.get(snap.checksum) !== gate.resets) {
       world.violated(`${this.name} sends ${edit}, from before the page was reset`)
     }
@@ -326,7 +338,9 @@ class Device {
     // An edit that nobody saw can be taken for a write by the app.
     const marked = before.filter((s) => isEdit(s.edit) && (s.edited || !world.lostTheTime))
     for (const gone of marked.filter((s) => !gate.has(s.edit))) {
-      world.violated(`${gone.edit} is pushed out of the history`)
+      // Only newer changes by the owner, and the newest few app writes, can take its place.
+      const newer = gate.snapshots.filter((s) => s.edited && s.id > gone.id).length
+      if (newer < KEPT - KEPT_UNEDITED - 1) world.violated(`${gone.edit} is pushed out of the history`)
     }
     // The hub made this device's own base the latest again.
     if (result.previous?.id === ids.baseVersion && (result.previous?.createdAt ?? 0) >= FIRST_CHANGE) {
@@ -384,7 +398,7 @@ class Device {
       return maybeDie() ? new Promise(() => {}) : Promise.resolve(result)
     }
     const snapshotOf = (gen: number, data: Data | null): PreparedSnapshot => {
-      const checksum = data ? checksumOf(data) : 'nothing'
+      const checksum = data ? checksumOf(data) : EMPTY
       if (data) this.epochs.set(checksum, data.epoch)
       return { gen, createdAt: 0, size: 1, checksum, chunks: [new Uint8Array(1)], chunkChecksums: [], empty: !data }
     }
@@ -504,22 +518,64 @@ class Device {
     if (!page || !data) return
     const edit = `${this.name}${++world.edits}`
     world.madeFrom.set(edit, data.edit)
-    this.data = { ...data, edit, rewrite: 0 }
+    this.undo = data
+    await this.change({ ...data, edit, rewrite: 0 }, edit)
+  }
+
+  /** The owner takes back his last edit here: the data is byte for byte what it was before. */
+  async goBack() {
+    const { page, world, data, undo } = this
+    if (!page || !data || !undo) return
+    this.undo = null
+    world.wentBackTo.add(undo.edit)
+    // Back to what this device has already sent, or to its base: as if the edit had never been made. What the newest
+    // change is then depends on what happened elsewhere in the meantime.
+    const isSent = this.isSent(checksumOf(undo))
+    await this.change(
+      { ...undo, epoch: data.epoch },
+      `back to ${undo.edit}${isSent ? ', as sent' : ''}`,
+      isSent ? '?' : undo.edit,
+    )
+  }
+
+  /** The owner deletes everything: no key and no record is left. The app creates its first data again when it starts. */
+  async empty() {
+    const { page, world, data } = this
+    if (!page || !data) return
+    this.undo = data
+    // Nothing of what any device had before is needed any more. Empty data is stored as the app's first data.
+    world.hasOldData = false
+    world.wentBackTo.add(SEED)
+    this.emptied = true
+    await this.change(null, 'everything deleted', this.isSent(EMPTY) ? '?' : SEED, data.epoch)
+  }
+
+  /** The same bytes as this device sent last, or as a snapshot from its base on: decide() counts them as sent. */
+  private isSent(checksum: string) {
+    const { lastPushed, baseVersion } = this.meta
+    const fromBase = (s: Snapshot) => baseVersion !== null && s.id >= baseVersion && s.checksum === checksum
+    return lastPushed?.checksum === checksum || this.world.gate.snapshots.some(fromBase)
+  }
+
+  private async change(next: Data | null, what: string, newest = what, epoch = next?.epoch ?? 0) {
+    const { page, world } = this
+    if (!page) return
+    this.data = next
     page.input = world.time
     if (page.blind) {
-      this.say(`edits unseen: ${edit}`)
+      this.say(`edits unseen: ${what}`)
       page.loop.markDirty()
       return
     }
     this.steady = true
     page.loop.markDirty()
     const opening = !page.contact && world.time - page.openedAt < OPENING_MS
-    this.say(`edits: ${edit}${opening ? ' (while opening)' : ''}`)
+    this.say(`edits: ${what}${opening ? ' (while opening)' : ''}`)
     page.untimed = opening
     // A few words on a device that began with nothing only win when there is nothing else.
     const isCertain = !opening && (this.joined || !this.meta.startedEmpty)
     // What a device still has from before a reset is not part of the page.
-    if (data.epoch === world.gate.resets) world.newest = isCertain ? edit : '?'
+    if (epoch === world.gate.resets) world.newest = isCertain ? newest : '?'
     await settle()
     await vi.advanceTimersByTimeAsync(PREPARE_DEBOUNCE_MS)
     await settle()
@@ -599,7 +655,11 @@ class Device {
       world.lostTheTime = true
     }
     if (data && data.edit === world.newest && !world.gate.has(data.edit)) world.newest = '?'
+    // Emptied storage is sent as the app's first data, which the gate may hold from long before.
+    if (this.emptied && world.newest === SEED) world.newest = '?'
+    this.emptied = false
     this.data = null
+    this.undo = null
     this.meta = newSyncMeta()
     this.pending = null
     this.joined = false
@@ -649,7 +709,9 @@ async function run(seed: number) {
       const action = random()
       if (device.page?.asked && world.chance(0.5)) await device.answer(world.chance(0.5))
       else if (!device.page) await (action < 0.04 ? device.evict() : device.open(world.chance(0.8)))
-      else if (action < 0.36) await device.edit()
+      else if (action < 0.3) await device.edit()
+      else if (action < 0.33) await device.goBack()
+      else if (action < 0.36) await device.empty()
       else if (action < 0.58) await (device.page.visible ? device.hide() : device.show())
       else if (action < 0.7) await device.contact()
       else if (action < 0.8) await device.idle(1 + Math.floor(random() * 20))

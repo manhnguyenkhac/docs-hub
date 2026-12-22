@@ -5,16 +5,26 @@ const NOTICE = 'a notice of sync.js'
 
 function setup() {
   const listeners = new Map<string, (event: Event) => void>()
+  /** A dialog of the browser: the owner answers it, which sends no event to the page. */
+  const answer = (value: unknown) =>
+    function (this: unknown) {
+      t.advance(30_000)
+      return value
+    }
   const win = {
     performance: { now: () => steady },
     addEventListener: (type: string, listener: (event: Event) => void, capture: boolean) => {
       expect(capture).toBe(true)
       listeners.set(type, listener)
     },
+    alert: answer(undefined),
+    confirm: answer(true),
+    prompt: answer('tên mới'),
   } as unknown as Window
   let steady = 1_000
   const sinceInput = watchInput(win, (target) => (target as unknown) === NOTICE)
-  return {
+  const t = {
+    win,
     sinceInput,
     /** What the browser sends after something the owner did; `over` for anything else. */
     fire: (type: string, over: Record<string, unknown> = {}) =>
@@ -25,6 +35,7 @@ function setup() {
       steady += steadyToo
     },
   }
+  return t
 }
 
 describe('watchInput', () => {
@@ -45,6 +56,16 @@ describe('watchInput', () => {
       t.advance(500)
       expect(t.sinceInput(), type).toBe(500)
     }
+  })
+
+  it('counts the answer to a dialog of the browser, however long the owner took: what follows is his doing', () => {
+    const t = setup()
+    t.fire('click')
+    expect(t.win.confirm('Xoá hết?')).toBe(true)
+    expect(t.sinceInput()).toBe(0)
+    expect(t.win.prompt('Tên?')).toBe('tên mới')
+    t.win.alert('Đã lưu')
+    expect(t.sinceInput()).toBe(0)
   })
 
   it('ignores what a script sends, what happens in a notice of sync.js, and keys that write nothing', () => {

@@ -52,7 +52,13 @@ function setFlag(win: Window, value: string): void {
   win.localStorage[RESTORE_FLAG] = value
 }
 
-function reloadWithoutSync(win: Window): void {
+/** Also in the metadata: an app that empties localStorage must not let a later load write the restore over its data. */
+async function reloadWithoutSync(win: Window): Promise<void> {
+  try {
+    await createMetaStore(win.indexedDB).markRestore('given-up')
+  } catch (error) {
+    warn('the choice to open without sync is only kept in localStorage', error)
+  }
   setFlag(win, OPEN_WITHOUT_SYNC)
   win.location.reload()
 }
@@ -232,17 +238,23 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
         if (!pending) return
         // Nothing is half-written, and the owner may have changed something since: let the loop decide as always.
         if (!pending.phase) await dropRestore(metaStore, pending)
-        else if (wasOpenedWithoutSync) {
-          // Nobody knows what is here now. As a device's first data it goes to the history and beats nothing.
+        else if (wasOpenedWithoutSync || pending.phase === 'given-up') {
+          // Nobody knows what is here now. As a device's first data it goes to the history and beats nothing; after a
+          // reset of the page it counts as from before.
           const isFirstData = pending.reset === undefined
-          await metaStore.finishRestore({ ...UNKNOWN_DATA, fresh: isFirstData, startedEmpty: isFirstData })
+          await metaStore.finishRestore({
+            ...UNKNOWN_DATA,
+            fresh: isFirstData,
+            startedEmpty: isFirstData,
+            gaveUp: true,
+          })
         } else if (pending.phase === 'writing') {
           // Once by itself: if the flag keeps disappearing, the page would reload for ever.
           await metaStore.markRestore('resumed')
           reloadToRestore()
         } else {
           hold()
-          showRestoreScreen(win, 'failed', reloadToRestore, () => reloadWithoutSync(win))
+          showRestoreScreen(win, 'failed', reloadToRestore, () => void reloadWithoutSync(win))
         }
       })
     }
@@ -322,7 +334,7 @@ async function restoreThenReload(win: Window, extraExclude: SyncExclude): Promis
     warn('the restore could not be finished', error)
     setMark(win, UNFINISHED)
     // The second time, trying again may never help: the owner must be able to use the page.
-    const giveUp = hasFailed ? () => reloadWithoutSync(win) : undefined
+    const giveUp = hasFailed ? () => void reloadWithoutSync(win) : undefined
     showRestoreScreen(win, 'failed', () => win.location.reload(), giveUp)
   }
 }

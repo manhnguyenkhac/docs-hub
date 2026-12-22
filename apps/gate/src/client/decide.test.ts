@@ -93,7 +93,8 @@ describe('decide when a page opens', () => {
     // Not dated later than that: the clock of the device was wrong.
     expect(run(rewritten, { ...basedOn(1, 100), changedAt: 100 + MS })).toEqual(push)
     expect(run(rewritten, basedOn(1, 100), { ...opening, changedWhileOpening: false })).toEqual(restore(true, false))
-    expect(run(rewritten, basedOn(1, 100), { ...opening, empty: true })).toEqual(restore(false, false))
+    // Emptied by the owner: a change like any other.
+    expect(run(rewritten, basedOn(1, 100), { ...opening, empty: true })).toEqual(push)
     // But while a page opens its data can be replaced at any moment: it does not compete with another change.
     const changed = [...rewritten, snapshot(4, 200, OTHER, 3)]
     expect(run(changed, basedOn(1, 100), opening)).toMatchObject({ type: 'restore', archive: true })
@@ -202,7 +203,24 @@ describe('decide when a page opens', () => {
       expect(run(others, meta, { empty: true })).toEqual(restore(false, false))
       expect(run([firstData(1, OTHER)], meta, { empty: true })).toEqual(restore(false, false))
     }
-    expect(run(others, { changedAt: 150 }, { empty: true })).toEqual(restore(true, true))
+    // Emptied by the owner, offline: a change like any other, newer or older than the other device's.
+    expect(run(others, { changedAt: 150 }, { empty: true })).toEqual(push)
+    expect(run(others, { changedAt: 50 }, { empty: true })).toEqual(restore(true, true))
+    const synced = [snapshot(1, 100, ME, null), snapshot(2, 200, OTHER, 1)]
+    expect(run(synced, { ...basedOn(1, 100), changedAt: 300 }, { empty: true })).toEqual(push)
+    expect(run(synced, { ...basedOn(1, 100), changedAt: 150 }, { empty: true })).toEqual(restore(true, true))
+  })
+
+  it('data changed back to an earlier state is a change that nobody has yet', () => {
+    // 1: as before; 2: this device added something; 3: the other device changed 2. Then this device, offline, took back
+    // what it had added: the same bytes as 1, but newer than 3.
+    const history = [snapshot(1, 100, ME, null), snapshot(2, 200, ME, 1), snapshot(3, 300, OTHER, 2)]
+    expect(run(history, { ...basedOn(2, 200), changedAt: 400 }, { checksum: 'sum-1' })).toEqual(push)
+    // Older than 3: it loses, and is in the history already, as 1.
+    expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-1' })).toEqual(restore(false, true))
+    // The same as what this device is based on, or as something newer than the change: nothing to send.
+    expect(run(history, { ...basedOn(2, 200), changedAt: 400 }, { checksum: 'sum-2' })).toEqual(restore(false, false))
+    expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-3' })).toEqual(push)
   })
 
   describe('a device that began without data', () => {

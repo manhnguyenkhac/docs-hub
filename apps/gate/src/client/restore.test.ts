@@ -131,6 +131,13 @@ describe('finishPendingRestore', () => {
     }
   })
 
+  it('never writes over what the owner did after he chose to open the page without sync', async () => {
+    const t = await setup({ phase: 'given-up' })
+    t.checksum.mockResolvedValue('sum-typed without sync')
+    expect(await finishPendingRestore(t.store, t.storage)).toBe(0)
+    expect(t.log).toEqual([])
+  })
+
   it('a deletion after the page was reset forgets everything about the earlier data, and counts as no restore', async () => {
     const t = await setup({ reset: 9 })
     expect(await finishPendingRestore(t.store, t.storage)).toBe(0)

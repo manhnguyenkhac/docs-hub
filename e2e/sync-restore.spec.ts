@@ -1,7 +1,7 @@
 // Two devices of the owner (two browser contexts) sharing app data through sync.js and the gate test double
 // (e2e/sync/server.ts): restore, conflicts and what can go wrong in between. docs/ARCHITECTURE.md §4.6.
 import { randomUUID } from 'node:crypto'
-import { type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test'
+import { type APIRequestContext, type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test'
 import { SYNC_SNAPSHOT_PATH, SYNC_STATE_PATH, type SyncStateResponse } from '../apps/gate/src/sync-protocol.ts'
 import { E2E_HUB_URL, E2E_SLUG, SYNC_E2E_ORIGIN } from './sync/constants.ts'
 import {
@@ -31,6 +31,7 @@ const LOADS = 'e2e:loads'
 const FLAG = '__docs_hub_sync'
 /** sessionStorage key: while it is there, the flag is gone whenever the page loads. */
 const NO_FLAG = 'e2e:no-flag'
+const resetNotice = (page: Page) => page.getByRole('status').filter({ hasText: 'đặt lại trên hub' })
 const OLD = 'Bản cũ trên máy B'
 const NEW = 'Bản mới từ máy A'
 const SYNC_REQUESTS = '**/__hub/sync/**'
@@ -589,8 +590,6 @@ test.describe('the browser deletes everything the page has stored', () => {
 })
 
 test.describe('decisions made in the hub', () => {
-  const resetNotice = (page: Page) => page.getByRole('status').filter({ hasText: 'đặt lại trên hub' })
-
   test('an older snapshot made the latest again reaches the devices without a notice', async ({ browser, request }) => {
     const { a, b, testId } = await twoDevices(browser, OLD)
     await edit(a.page, NEW)
@@ -921,10 +920,8 @@ test.describe('a restore that goes wrong', () => {
     expect(kept && [kept.latest, kept.edited, kept.meta.reason]).toEqual([false, true, 'archive'])
   })
 
-  test('when writing fails again and again the owner can open the page; what he changes there is not lost', async ({
-    browser,
-    request,
-  }) => {
+  /** Writing fails twice on B; the owner opens the page without sync and changes something there. */
+  const giveUpOnB = async (browser: Browser, request: APIRequestContext) => {
     const { a, b, testId } = await twoDevices(browser, OLD)
     await edit(a.page, NEW)
     const posts = snapshotPosts(await captured(request, testId)).length
@@ -953,13 +950,50 @@ test.describe('a restore that goes wrong', () => {
     await hidePage(b.page)
     await expectNoNewPosts(request, testId, posts)
     await showPage(b.page)
-
     await b.page.evaluate(() => sessionStorage.removeItem('e2e:full'))
-    await reopen(b.page)
+    return { b, testId, posts }
+  }
+  const expectKeptAndReplaced = async (
+    { b, testId }: Awaited<ReturnType<typeof giveUpOnB>>,
+    request: APIRequestContext,
+  ) => {
     await expectSoon(note(b.page)).toHaveValue(NEW)
     await expectSoon(notice(b.page)).toContainText('bản của máy này được giữ trong lịch sử')
     const kept = (await captured(request, testId)).snapshots.find((s) => noteOf(s) === 'Sửa khi không đồng bộ')
     expect(kept && [kept.latest, kept.edited]).toEqual([false, true])
+  }
+
+  test('when writing fails again and again the owner can open the page; what he changes there is not lost', async ({
+    browser,
+    request,
+  }) => {
+    const given = await giveUpOnB(browser, request)
+    await reopen(given.b.page)
+    await expectKeptAndReplaced(given, request)
+  })
+
+  test('that choice is not lost with localStorage: the restore is never written over what he changed', async ({
+    browser,
+    request,
+  }) => {
+    const given = await giveUpOnB(browser, request)
+    // The app empties localStorage, and with it the flag that says the page was opened without sync.
+    await given.b.page.evaluate((flag) => localStorage.removeItem(flag), FLAG)
+    await reopen(given.b.page)
+    await expectKeptAndReplaced(given, request)
+  })
+
+  test('what he changed without sync counts as from before a reset of the page: he is asked', async ({
+    browser,
+    request,
+  }) => {
+    const { b, testId, posts } = await giveUpOnB(browser, request)
+    await inHub(request, testId, 'reset')
+    await reopen(b.page)
+    await expectSoon(resetNotice(b.page)).toBeVisible()
+    await expect(note(b.page)).toHaveValue('Sửa khi không đồng bộ')
+    await hidePage(b.page)
+    await expectNoNewPosts(request, testId, posts)
   })
 
   test('not enough room: the old data comes back complete, and nothing half-written is pushed', async ({

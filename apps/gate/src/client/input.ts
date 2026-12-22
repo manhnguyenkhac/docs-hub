@@ -3,6 +3,7 @@
 
 /** What can lead to a change: scrolling ends in pointercancel, moving the pointer and the wheel change nothing. */
 const INPUT_EVENTS = ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown', 'input', 'drop', 'paste']
+const DIALOGS = ['alert', 'confirm', 'prompt'] as const
 /** Keys pressed on the way out of the page, or not doing anything alone. */
 const IDLE_KEY = /^(Alt|AltGraph|CapsLock|Control|Meta|Shift|F5)$/
 
@@ -30,6 +31,17 @@ export function watchInput(win: Window, isOurs: (target: EventTarget | null) => 
   }
   // Registered before any script of the app, on the window and capturing: nothing can stop an event before it arrives.
   for (const type of INPUT_EVENTS) win.addEventListener(type, onInput, true)
+  // Answering a dialog of the browser sends no event to the page, and can take long: "Delete everything?" - OK.
+  for (const name of DIALOGS) {
+    const dialog = win[name] as (...args: unknown[]) => unknown
+    win[name] = ((...args: unknown[]) => {
+      try {
+        return dialog.apply(win, args)
+      } finally {
+        last = now()
+      }
+    }) as never
+  }
   return () => {
     if (!last) return Number.POSITIVE_INFINITY
     const [wall, steady] = now()

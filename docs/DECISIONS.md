@@ -716,13 +716,13 @@
 - **Trạng thái:** đồng bộ vẫn tắt ở mọi trang cho tới T5.6.
 - **Bối cảnh:** 30 bản × 20 MB lớn hơn 500 MB của một database D1. Database đầy thì gate không ghi được vé đã dùng và từ chối mọi trang riêng tư.
 - **Lựa chọn:**
-  - Dùng chung database với gate, có ngân sách cứng: 60 MB mỗi trang, 300 MB mọi trang, tính cả lượt tải lên dở dang. Trang vượt ngân sách thì bỏ lượt dở dang trước, rồi tới snapshot cũ nhất. Tổng vượt thì trả `507` và không xoá dữ liệu của trang nào.
-  - Giữ 30 bản hoàn chỉnh có `id` lớn nhất, cộng bản mới nhất theo giờ máy khách nếu nó cũ hơn, cộng bản hub đang chép sang repo sao lưu. Tỉa theo `created_at` sẽ xoá bản thua xung đột ngay khi vừa lưu.
+  - Dùng chung database với gate, có ngân sách cứng: 60 MB mỗi trang, 300 MB mọi trang, tính cả lượt tải lên dở dang. Trang vượt ngân sách thì bỏ lượt dở dang trước, rồi tới bản app tự ghi, rồi tới bản cũ nhất. Tổng vượt thì trả `507` và không xoá dữ liệu của trang nào.
+  - Giữ 30 bản hoàn chỉnh, cộng bản đang dùng và bản hub đang chép sang repo sao lưu nếu chúng không nằm trong số đó. Thứ tự ưu tiên ở D-73. Tỉa theo `created_at` sẽ xoá bản thua xung đột ngay khi vừa lưu.
   - Chunk cuối là một transaction: ghi chunk, so với bản mới nhất, đánh dấu xong, tỉa. Nhiều nhất 10 lượt dở dang mỗi trang; cron xoá lượt dở dang quá 1 giờ, tính từ chunk đầu. Chấp nhận: mạng chậm tới mức 20 MB không gửi xong trong 1 giờ (dưới khoảng 6 KB/giây) thì không đồng bộ được, dữ liệu vẫn ở trên máy.
   - Gate kiểm SHA-256 của từng chunk và tổng số byte, không băm lại cả payload. Máy tải về phải tự kiểm checksum.
   - Chunk gửi lại vì mất câu trả lời không ghi gì: giống bản đã lưu thì trả `202` như lần đầu, khác thì `409 other_chunk`.
   - Chunk tối đa 250.000 byte (trước là 1.900.000, D-45). Đo trên máy local đang bận: 9,4 ms CPU cho chunk 250 KB, 25 ms cho chunk 500 KB. Payload 20 MB cần tối đa 81 request.
-  - Nhiều nhất 2.900 chunk mỗi ngày UTC cho mọi trang, để đồng bộ không dùng hết lượt ghi D1 của gate (bảng ở D-64). Cả lượt tải lên được tính ngay khi bắt đầu, nên lượt đã bắt đầu luôn gửi tiếp được. 290 chunk cuối chỉ dành cho lượt có tối đa 4 chunk. Hết lượt thì trả `429` kèm `Retry-After` tới 00:00 UTC; dữ liệu vẫn ở trên máy.
+  - Nhiều nhất 2.900 chunk mỗi ngày UTC cho mọi trang, để đồng bộ không dùng hết lượt ghi D1 của gate (bảng ở D-64). Cả lượt tải lên được tính ngay khi bắt đầu, nên lượt đã bắt đầu luôn gửi tiếp được. 290 chunk cuối chỉ dành cho lượt có tối đa 4 chunk. Lượt tải lên trùng với bản đang dùng mà có thay đổi của chủ sở hữu tính là một chunk, vì nó vẫn ghi vào D1. Hết lượt thì trả `429` kèm `Retry-After` tới 00:00 UTC; dữ liệu vẫn ở trên máy.
   - Lưu dạng chữ thường, không mã hoá: mã hoá cộng băm không vừa 10 ms CPU, và mất khoá là mất mọi bản sao lưu. Ai đọc được D1 thì đọc được dữ liệu của trang.
 - **Đã loại:** database D1 riêng cho đồng bộ (thêm một binding và một lần cấu hình Pages, trong khi trần cứng đã đủ bảo vệ gate); khoá upload theo thiết bị (bản mới đẩy mất bản đang gửi dở của cùng máy); chunk dạng BLOB (binding D1 đổi thành mảng số, tốn CPU hơn).
 - **Chấp nhận:** một trang chạy script xấu dưới phiên chủ sở hữu có thể dùng hết số chunk trong ngày của mọi trang. Các trang khác đồng bộ lại sau 00:00 UTC, không mất dữ liệu.
@@ -828,3 +828,36 @@
   - Ai gửi đủ 100.000 request trong một ngày thì hub và mọi trang ngừng tới 07:00 sáng giờ Việt Nam. Gói Free không có cách chặn; nhờ fail closed, lúc đó không trang nào bị lộ.
 - **Đã loại:** chặn mọi service worker (hỏng ba trang hiện có); thêm trường trong `page.json` để cho phép service worker từng trang (chưa làm, chủ sở hữu quyết định).
 - **Theo dõi:** cache của asset server chỉ có trên production; test dùng bản giả dựng theo mã của nó. Kiểm lại ở T3.7: đăng bản bỏ một file, file đó phải trả 404.
+
+### D-73 · Khôi phục dữ liệu trên thiết bị khác và xử lý xung đột (T5.3, 22/12/2026)
+
+- **Trạng thái:** đồng bộ vẫn tắt ở mọi trang cho tới T5.6.
+- **Bối cảnh:** `sync.js` phải thay localStorage và IndexedDB của một app đang chạy mà không biết gì về app đó. App có thể ghi lại dữ liệu cũ đang giữ trong bộ nhớ, tab có thể bị đóng giữa chừng, đồng hồ hai máy có thể lệch.
+- **Nguyên tắc:** thay đổi mà chủ sở hữu thật sự làm không thua, và không bị đẩy khỏi lịch sử, vì những lần app tự ghi.
+- **Lựa chọn:**
+  - **Ghi dữ liệu trong một lượt tải trang riêng, trước khi app chạy.** Lượt 1 quyết định, tải bản mới, kiểm checksum và lưu quyết định. Lượt 2 chặn app, so lại dữ liệu rồi ghi. Lượt 3 app chạy với dữ liệu mới.
+  - **Lưu quyết định trước, ghi sau.** Bản ghi `restore` giữ cả dữ liệu mới lẫn dữ liệu cũ của máy. Dấu `phase` được lưu trước lần ghi đầu tiên: chưa có dấu nghĩa là chưa ghi dở gì, nên bỏ được.
+  - **So lại ngay trước khi ghi.** Dữ liệu đã khác lúc quyết định thì bỏ lần khôi phục này, lần mở sau quyết định lại. Sau 3 lần liên tiếp, trang chạy với dữ liệu của máy và có thông báo.
+  - **Bản mới hơn thắng, theo lúc chủ sở hữu sửa.** Một lần ghi là của chủ khi có thao tác thật (chạm, gõ, thả, dán, hoặc trả lời `alert`/`confirm`/`prompt`) trong 10 giây trước đó. Dữ liệu app tự ghi mang thời điểm "bản gốc + 1 ms". Hai bản cách nhau dưới 1 giây thì coi như giữa chúng không có thay đổi nào của chủ.
+  - **Xoá hết và quay lại cũng là sửa.** Dữ liệu rỗng có thời điểm sửa là việc của chủ; trình duyệt tự xoá dữ liệu thì xoá luôn thời điểm đó. Dữ liệu trùng với một bản **cũ hơn bản gốc** là chủ quay lại trạng thái cũ, một thay đổi chưa ai có. Trùng với chính bản gốc thì không phải thay đổi.
+  - **Bản thua được tải lên lịch sử trước.** Tải lên không được thì không ghi đè gì.
+  - **Cột `edited`** ở `sync_snapshots`: bản có thay đổi của chủ, và mọi bản thua vừa tải lên (có thể là bản duy nhất). Khi tỉa còn 30 bản: bản vừa lưu, 3 bản mới nhất không `edited`, các bản `edited`, rồi `id` lớn. Nhờ vậy app tự lưu bao nhiêu lần cũng chỉ chiếm 3 chỗ.
+  - **Trang bị đặt lại** (gỡ, hoặc giao cho khách khác): hub ghi dấu `sync:reset:<slug>` trong cùng batch xoá snapshot. Máy còn dữ liệu từ trước đó không gửi và không khôi phục gì, mà hỏi chủ: giữ cho trang hiện tại, hay xoá khỏi máy. Gate từ chối bản tải lên chưa biết dấu mới (`409 page_reset`).
+  - **Dùng lại bản cũ trên hub (D-70)** tính như một lần sửa vào lúc đó, kể cả khi đó là bản gốc của máy. Chỉ thay đổi sau lúc đó mới thắng. Gate lưu `created_at = min(giờ máy gửi, max(giờ gate, bản đang dùng + 1))`, không bao giờ nâng cao hơn giờ máy gửi.
+  - **Dữ liệu chưa từng đồng bộ:**
+
+    | Dữ liệu trên máy | Kết quả |
+    | --- | --- |
+    | Trống, hoặc app tự tạo và chưa ai dùng | Thua mọi dữ liệu thật |
+    | Máy bắt đầu trống, chủ đã sửa, gate đã có dữ liệu thật | Vào lịch sử, có thông báo |
+    | Có từ trước khi bật đồng bộ, gate chưa có dữ liệu thật | Thắng |
+    | Có từ trước khi bật đồng bộ, gate đã có dữ liệu thật | Vào lịch sử, có thông báo |
+
+  - **Không tải lại trang đang dùng.** Trang đã mở quá 10 giây và đã có thao tác thì chỉ hiện thông báo kèm nút "Tải lại trang".
+  - **Lỗi lặp lại:** từ lần thứ hai có nút "Mở trang, không đồng bộ lần này". Sau đó không bao giờ ghi bản khôi phục dở dang đè lên máy; dữ liệu trên máy vào lịch sử, và nếu trang đã bị đặt lại thì hỏi chủ.
+- **Đã loại:** ghi dữ liệu ngay trong trang đang mở (app ghi đè lại khi rời trang); `navigator.userActivation` (giữ mãi sau cú chạm đầu, trình duyệt cũ không có); đoán `edited` từ thời điểm (sai khi hub dùng lại bản cũ); gate tự nâng bản tải lên lên trên bản đang dùng (làm thay đổi cũ thắng bản chủ vừa dùng lại, trái D-70); hỏi người dùng chọn bản nào khi xung đột (PRD muốn tự quyết và giữ bản thua).
+- **Chấp nhận:**
+  - App lưu chậm hơn 10 giây sau thao tác cuối thì lần ghi đó bị coi là app tự ghi: vẫn được đẩy, nhưng có thể thua và bị tỉa trước.
+  - Trình duyệt bị tắt trong khoảng 2 giây sau khi sửa: dữ liệu còn trên máy nhưng mất thời điểm sửa, nên có thể thua một bản cũ hơn. Nó vẫn vào lịch sử.
+  - Khôi phục để lại bản sao đầy đủ của dữ liệu trên mọi máy mà chủ mở trang. Đăng xuất không xoá bản sao đó.
+- **Theo dõi:** chưa thử trên iPhone và Android thật, và với snapshot gần 20 MB (T5.5, T6.3).

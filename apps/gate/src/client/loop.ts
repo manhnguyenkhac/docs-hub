@@ -134,8 +134,11 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   /** The owner has done something here since the page loaded, so he may be in the middle of something. */
   const isUsed = () => deps.sinceInput() < Number.POSITIVE_INFINITY
 
-  /** When the owner last changed this data. Emptied storage is nobody's work: a browser does that too. */
-  const changeIn = (snap: PreparedSnapshot) => (snap.empty ? null : (snap.changedAt ?? null))
+  /**
+   * When the owner last changed this data. Also when he emptied it: a browser that deletes the data deletes this time
+   * with it, so empty storage without one is nobody's work.
+   */
+  const changeIn = (snap: PreparedSnapshot) => snap.changedAt ?? null
   /** What an upload is based on. `stronger`: the latest, which must stay it, also when it is that very base. */
   const idsOf = ({ deviceId, baseVersion, reset }: SyncMeta, stronger: SyncSnapshotInfo | null): UploadIds => ({
     deviceId,
@@ -191,8 +194,9 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     const first = current.changedAt === null
     // For good: the upload that clears `changedAt` does not make it the app's data again.
     current.fresh = false
-    // Later than the data it is based on even when the clock is wrong, so the gate never takes it for an older state.
-    current.changedAt = Math.max(now(), current.baseCreatedAt + 1)
+    // The device's own time, even when it is before the base: a clock set back while offline is corrected by the next
+    // answer of the gate (align). An upload always goes above its base all the same (push).
+    current.changedAt = now()
     if (first) saveChange(current)
   }
 
@@ -493,7 +497,9 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
         const edited = decision.conflict || (decision.archive && changedWhileOpening)
         if (decision.archive && archived !== snap.checksum) {
           const createdAt = Math.min(current.changedAt ?? latest.createdAt, latest.createdAt - 1)
-          const outcome = await deps.upload({ ...snap, createdAt, edited }, idsOf(current, latest), 'archive', false)
+          // Marked whoever made it: it is the only copy, and must outlive what apps save by themselves.
+          const kept = { ...snap, createdAt, edited: true }
+          const outcome = await deps.upload(kept, idsOf(current, latest), 'archive', false)
           if (!outcome.ok) {
             refusedUntil = deps.now() + (outcome.retryAfterMs ?? 0)
             throw new Error(`this device's data could not be kept in the history (${outcome.status})`)
@@ -630,8 +636,9 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   async function settleReset(current: SyncMeta, state: SyncState): Promise<boolean> {
     const { reset, latest } = state
     if (reset <= current.reset) return true
-    // Data made since this page began to open cannot be; without an answer for longer than that, nobody knows.
-    const isNew = current.fresh || (deps.sinceOpen() < OPENING_MS && (await deps.startedEmpty()))
+    // Data made since this page began to open cannot be; without an answer for longer than that, nobody knows. Nor after
+    // a restore that was given up: the page was used without sync, perhaps for long.
+    const isNew = !current.gaveUp && (current.fresh || (deps.sinceOpen() < OPENING_MS && (await deps.startedEmpty())))
     const isFromBefore = current.baseVersion !== null || !isNew
     const settled: Partial<SyncMeta> = isFromBefore ? { ...UNKNOWN_DATA, reset } : { reset }
     if (isFromBefore) {

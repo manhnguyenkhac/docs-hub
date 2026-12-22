@@ -12,6 +12,7 @@ import {
   SYNC_DEVICE_ID_PATTERN,
   SYNC_EXCLUDE_ATTRIBUTE,
   SYNC_KEEP_SNAPSHOTS,
+  SYNC_KEEP_UNEDITED,
   SYNC_MARKER_HEADER,
   SYNC_MAX_CHUNKS,
   SYNC_MAX_PAYLOAD_BYTES,
@@ -264,10 +265,15 @@ async function handleSnapshot(
   }
   const before = previous ? infoOf(previous) : null
   ns.snapshots.push(stored)
-  // Kept: the one just stored, those with a change by the owner, then the newest uploads; and always the latest one. No
-  // backup runs here, so there is no third snapshot to keep, and `history` has at most SYNC_KEEP_SNAPSHOTS + 1 entries.
+  // Kept: the one just stored, the newest few without a change by the owner, those with one, then the newest uploads;
+  // and always the latest one. No backup runs here, so there is no third snapshot to keep, and `history` has at most
+  // SYNC_KEEP_SNAPSHOTS + 1 entries.
   const latest = inOrder(ns)[0]
-  const rank = (s: StoredSnapshot) => [Number(s === stored), Number(s.edited), s.id] as const
+  const reserved = ns.snapshots
+    .filter((s) => !s.edited)
+    .toSorted((a, b) => b.id - a.id)
+    .slice(0, SYNC_KEEP_UNEDITED)
+  const rank = (s: StoredSnapshot) => [Number(s === stored), reserved.includes(s) ? 2 : Number(s.edited), s.id] as const
   const kept = ns.snapshots
     .toSorted((a, b) => {
       const [x, y] = [rank(a), rank(b)]

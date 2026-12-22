@@ -4,7 +4,12 @@
 // chunk counts that no upload can exceed.
 import { BACKUP_PROGRESS_KEY } from '@docs-hub/shared/backup'
 import { SYNC_RESET_PREFIX } from '@docs-hub/shared/gate'
-import { SYNC_KEEP_SNAPSHOTS, type SyncSnapshotInfo, type SyncUploadMeta } from '../sync-protocol.ts'
+import {
+  SYNC_KEEP_SNAPSHOTS,
+  SYNC_KEEP_UNEDITED,
+  type SyncSnapshotInfo,
+  type SyncUploadMeta,
+} from '../sync-protocol.ts'
 
 /** Snapshots of one page, unfinished uploads included. Above it the page's oldest ones make room. */
 export const PAGE_BUDGET_BYTES = 60_000_000
@@ -39,8 +44,19 @@ export interface SnapshotRow extends SyncSnapshotInfo {
   edited: 0 | 1
 }
 
-/** Which of two snapshots is pruned later: what the owner changed, then the newer upload. */
+/** Which of two snapshots goes first when the page is over its budget: what the app wrote, then the older upload. */
 export const keptLonger = (a: SnapshotRow, b: SnapshotRow) => b.edited - a.edited || b.id - a.id
+
+/**
+ * The order in which SYNC_KEEP_SNAPSHOTS are kept, like the pruning after an upload: the newest few without a change by
+ * the owner, then those with one, then the newer upload.
+ */
+export function inKeepOrder(rows: SnapshotRow[]): SnapshotRow[] {
+  const newestFirst = [...rows].sort((a, b) => b.id - a.id)
+  const reserved = newestFirst.filter((row) => !row.edited).slice(0, SYNC_KEEP_UNEDITED)
+  const rank = (row: SnapshotRow) => (reserved.includes(row) ? 2 : row.edited)
+  return newestFirst.sort((a, b) => rank(b) - rank(a) || b.id - a.id)
+}
 
 export interface PageSnapshots {
   /** Complete snapshots in the protocol's order: the first one is the latest. */
@@ -348,14 +364,17 @@ function finishUpload(db: D1Database, slug: string, upload: string, now: number)
       .bind(slug, upload, now),
     ...deleteSnapshots(db, 'upload_id = ?2 AND completed_at IS NULL', slug, upload),
     // By upload order: a version that lost a conflict has an old created_at and must not go as soon as it is saved. What
-    // an app writes by itself, perhaps every minute, must never push out a change the owner made.
-    // The latest one and the one being backed up stay in addition, so two more than SYNC_KEEP_SNAPSHOTS can remain.
+    // an app writes by itself, perhaps every minute, must not push out a change the owner made; only the newest few of
+    // it keep their place (inKeepOrder). The latest one and the one being backed up stay in addition, so two more than
+    // SYNC_KEEP_SNAPSHOTS can remain.
     ...deleteSnapshots(
       db,
       `completed_at IS NOT NULL AND id IS NOT (${latest('id')}) AND id IS NOT ${IN_BACKUP} AND id NOT IN (
-         SELECT id FROM sync_snapshots WHERE slug = ?1 AND completed_at IS NOT NULL
-         ORDER BY upload_id = ?2 DESC, edited DESC, id DESC LIMIT ?3)`,
-      ...[slug, upload, SYNC_KEEP_SNAPSHOTS],
+         SELECT id FROM (
+           SELECT id, upload_id, edited, ROW_NUMBER() OVER (PARTITION BY edited ORDER BY id DESC) AS place
+           FROM sync_snapshots WHERE slug = ?1 AND completed_at IS NOT NULL)
+         ORDER BY upload_id = ?2 DESC, (edited = 0 AND place <= ?4) DESC, edited DESC, id DESC LIMIT ?3)`,
+      ...[slug, upload, SYNC_KEEP_SNAPSHOTS, SYNC_KEEP_UNEDITED],
     ),
   ]
 }

@@ -174,6 +174,8 @@ export async function finishPendingRestore(store: RestoreStore, storage: Restore
   // Another tab finished it while this one waited for the lock.
   if (!pending) return 0
   const { id, createdAt, conflict, next, previous, reset, phase } = pending
+  // The owner has used the page without sync since: the next normal page load settles it (sync.ts settleRestore).
+  if (phase === 'given-up') return 0
   if (!phase) {
     if (await hasChanged(store, pending, storage)) return dropRestore(store, pending)
     await store.markRestore('writing')

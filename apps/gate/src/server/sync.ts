@@ -9,7 +9,7 @@ import {
   type SyncStateResponse,
 } from '../sync-protocol.ts'
 import { json, methodNotAllowed, notFound, plainText } from './responses.ts'
-import { infoOf, keptLonger, readChunk, readSnapshots, type SnapshotRow } from './sync-store.ts'
+import { infoOf, inKeepOrder, readChunk, readSnapshots, type SnapshotRow } from './sync-store.ts'
 import { requireOwner, type Visit } from './visit.ts'
 
 /**
@@ -46,12 +46,8 @@ function historyOf(complete: SnapshotRow[]): SyncSnapshotInfo[] {
   const [latest, ...others] = complete
   const isOnlyForBackup = (backup: SnapshotRow) =>
     backup.inBackup &&
-    (complete.length > SYNC_KEEP_SNAPSHOTS + 1 ||
-      complete.filter((row) => keptLonger(row, backup) < 0).length >= SYNC_KEEP_SNAPSHOTS)
-  const listed = others
-    .filter((row) => !isOnlyForBackup(row))
-    .sort(keptLonger)
-    .slice(0, SYNC_KEEP_SNAPSHOTS)
+    (complete.length > SYNC_KEEP_SNAPSHOTS + 1 || inKeepOrder(complete).indexOf(backup) >= SYNC_KEEP_SNAPSHOTS)
+  const listed = inKeepOrder(others.filter((row) => !isOnlyForBackup(row))).slice(0, SYNC_KEEP_SNAPSHOTS)
   return complete.filter((row) => row === latest || listed.includes(row)).map(infoOf)
 }
 

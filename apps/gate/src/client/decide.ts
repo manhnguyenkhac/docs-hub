@@ -90,19 +90,25 @@ export function decide(
   const isFirstData = local.disposable || local.empty || meta.fresh
   // Data of unknown age from before the first sync still beats what an app created by itself on another device.
   if (baseVersion === null && !isFirstData && latest.createdAt < FIRST_CHANGE) return { type: 'push' }
-  const saved = history.some((s) => s.checksum === local.checksum)
+  const same = history.filter((s) => s.checksum === local.checksum)
   // Uploads sent while leaving the page are never confirmed to it: look for the last change among this device's own. A
   // later time than the change's means that the hub made an older upload the latest again.
   const delivered =
     changedAt === null ? undefined : history.find((s) => s.deviceId === deviceId && s.createdAt === changedAt)
-  const unsent = changedAt !== null && !delivered && !saved
-  if (unsent && changedAt > latest.createdAt && !local.empty && !cannotBeat(meta, latest)) return { type: 'push' }
-  // What the app wrote by itself on another device must not take the place of a change by the owner.
-  const isOwners = (unsent || local.changedWhileOpening) && !local.empty
+  // Sent: the same bytes from the base on, or dated at the change or later. The same bytes from before the base are an
+  // earlier state that the owner went back to: a change that nobody has yet.
+  const isSent = same.some(
+    (s) => (baseVersion !== null && s.id >= baseVersion) || (changedAt !== null && s.createdAt >= changedAt),
+  )
+  const unsent = changedAt !== null && !delivered && !isSent
+  if (unsent && changedAt > latest.createdAt && !cannotBeat(meta, latest)) return { type: 'push' }
+  // What the app wrote by itself on another device must not take the place of a change by the owner. Emptied storage
+  // with a change time is the owner's work too: a browser that deletes it deletes that time as well.
+  const isOwners = unsent || local.changedWhileOpening
   if (isOwners && baseVersion !== null && isRewrite(baseCreatedAt, latest.createdAt)) return { type: 'push' }
 
   const nothingToLose = local.disposable || (local.empty && changedAt === null)
-  const archive = !saved && !nothingToLose
+  const archive = same.length === 0 && !nothingToLose
   // Still what this device last sent or fetched: nobody changed it here, the history has only outgrown it.
   const untouched = local.checksum === lastPushed?.checksum
   const unexplained = archive && !untouched && (baseVersion === null || !local.wroteWhileOpening)

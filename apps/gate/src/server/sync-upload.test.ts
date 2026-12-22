@@ -516,8 +516,20 @@ describe('what is kept', () => {
     for (const id of range(1, 35)) await seed(id, { edited: true })
     await seed(36, { createdAt: NOW })
     const { id } = (await push('thua', { createdAt: 1 })).body
-    expect(await snapshotIds()).toEqual([...range(7, 35), 36, id])
-    expect((await state()).history).toHaveLength(31)
+    // The latest has no change by the owner in it: it is one of the newest few such, which keep their place.
+    expect(await snapshotIds()).toEqual([...range(8, 35), 36, id])
+    expect((await state()).history).toHaveLength(SYNC_KEEP_SNAPSHOTS)
+  })
+
+  it('keeps the newest few without a change by the owner, however many have one', async () => {
+    for (const id of range(1, SYNC_KEEP_SNAPSHOTS - 1)) await seed(id, { edited: true })
+    await seed(40, { createdAt: NOW, edited: true })
+    // What the latest was before the owner chose 40 again, say, and then what an app saves by itself.
+    const replaced = (await push('vừa bị thay', { createdAt: 5 })).body.id
+    const next = (await push('tự lưu', { createdAt: 6 })).body.id
+    const kept = [...range(3, SYNC_KEEP_SNAPSHOTS - 1), 40, replaced, next]
+    expect(await snapshotIds()).toEqual(kept)
+    expect((await state()).history.map(({ id }) => id).sort((a, b) => a - b)).toEqual(kept)
   })
 
   it('includes the one just stored, even when 30 others overtook it: it takes the place of the oldest', async () => {
