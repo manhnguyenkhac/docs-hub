@@ -19,9 +19,13 @@ import { PageCard } from '@/components/page-card'
 import { SavedCopyNotice } from '@/components/saved-copy-notice'
 import { Screen } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { ApiError, meQuery, pagesQuery, signOut } from '@/lib/api'
+import { ApiError, meQuery, pagesQuery, request, signOut } from '@/lib/api'
+import { answerLost, errorText, isOffline, NotSent, OutcomeUnknown } from '@/lib/api-access'
 import { label } from '@/lib/catalog-labels'
+import { rememberCatalogSearch } from '@/lib/catalog-memory'
 import { ensureOwner } from '@/lib/guard'
+import { useOpenGuard } from '@/lib/open-guard'
+import { forgetSavedCatalog } from '@/lib/saved-catalog'
 import { useDocumentTitle } from '@/lib/use-document-title'
 
 export const Route = createFileRoute('/')({
@@ -50,6 +54,8 @@ function CatalogScreen() {
   const navigate = useNavigate({ from: '/' })
   const queryClient = useQueryClient()
   const pages = useQuery(pagesQuery)
+  const open = useOpenGuard()
+  useEffect(() => rememberCatalogSearch(search), [search])
   const [query, setQuery] = useState(search.q ?? '')
   // The staleness clock is read once per visit: a day boundary passing while the screen is open does not matter.
   const [now] = useState(() => Date.now())
@@ -140,7 +146,13 @@ function CatalogScreen() {
             {all ? (filtered ? `${visible.length} / ${all.length} trang` : `${all.length} trang`) : ''}
           </p>
         </div>
-        <SavedCopyNotice savedAt={pages.data?.savedAt} className="mt-1" />
+        <SavedCopyNotice
+          savedAt={pages.data?.savedAt}
+          onRetry={() => void pages.refetch()}
+          retrying={pages.isFetching}
+          className="mt-1"
+        />
+        <ErrorAlert message={open.message} className="mt-1 empty:mt-0" />
         {/* Only below a list that was loaded: without one, CatalogBody says what went wrong. */}
         {pages.data && (
           <ErrorAlert
@@ -181,7 +193,8 @@ function CatalogScreen() {
           filtered={filtered}
           onClear={clearFilters}
         >
-          <ul className="mt-3 flex min-w-0 flex-col gap-3">
+          {/* Each card opens its page through /go/: offline that would end on the browser's error page. */}
+          <ul className="mt-3 flex min-w-0 flex-col gap-3" onClickCapture={open.guard}>
             {visible.map((page) => (
               <li key={page.slug} className="min-w-0">
                 <PageCard page={page} stale={isStale(page.verifiedAt, now)} />
@@ -200,7 +213,26 @@ function CatalogHeader() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const leave = useMutation({
-    mutationFn: signOut,
+    mutationFn: async () => {
+      if (isOffline()) {
+        // Nothing can be sent, but the owner asked to leave this device: the saved catalog goes all the same.
+        await forgetSavedCatalog()
+        throw new NotSent()
+      }
+      try {
+        await signOut()
+      } catch (error) {
+        if (!answerLost(error)) throw error
+        // The answer was lost: the sign-out went through when the hub no longer knows this device.
+        const signedIn = await request('/api/me').then(
+          () => true,
+          (failure) => (failure instanceof ApiError && failure.status === 401 ? false : null),
+        )
+        if (signedIn === null) throw new OutcomeUnknown(false, error)
+        // Not signed out: say so, not "no network" (the hub just answered).
+        if (signedIn) throw new Error('Still signed in', { cause: error })
+      }
+    },
     onSuccess: async () => {
       queryClient.removeQueries({ queryKey: meQuery.queryKey })
       queryClient.removeQueries({ queryKey: pagesQuery.queryKey })
@@ -213,7 +245,7 @@ function CatalogHeader() {
       {/* One line from 360 px on; on a narrower screen the buttons go under the title. */}
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <h1 className="whitespace-nowrap font-semibold text-xl sm:text-2xl">docs-hub</h1>
-        <nav aria-label="Chính" className="flex items-center sm:gap-1">
+        <nav aria-label="Chính" className="flex flex-wrap items-center sm:gap-1">
           <Link to="/publish" className={cn(buttonVariants(), 'min-h-11 px-3 sm:px-4')}>
             <Upload aria-hidden="true" />
             Đăng trang
@@ -239,7 +271,15 @@ function CatalogHeader() {
         </nav>
       </div>
       <ErrorAlert
-        message={leave.isError ? 'Không đăng xuất được. Vui lòng thử lại.' : null}
+        message={
+          !leave.isError
+            ? null
+            : leave.error instanceof NotSent
+              ? 'Không có kết nối mạng, chưa gửi gì nên chưa đăng xuất được. Kiểm tra mạng rồi thử lại.'
+              : leave.error instanceof OutcomeUnknown
+                ? 'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ đã đăng xuất chưa. Đăng xuất lại cũng an toàn.'
+                : errorText(leave.error, 'Không đăng xuất được.')
+        }
         className="mt-4 empty:mt-0"
       />
     </header>

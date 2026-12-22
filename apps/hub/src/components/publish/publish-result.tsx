@@ -90,16 +90,16 @@ export function PublishResult({
         <Link
           to="/pages/$slug"
           params={{ slug }}
-          className={cn(buttonVariants({ variant: open ? 'outline' : 'default' }), 'h-11 px-5')}
+          className={cn(buttonVariants({ variant: open ? 'outline' : 'default' }), 'min-h-11 px-5')}
         >
           Xem thông tin trang
         </Link>
-        <Button variant="outline" className="h-11 px-4" onClick={onAgain}>
+        <Button variant="outline" className="min-h-11 px-4" onClick={onAgain}>
           Đăng trang khác
         </Button>
         {/* Last, so that the buttons above do not move under a finger when it appears. */}
         {open && (
-          <a href={`/go/${slug}`} className={cn(buttonVariants(), 'h-11 px-5')}>
+          <a href={`/go/${slug}`} className={cn(buttonVariants(), 'min-h-11 px-5')}>
             <ExternalLink aria-hidden="true" />
             Mở trang
           </a>

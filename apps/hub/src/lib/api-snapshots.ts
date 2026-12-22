@@ -1,7 +1,7 @@
-import { formatDateTime, type PageSnapshot, PageSnapshotsSchema } from '@docs-hub/shared'
+import { formatDateTime, type PageSnapshot, type PageSnapshots, PageSnapshotsSchema } from '@docs-hub/shared'
 import { type QueryClient, queryOptions } from '@tanstack/react-query'
 import { ApiError, request, sendJson } from './api'
-import { errorText } from './api-access'
+import { errorText, readNow, sendChecked } from './api-access'
 import { ChecksumError, readPayload } from './api-backup'
 
 // The saved app data of a page (T5.3; contract in @docs-hub/shared snapshots.ts).
@@ -15,10 +15,17 @@ export const snapshotsQuery = (slug: string) =>
     retry: (failures, error) => failures < 1 && !(error instanceof ApiError && error.status < 500),
   })
 
-/** Makes a copy the one every device gets, and shows the list after it. */
+/**
+ * Makes a copy the one every device gets, and shows the list after it. When the answer is lost, the list read again
+ * tells whether the copy is in use now.
+ */
 export async function reuseSnapshot(queryClient: QueryClient, slug: string, id: number): Promise<void> {
   const { queryKey } = snapshotsQuery(slug)
-  const saved = PageSnapshotsSchema.parse(await sendJson('POST', `${snapshotsPath(slug)}/${id}/use`))
+  const saved = await sendChecked(
+    async () => PageSnapshotsSchema.parse(await sendJson('POST', `${snapshotsPath(slug)}/${id}/use`)),
+    () => readNow<PageSnapshots>(queryClient, snapshotsQuery(slug)),
+    (list) => (list.snapshots.find((snapshot) => snapshot.current)?.id === id ? list : undefined),
+  )
   // An answer asked for before the change must not replace the list after it.
   await queryClient.cancelQueries({ queryKey })
   queryClient.setQueryData(queryKey, saved)
@@ -54,11 +61,14 @@ export function snapshotFileName(slug: string, { receivedAt }: PageSnapshot): st
 /** The gate has made room for newer copies since the list was loaded. */
 export const isPruned = (error: unknown) => error instanceof ApiError && error.code === 'snapshot_not_found'
 
-/** Vietnamese text for a failed request about one copy; `fallback` says what did not work. */
-export function snapshotErrorText(error: unknown, fallback: string): string {
+/**
+ * Vietnamese text for a failed request about one copy; `fallback` says what did not work, `question` what is not known
+ * when the answer was lost.
+ */
+export function snapshotErrorText(error: unknown, fallback: string, question?: string): string {
   if (error instanceof ChecksumError) {
     return 'Dữ liệu tải về không khớp mã kiểm tra nên không tạo file. Vui lòng thử lại.'
   }
   if (isPruned(error)) return `${fallback} Bản này vừa được dọn đi để nhường chỗ cho bản mới hơn.`
-  return errorText(error, fallback)
+  return errorText(error, fallback, question)
 }

@@ -5,13 +5,16 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
 import { CHOICE_CLASS, FOCUS_RING, INPUT_CLASS } from '@/components/form-styles'
+import { SECRET_MUTATION } from '@/components/leave-guard'
 import { Section } from '@/components/screen'
 import { SecretOnce } from '@/components/secret-once'
+import { StaleNotice } from '@/components/stale-notice'
 import { Button } from '@/components/ui/button'
 import {
   createToken,
   errorText,
   OutcomeUnknown,
+  readSince,
   readTokens,
   revokeToken,
   SecretNotShown,
@@ -80,6 +83,13 @@ export function TokensSection() {
         )}
       </div>
 
+      <StaleNotice
+        show={tokens.isError && tokens.data !== undefined}
+        what="danh sách token dưới đây"
+        checking={tokens.isFetching}
+        onCheck={() => void tokens.refetch()}
+        className="mt-4"
+      />
       {tokens.isPending ? (
         <div aria-busy="true" className="mt-4 h-20 animate-pulse rounded-2xl bg-muted motion-reduce:animate-none">
           <span className="sr-only">Đang tải token…</span>
@@ -176,6 +186,8 @@ function CreateToken({
     onError: () => void queryClient.invalidateQueries({ queryKey: tokensQuery.queryKey }),
     // The answer holds the token: nothing keeps it once the form is gone.
     gcTime: 0,
+    // Leaving the screen while it runs asks first.
+    mutationKey: SECRET_MUTATION,
   })
   const lost = create.error instanceof SecretNotShown || create.error instanceof OutcomeUnknown
   /**
@@ -189,9 +201,17 @@ function CreateToken({
       ? `Token ${unknown.map((token) => `“${token.name}”`).join(', ')} đã được tạo nhưng chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có token đó: hãy thu hồi ${unknown.length > 1 ? 'các token này' : 'nó'} ở danh sách bên dưới rồi tạo token mới.`
       : create.error instanceof SecretNotShown
         ? null
-        : create.isError
-          ? errorText(create.error, 'Không tạo được token.', 'token đã được tạo chưa', false)
-          : null
+        : create.error instanceof OutcomeUnknown && !tokens
+          ? // No list on screen, so no "Kiểm tra lại" either: the list below has its own button.
+            'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ token đã được tạo chưa. Danh sách token chưa tải được: khi có mạng, bấm “Thử lại” ở danh sách bên dưới để xem hub đang có gì trước khi tạo lại.'
+          : create.isError
+            ? errorText(
+                readSince(queryClient, tokensQuery.queryKey, create.error, create.submittedAt),
+                'Không tạo được token.',
+                'token đã được tạo chưa',
+                false,
+              )
+            : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
     create.mutate({ before: tokens ? new Set(tokens.map((token) => token.id)) : null, name: name.trim() })
@@ -266,11 +286,18 @@ function ActiveToken({ token, onRevoked }: { token: ApiTokenInfo; onRevoked: () 
     },
     onError: () => void queryClient.invalidateQueries({ queryKey: tokensQuery.queryKey }),
   })
-  const error = revoke.isError ? errorText(revoke.error, 'Không thu hồi được token.', 'token đã bị thu hồi chưa') : null
+  const error = revoke.isError
+    ? errorText(
+        readSince(queryClient, tokensQuery.queryKey, revoke.error, revoke.submittedAt),
+        'Không thu hồi được token.',
+        'token đã bị thu hồi chưa',
+      )
+    : null
 
   return (
     <li className="flex flex-wrap items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
-      <div className="min-w-0 flex-1">
+      {/* The button goes under the text when both do not fit. */}
+      <div className="min-w-0 flex-[1_1_10rem]">
         <p className="font-medium text-sm">{token.name}</p>
         <p className="text-muted-foreground text-sm">
           {scopeNames(token)} ·{' '}

@@ -3,6 +3,7 @@ import { PAGE_INFO_FILE } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PAGE_VISIBILITIES } from '../../../../packages/db/src/enums.ts'
 import { onRequest } from '../../functions/_middleware.ts'
+import { VISIT_WINDOW_MS } from './access-log.ts'
 import type { SessionKind } from './cookie.ts'
 import { createGate } from './gate.ts'
 import { PAGE_INFO_PATH } from './page-cache.ts'
@@ -211,6 +212,60 @@ describe('headers of a protected file', () => {
   })
 })
 
+describe('the asset server', () => {
+  /**
+   * As its code reads (pages-shared asset-server, bundled in wrangler): what it served stays in a cache for a week under
+   * the whole URL, and comes back from there before a 404. Here that cache outlives the deployment.
+   */
+  const deployment = (commit: string, files: Record<string, string>, kept: Map<string, string>, asked: string[]) => ({
+    fetch: async (input: RequestInfo) => {
+      const { url } = new Request(input)
+      const { pathname } = new URL(url)
+      if (pathname === PAGE_INFO_PATH) return Response.json({ slug: SLUG, commit })
+      asked.push(url)
+      const file = files[pathname] ?? kept.get(url)
+      if (file === undefined) return new Response('Không có', { status: 404 })
+      kept.set(url, file)
+      return new Response(file)
+    },
+  })
+
+  it.each(['private', 'public'] as const)(
+    'keeps no file of an older deployment readable on a %s page',
+    async (rule) => {
+      await setRule(rule)
+      const cookie = await cookieFor('owner')
+      const kept = new Map<string, string>()
+      const asked: string[] = []
+      const old = { ASSETS: deployment('a'.repeat(40), { '/cu.txt': 'bản cũ' }, kept, asked) }
+      expect(await (await send('/cu.txt?v=1', { cookie, env: old })).text()).toBe('bản cũ')
+      const current = { ASSETS: deployment('b'.repeat(40), {}, kept, asked) }
+      expect((await send('/cu.txt?v=1', { cookie, env: current })).status).toBe(404)
+      // The page's own query reaches the asset server as it was sent.
+      expect(asked.map((url) => new URL(url).searchParams.get('v'))).toEqual(['1', '1'])
+    },
+  )
+
+  it('gives redirects the address the page itself would get', async () => {
+    const cookie = await cookieFor('owner')
+    for (const rule of ['private', 'public'] as const) {
+      await setRule(rule)
+      for (const path of [
+        '/sub/chi-tiet.html',
+        '/sub/chi-tiet.html?xem=1&b=a%20b',
+        '/sub/chi-tiet.html?',
+        '/index.html?x',
+      ]) {
+        const direct = await env.ASSETS.fetch(`${HOST}${path}`, { redirect: 'manual' })
+        expect(direct.status, path).toBe(308)
+        const response = await send(path, { cookie })
+        const answer = [response.status, response.headers.get('Location')]
+        expect(answer, `${rule} ${path}`).toEqual([308, direct.headers.get('Location')])
+      }
+    }
+  })
+})
+
 describe('pages the gate writes', () => {
   it('are Vietnamese, never cached or indexed, run no script and can only be framed by the hub', async () => {
     for (const visibility of ['password', 'link', 'gone'] as const) {
@@ -288,18 +343,22 @@ describe('access log', () => {
     expect(await kinds()).toEqual(['owner'])
   })
 
-  it('gets one row per network, kind and minute from an isolate, however often the page is opened', async () => {
+  it('gets one row per network and kind from an isolate: a minute for refusals, 10 minutes for visits', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW)
     const gate = createGate()
-    const cookie = await cookieFor('owner', { expiresAt: NOW + 600_000 })
+    const cookie = await cookieFor('owner', { expiresAt: NOW + 3_600_000 })
     for (const path of ['/', '/', '/sub/chi-tiet']) await send(path, { gate, cookie, headers: from(1) })
     expect(await accessLog()).toMatchObject([{ kind: 'owner', path: '/' }])
     await send('/', { gate, headers: from(1) })
     await send('/', { gate, cookie, headers: from(2) })
     expect(await kinds()).toEqual(['owner', 'denied', 'owner'])
-    vi.mocked(Date.now).mockReturnValue(NOW + 60_000)
+    vi.mocked(Date.now).mockReturnValue(NOW + VISIT_WINDOW_MS - 1)
     await send('/', { gate, cookie, headers: from(1) })
-    expect(await kinds()).toEqual(['owner', 'denied', 'owner', 'owner'])
+    await send('/', { gate, headers: from(1) })
+    expect(await kinds()).toEqual(['owner', 'denied', 'owner', 'denied'])
+    vi.mocked(Date.now).mockReturnValue(NOW + VISIT_WINDOW_MS)
+    await send('/', { gate, cookie, headers: from(1) })
+    expect(await kinds()).toEqual(['owner', 'denied', 'owner', 'denied', 'owner'])
   })
 
   it.each(['password', 'link'] as const)('gets one row per minute from a visitor with a %s cookie', async (kind) => {
@@ -326,9 +385,10 @@ describe('access log', () => {
       expect((await accessLog()).map(({ path }) => path)).toEqual(['/', '/', '/sau'])
     })
 
-    it('keeps only the start of a path that a stranger made long', async () => {
+    it('keeps only the start of a long path: 100 characters of a refusal, 200 of a visit', async () => {
       await send(`/${'x'.repeat(600)}`)
-      expect((await accessLog()).map(({ path }) => path.length)).toEqual([100])
+      await send(`/${'y'.repeat(600)}`, { cookie: await cookieFor('owner') })
+      expect((await accessLog()).map(({ kind, path }) => `${kind} ${path.length}`)).toEqual(['denied 100', 'owner 200'])
     })
 
     it('asks D1 for no more than the limit in one isolate, and still writes visits', async () => {
@@ -345,19 +405,23 @@ describe('access log', () => {
       expect(await kinds()).toEqual(['owner', 'denied'])
     })
 
-    it('stops at 3 rows per minute over all isolates and pages, but not the visits of the owner', async () => {
+    it('stops at 3 rows per minute over all isolates and pages; visits have one row per network in 10 minutes', async () => {
       await env.DB.prepare("INSERT INTO access_log (slug, at, kind, path) VALUES ('trang-khac', ?, 'denied', '/')")
         .bind(NOW - 1000)
         .run()
       // Every request below meets a new isolate.
       for (let index = 1; index <= 7; index++) await send('/', { headers: from(index) })
       expect(await kinds()).toEqual(Array(3).fill('denied'))
-      const cookie = await cookieFor('owner', { expiresAt: NOW + 600_000 })
+      const cookie = await cookieFor('owner', { expiresAt: NOW + 3_600_000 })
       for (let index = 0; index < 2; index++) await send('/', { cookie })
+      await send('/', { cookie, headers: from(9) })
       expect((await kinds()).slice(3)).toEqual(['owner', 'owner'])
       vi.mocked(Date.now).mockReturnValue(NOW + 60_000)
       await send('/', { headers: from(1) })
       expect((await kinds()).slice(5)).toEqual(['denied'])
+      vi.mocked(Date.now).mockReturnValue(NOW + VISIT_WINDOW_MS)
+      await send('/', { cookie })
+      expect((await kinds()).slice(6)).toEqual(['owner'])
     })
   })
 

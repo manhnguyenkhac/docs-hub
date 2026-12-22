@@ -10,12 +10,14 @@ import { PasswordForm } from '@/components/page/password-form'
 import { ShareLinks } from '@/components/page/share-links'
 import { Section } from '@/components/screen'
 import { SecretOnce } from '@/components/secret-once'
+import { StaleNotice } from '@/components/stale-notice'
 import { Button } from '@/components/ui/button'
 import {
   accessQuery,
   errorText,
   putBack,
   readAccess,
+  readSince,
   refreshAccess,
   sendChecked,
   storeAccess,
@@ -37,6 +39,13 @@ export function AccessSection({ page }: { page: CatalogPage }) {
       <p role="status" className="sr-only">
         {access.data && `Mức truy cập: ${VISIBILITY_LABELS[access.data.visibility]}`}
       </p>
+      <StaleNotice
+        show={access.isError && access.data !== undefined}
+        what="mức truy cập và link dưới đây"
+        checking={access.isFetching}
+        onCheck={() => void access.refetch()}
+        className="mb-4"
+      />
       {access.data ? (
         access.data.visibility === 'gone' ? (
           <GonePage ref={card} slug={page.slug} onPutBack={focusCard} />
@@ -134,7 +143,13 @@ function TakeDown({ page, onDone }: { page: CatalogPage; onDone: () => void }) {
     },
     onError: () => refreshAccess(queryClient, page.slug),
   })
-  const error = down.isError ? errorText(down.error, 'Không gỡ được trang.', 'trang đã được gỡ chưa') : null
+  const error = down.isError
+    ? errorText(
+        readSince(queryClient, accessQuery(page.slug).queryKey, down.error, down.submittedAt),
+        'Không gỡ được trang.',
+        'trang đã được gỡ chưa',
+      )
+    : null
 
   return (
     <div className="border-border border-t pt-4">
@@ -219,7 +234,13 @@ function GonePage({ ref, slug, onPutBack }: { ref: Ref<HTMLDivElement>; slug: st
       </Button>
       <ErrorAlert
         message={
-          back.isError ? errorText(back.error, 'Không đặt trang trở lại được.', 'trang đã được đặt trở lại chưa') : null
+          back.isError
+            ? errorText(
+                readSince(queryClient, accessQuery(slug).queryKey, back.error, back.submittedAt),
+                'Không đặt trang trở lại được.',
+                'trang đã được đặt trở lại chưa',
+              )
+            : null
         }
         className="mt-3 empty:mt-0"
       />

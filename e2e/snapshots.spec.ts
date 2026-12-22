@@ -228,9 +228,20 @@ test('explains why a copy could not be used, also when the dialog was closed mea
   await expect(dialog(page).getByRole('button', { name: 'Đang chuyển…' })).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toBeHidden()
-  await expect(reuseButton(copies(page).nth(1))).toBeDisabled()
+  // The row keeps saying what runs.
+  const running = copies(page)
+    .nth(1)
+    .getByRole('button', { name: /^Đang chuyển sang bản này/ })
+  await expect(running).toBeDisabled()
+  await expect(running).toHaveText('Đang chuyển…')
   release()
-  await expect(alert(section(page))).toHaveText('Không dùng lại được bản này. Vui lòng thử lại.')
+  // The hub failed while making the change: the list read again tells that the copy is not in use.
+  const failed = alert(section(page))
+  await expect(failed).toHaveText(
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ bản này đã được dùng chưa. Lúc kiểm tra lại, hub chưa có thay đổi này nên bạn có thể thử lại.',
+  )
+  await expect(page.locator(':focus')).toContainText('không rõ bản này')
+  await expect(reuseButton(copies(page).nth(1))).toBeEnabled()
 })
 
 test('is not there for a page without data', async ({ page }) => {
@@ -266,5 +277,20 @@ test('shows that it is loading, that there is no copy yet, and what went wrong',
   hub.copies = [...COPIES]
   await section(page).getByRole('button', { name: 'Thử lại' }).click()
   await expect(copies(page)).toHaveCount(3)
+  await expect(alert(section(page))).toHaveCount(0)
+})
+
+test('counts a copy as in use when the answer was lost but the list read again says so', async ({ page }) => {
+  const hub = await openPage(page)
+  // Made, but its answer is lost on the way.
+  await page.route(`**${LIST}/*/use`, (route) => {
+    const id = Number(/\/snapshots\/(\d+)\/use$/.exec(route.request().url())?.[1])
+    const chosen = hub.copies.find((copy) => copy.id === id)
+    if (chosen) hub.copies = [chosen, ...hub.copies.filter((copy) => copy.id !== id)]
+    return route.abort('connectionreset')
+  })
+  await reuseButton(copies(page).nth(1)).click()
+  await dialog(page).getByRole('button', { name: 'Dùng lại' }).click()
+  await expect(copies(page).nth(0)).toContainText('Đang dùng')
   await expect(alert(section(page))).toHaveCount(0)
 })

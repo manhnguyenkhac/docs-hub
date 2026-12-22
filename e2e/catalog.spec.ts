@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page, type Route, test } from '@playwright/test'
 
 // Catalog screen (T2.7). The hub API is mocked with page.route (invented data); GET /api/pages itself is covered by
 // apps/hub/worker/routes/pages.test.ts.
@@ -292,7 +292,7 @@ test.describe('on a device outside Vietnam', () => {
     await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
     await page.route('**/api/pages', (route) => route.abort('internetdisconnected'))
     await page.reload()
-    await expect(page.getByText('Đang xem bản đã lưu lúc 01:05 13/12/2026.')).toBeVisible()
+    await expect(page.getByText('Đang xem bản đã lưu lúc 01:05 13/12/2026;')).toBeVisible()
   })
 })
 
@@ -310,4 +310,62 @@ test('keeps the search when the owner comes back from a page', async ({ page }) 
   await page.goBack()
   await expect(page.getByRole('searchbox', { name: 'Tìm trang' })).toHaveValue('cai dat')
   await expect(page.getByRole('list').getByRole('listitem')).toHaveCount(1)
+})
+
+/** 320 px wide with the text twice as large (WCAG 1.4.4 and 1.4.10): nothing may scroll sideways. */
+async function makeNarrow(page: Page): Promise<() => Promise<boolean>> {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.addStyleTag({ content: 'html { font-size: 200% }' })
+  return () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+}
+
+test('a saved catalog says why it shows and offers to try again', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
+  const cut = (route: Route) => route.abort('internetdisconnected')
+  await page.route('**/api/pages', cut)
+  await page.reload()
+  const notice = page.getByRole('status').filter({ hasText: 'Không kết nối được hub.' })
+  await expect(notice).toContainText(/Đang xem bản đã lưu lúc .*; mở trang cần có mạng\./)
+  await page.unroute('**/api/pages', cut)
+  await notice.getByRole('button', { name: 'Thử lại' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
+})
+
+test('a sign-out whose answer is lost asks the hub whether this device is still signed in', async ({ page }) => {
+  await mockApi(page)
+  let signedIn = true
+  let lose = true
+  await page.route('**/api/auth/sign-out', (route) => {
+    signedIn = !lose
+    return route.abort('connectionreset')
+  })
+  await page.route('**/api/me', (route) =>
+    signedIn
+      ? route.fulfill({ json: OWNER })
+      : route.fulfill({ status: 401, json: { error: { code: 'unauthorized' } } }),
+  )
+  await page.goto('/')
+  lose = false
+  // Still signed in: the sign-out did not happen.
+  await page.getByRole('button', { name: 'Đăng xuất' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'đăng xuất' })).toHaveText(
+    'Không đăng xuất được. Vui lòng thử lại.',
+  )
+  signedIn = true
+  lose = true
+  // Signed out after all: no failure is claimed.
+  await page.getByRole('button', { name: 'Đăng xuất' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+})
+
+test('the header fits 320 px with text twice as large', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: 'Cài đặt máy chủ', exact: true })).toBeVisible()
+  const fits = await makeNarrow(page)
+  expect(await fits()).toBe(true)
+  await expect(page.getByRole('button', { name: 'Đăng xuất' })).toBeInViewport()
 })

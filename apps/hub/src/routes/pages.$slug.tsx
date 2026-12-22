@@ -15,6 +15,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
 import { label } from '@/lib/catalog-labels'
 import { ensureOwner } from '@/lib/guard'
+import { useOpenGuard } from '@/lib/open-guard'
 
 export const Route = createFileRoute('/pages/$slug')({
   beforeLoad: async ({ context, params }) => {
@@ -38,6 +39,7 @@ function MissingPage() {
 function PageScreen() {
   const { slug } = Route.useParams()
   const pages = useQuery(pagesQuery)
+  const open = useOpenGuard()
   const page = pages.data?.pages.find((entry) => entry.slug === slug)
   const savedAt = pages.data?.savedAt
 
@@ -71,13 +73,15 @@ function PageScreen() {
     return (
       <Screen>
         <ScreenHeader title={slug} />
-        <SavedCopyNotice savedAt={savedAt} className="mt-4" />
+        <SavedCopyNotice
+          savedAt={savedAt}
+          onRetry={() => void pages.refetch()}
+          retrying={pages.isFetching}
+          className="mt-4"
+        />
         <p className="mt-3 text-muted-foreground">
           Bản danh mục đã lưu trên máy này không có trang này. Có thể trang được thêm sau lần lưu đó.
         </p>
-        <Button variant="outline" className="mt-3 min-h-11 px-4" onClick={() => void pages.refetch()}>
-          Thử lại
-        </Button>
       </Screen>
     )
   }
@@ -91,14 +95,20 @@ function PageScreen() {
         </p>
         {/* A page that was taken down opens for nobody, the owner included. */}
         {page.visibility !== 'gone' && (
-          <a href={`/go/${page.slug}`} className={cn(buttonVariants(), 'mt-4 min-h-11 px-5')}>
+          <a href={`/go/${page.slug}`} className={cn(buttonVariants(), 'mt-4 min-h-11 px-5')} onClick={open.guard}>
             <ExternalLink aria-hidden="true" />
             Mở trang
           </a>
         )}
+        <ErrorAlert message={open.message} className="mt-3 empty:mt-0" />
       </ScreenHeader>
       {/* Without a network: what the header says comes from the catalog saved on this device. */}
-      <SavedCopyNotice savedAt={savedAt} className="mt-4" />
+      <SavedCopyNotice
+        savedAt={savedAt}
+        onRetry={() => void pages.refetch()}
+        retrying={pages.isFetching}
+        className="mt-4"
+      />
       {/* Another page starts from scratch: no password, link or form of the one before stays on screen. */}
       <Fragment key={page.slug}>
         <AccessSection page={page} />

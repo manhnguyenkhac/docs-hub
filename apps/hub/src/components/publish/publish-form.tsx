@@ -362,7 +362,7 @@ export function PublishForm({
             Đã giữ lại thông tin bạn đang điền. File hoặc HTML đã chọn thì cần chọn lại.
             {restoredConflicts.length > 0 &&
               ` Từ lần điền trước, trang đã có phiên bản mới hơn.${conflictText(restoredConflicts)}`}
-            <Button variant="outline" className="mt-2 flex h-11 px-4" onClick={startOver}>
+            <Button variant="outline" className="mt-2 flex min-h-11 px-4" onClick={startOver}>
               Xoá và điền lại
             </Button>
           </Notice>
@@ -455,7 +455,7 @@ export function PublishForm({
               message={attempts > 0 && blockers.length > 0 ? `Cần sửa trước khi đăng: ${blockers.join(', ')}.` : null}
               className="empty:sr-only"
             />
-            <Button type="submit" className="h-12 w-full text-base" disabled={checking || reloading}>
+            <Button type="submit" className="min-h-12 w-full text-base" disabled={checking || reloading}>
               {state.status === 'failed'
                 ? 'Thử lại'
                 : removed.length > 0
@@ -492,7 +492,7 @@ function SlugError({ message, takenSlug }: { message: string; takenSlug: string 
   )
 }
 
-const ACTION = cn(buttonVariants({ variant: 'outline' }), 'h-11 self-start px-4')
+const ACTION = cn(buttonVariants({ variant: 'outline' }), 'min-h-11 self-start px-4')
 
 /** What went wrong and the one thing that helps, besides trying again. */
 function Failure({
@@ -513,7 +513,7 @@ function Failure({
         }
       />
       {code === 'page_changed' && (
-        <Button variant="outline" className="h-11 self-start px-4" disabled={reloading} onClick={onReload}>
+        <Button variant="outline" className="min-h-11 self-start px-4" disabled={reloading} onClick={onReload}>
           Tải phiên bản mới nhất
         </Button>
       )}

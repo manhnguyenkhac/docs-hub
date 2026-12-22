@@ -56,7 +56,10 @@ export function refreshAccess(queryClient: QueryClient, slug: string): void {
  * Reads a query again from the hub and shows the answer. A read already on its way (a refetch on focus) may have left
  * before the change: it is cancelled, not joined.
  */
-async function readNow<T>(queryClient: QueryClient, options: { queryKey: readonly unknown[] } & object): Promise<T> {
+export async function readNow<T>(
+  queryClient: QueryClient,
+  options: { queryKey: readonly unknown[] } & object,
+): Promise<T> {
   await queryClient.cancelQueries({ queryKey: options.queryKey, exact: true })
   return queryClient.fetchQuery({ ...options, staleTime: 0 } as never) as Promise<T>
 }
@@ -65,11 +68,29 @@ async function readNow<T>(queryClient: QueryClient, options: { queryKey: readonl
 export const readAccess = (queryClient: QueryClient, slug: string) =>
   readNow<PageAccess>(queryClient, accessQuery(slug))
 
+/** The device says it has no network: a request would not leave it. */
+export const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
+
+/** A change that was not sent, because the device had no network. */
+export class NotSent extends Error {
+  constructor() {
+    super('Not sent: the device is offline')
+    this.name = 'NotSent'
+  }
+}
+
+/** Sends only with a network, so that an offline device can say that nothing was sent instead of "not known". */
+export function whenOnline<T>(send: () => Promise<T>): Promise<T> {
+  return isOffline() ? Promise.reject(new NotSent()) : send()
+}
+
 /**
  * Whether a change may have been made although its request failed: there was no answer, one that could not be read,
- * or the hub failed while making it. A refusal of the hub (4xx, or the gate not configured) changed nothing.
+ * or the hub failed while making it. A refusal of the hub (4xx, or the gate not configured) changed nothing, and so
+ * did a request that was never sent.
  */
 export function answerLost(error: unknown): boolean {
+  if (error instanceof NotSent) return false
   if (!(error instanceof ApiError)) return true
   return error.status >= 500 && error.code !== 'gate_not_configured'
 }
@@ -84,6 +105,29 @@ export class OutcomeUnknown extends Error {
     this.name = 'OutcomeUnknown'
     this.checked = checked
   }
+}
+
+/** An outcome that could not be checked, but the state it is about was read again since: the screen shows it now. */
+export class OutcomeShown extends OutcomeUnknown {
+  constructor(cause: unknown) {
+    super(true, cause)
+    this.name = 'OutcomeShown'
+  }
+}
+
+/**
+ * The error to show for a change sent at `sentAt`: one whose outcome could not be checked no longer says so (nor
+ * points to "Kiểm tra lại") once the state it is about was read without error after it was sent.
+ */
+export function readSince(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  error: unknown,
+  sentAt: number,
+): unknown {
+  if (!(error instanceof OutcomeUnknown) || error.checked) return error
+  const state = queryClient.getQueryState(queryKey)
+  return state?.status === 'success' && state.dataUpdatedAt > sentAt ? new OutcomeShown(error.cause) : error
 }
 
 /**
@@ -110,7 +154,7 @@ export async function sendChecked<T, S>(
   made: (state: S) => T | undefined,
 ): Promise<T> {
   try {
-    return await send()
+    return await whenOnline(send)
   } catch (error) {
     if (!answerLost(error)) throw error
     const state = await read().catch(() => undefined)
@@ -132,7 +176,7 @@ export async function sendSecret<T, S>(
   madeSince: (state: S) => number[] | null,
 ): Promise<T> {
   try {
-    return await send()
+    return await whenOnline(send)
   } catch (error) {
     if (!answerLost(error)) throw error
     const state = await read().catch(() => undefined)
@@ -160,7 +204,7 @@ export const revokeToken = (id: number) => sendJson<ApiTokensResponse>('DELETE',
 export const signOutDevices = () => sendJson<{ ok: true }>('POST', '/api/devices/sign-out')
 
 const ERROR_TEXT: Record<string, string> = {
-  unauthorized: 'Phiên đăng nhập đã hết hạn. Tải lại trang để đăng nhập lại.',
+  unauthorized: 'Phiên đăng nhập đã hết hạn. Mở lại docs-hub để đăng nhập lại.',
   gate_not_configured: 'Máy chủ chưa được cấu hình phần quyền truy cập.',
   page_not_found: 'Trang này không còn trong danh mục.',
   page_gone: 'Trang đã được gỡ. Đặt trang trở lại trước.',
@@ -172,6 +216,9 @@ const ERROR_TEXT: Record<string, string> = {
 }
 
 const LOST = 'Mất kết nối hoặc hub gặp lỗi trước khi trả lời'
+export const NOT_SENT_TEXT = 'Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.'
+/** The button of a section whose state could not be read again after a change. */
+export const CHECK_AGAIN = 'Kiểm tra lại'
 
 /**
  * Vietnamese text for a failed request; `fallback` says what did not work, `question` what is not known when the answer
@@ -184,11 +231,15 @@ export function errorText(
   question = 'thay đổi đã được thực hiện chưa',
   retrySafe = true,
 ): string {
+  if (error instanceof OutcomeShown) {
+    return `${LOST} nên không rõ ${question}. Hub đã được đọc lại sau đó: xem mục này trước khi thử lại.`
+  }
   if (error instanceof OutcomeUnknown) {
     return error.checked
       ? `${LOST} nên không rõ ${question}. Lúc kiểm tra lại, hub chưa có thay đổi này${retrySafe ? ' nên bạn có thể thử lại' : ''}.`
-      : `${LOST} nên không rõ ${question}. Kiểm tra mạng rồi tải lại màn hình để xem hub đang có gì trước khi thử lại.`
+      : `${LOST} nên không rõ ${question}. Chưa kiểm tra lại được với hub: khi có mạng, bấm “${CHECK_AGAIN}” để xem hub đang có gì trước khi thử lại.`
   }
+  if (error instanceof NotSent) return NOT_SENT_TEXT
   // fetch rejects with a TypeError when there is no network.
   if (error instanceof TypeError) return 'Không có kết nối mạng. Kiểm tra mạng rồi thử lại.'
   return (error instanceof ApiError && ERROR_TEXT[error.code]) || `${fallback} Vui lòng thử lại.`

@@ -1,5 +1,5 @@
 # Local secrets for `wrangler dev` / `vite dev` of the hub Worker. Copy to `.dev.vars` (gitignored).
-# Production values are set with `npx wrangler secret put <NAME>` (docs/ARCHITECTURE.md §6).
+# Production values are set with `npm run setup -- secrets`, never by hand (docs/SETUP.md, docs/ARCHITECTURE.md §6).
 # Owner sign-in (D-47). Generate the secret with `openssl rand -base64 32`; BETTER_AUTH_URL is the hub origin
 # (production: https://docs-hub.<acct>.workers.dev). The GitHub App lists http://localhost:5173/api/auth/callback/github.
 BETTER_AUTH_SECRET=

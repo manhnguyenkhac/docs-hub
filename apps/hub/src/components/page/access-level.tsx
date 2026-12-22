@@ -14,7 +14,16 @@ import { ErrorAlert } from '@/components/error-alert'
 import { CHOICE_CLASS } from '@/components/form-styles'
 import { PasswordForm } from '@/components/page/password-form'
 import { Button } from '@/components/ui/button'
-import { errorText, readAccess, refreshAccess, sendChecked, setVisibility, storeAccess } from '@/lib/api-access'
+import {
+  accessQuery,
+  errorText,
+  readAccess,
+  readSince,
+  refreshAccess,
+  sendChecked,
+  setVisibility,
+  storeAccess,
+} from '@/lib/api-access'
 import { useFocusLater } from '@/lib/use-focus-later'
 
 type Level = SetVisibility['visibility']
@@ -66,7 +75,11 @@ export function AccessLevel({
   })
   const { icon: Icon, text } = LEVELS[current]
   const error = change.isError
-    ? errorText(change.error, 'Không đổi được mức truy cập.', 'mức truy cập đã đổi chưa')
+    ? errorText(
+        readSince(queryClient, accessQuery(page.slug).queryKey, change.error, change.submittedAt),
+        'Không đổi được mức truy cập.',
+        'mức truy cập đã đổi chưa',
+      )
     : null
 
   return (
@@ -151,8 +164,9 @@ export function AccessLevel({
           </>
         )}
         <p className="mt-2 text-muted-foreground text-xs">Thay đổi có hiệu lực trong khoảng 30 giây.</p>
-        <ErrorAlert message={asking ? null : error} className="mt-3 empty:mt-0" />
       </details>
+      {/* Outside the disclosure: an error stays in sight when it is closed and opened again. */}
+      <ErrorAlert message={asking ? null : error} className="mt-3 empty:mt-0" />
 
       <ConfirmDialog
         open={asking}

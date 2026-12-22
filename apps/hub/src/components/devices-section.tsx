@@ -4,14 +4,14 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorAlert } from '@/components/error-alert'
 import { Section } from '@/components/screen'
 import { Button } from '@/components/ui/button'
-import { answerLost, errorText, signOutDevices } from '@/lib/api-access'
+import { answerLost, errorText, signOutDevices, whenOnline } from '@/lib/api-access'
 
 /** For a lost phone: ends every other sign-in at once. */
 export function DevicesSection() {
   const [asking, setAsking] = useState(false)
   const [done, setDone] = useState(false)
   const signOut = useMutation({
-    mutationFn: signOutDevices,
+    mutationFn: () => whenOnline(signOutDevices),
     onSuccess: () => {
       setAsking(false)
       setDone(true)

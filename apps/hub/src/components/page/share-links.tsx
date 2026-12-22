@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
 import { FOCUS_RING, INPUT_CLASS, SELECT_CLASS } from '@/components/form-styles'
+import { SECRET_MUTATION } from '@/components/leave-guard'
 import { SecretOnce } from '@/components/secret-once'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +14,7 @@ import {
   errorText,
   OutcomeUnknown,
   readAccess,
+  readSince,
   refreshAccess,
   revokeShareLink,
   SecretNotShown,
@@ -23,6 +25,8 @@ import {
 import { useFocusLater } from '@/lib/use-focus-later'
 
 const nameOf = (link: ShareLink) => link.label || 'Link không đặt tên'
+/** The name that tells links apart where no row is beside it: links without a label get their expiry. */
+const fullName = (link: ShareLink) => link.label || `Link không đặt tên, hết hạn ${formatDateTime(link.expiresAt)}`
 
 function usage(link: ShareLink): string {
   if (link.useCount === 0) return 'chưa dùng lần nào'
@@ -91,7 +95,7 @@ export function ShareLinks({ access }: { access: PageAccess }) {
                 link={link}
                 onStart={() => setNotice(null)}
                 onRevoked={() => {
-                  setNotice({ text: `Đã thu hồi ${nameOf(link)}.`, level: access.visibility })
+                  setNotice({ text: `Đã thu hồi ${fullName(link)}.`, level: access.visibility })
                   focusLater(() => list.current)
                 }}
               />
@@ -169,6 +173,8 @@ function CreateLink({
     onError: () => refreshAccess(queryClient, slug),
     // The answer holds the address: nothing keeps it once the form is gone.
     gcTime: 0,
+    // Leaving the screen while it runs asks first.
+    mutationKey: SECRET_MUTATION,
   })
   const lost = create.error instanceof SecretNotShown || create.error instanceof OutcomeUnknown
   /**
@@ -178,11 +184,16 @@ function CreateLink({
   const unknown = lost && create.variables ? madeBy(create.variables, links).filter((link) => !link.revokedAt) : []
   const error =
     unknown.length > 0
-      ? `${unknown.map((link) => `“${nameOf(link)}”`).join(', ')} đã được tạo nhưng địa chỉ chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có địa chỉ đó: hãy thu hồi ${unknown.length > 1 ? 'các link này' : 'link này'} ở danh sách bên dưới rồi tạo link mới.`
+      ? `${unknown.map((link) => `“${fullName(link)}”`).join(', ')} đã được tạo nhưng địa chỉ chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có địa chỉ đó: hãy thu hồi ${unknown.length > 1 ? 'các link này' : 'link này'} ở danh sách bên dưới rồi tạo link mới.`
       : create.error instanceof SecretNotShown
         ? null
         : create.isError
-          ? errorText(create.error, 'Không tạo được link.', 'link đã được tạo chưa', false)
+          ? errorText(
+              readSince(queryClient, accessQuery(slug).queryKey, create.error, create.submittedAt),
+              'Không tạo được link.',
+              'link đã được tạo chưa',
+              false,
+            )
           : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -192,8 +203,9 @@ function CreateLink({
 
   return (
     <form onSubmit={submit} className="mt-3">
-      <div className="grid grid-cols-[1fr_auto] gap-2">
-        <div className="min-w-0">
+      {/* Side by side, or one under the other on a narrow screen or with large text. */}
+      <div className="flex flex-wrap gap-2">
+        <div className="min-w-0 flex-[1_1_10rem]">
           <label htmlFor={`${id}-label`} className="text-sm">
             Gửi cho ai (tuỳ chọn)
           </label>
@@ -207,7 +219,7 @@ function CreateLink({
             className={`mt-1 ${INPUT_CLASS}`}
           />
         </div>
-        <div>
+        <div className="min-w-0 flex-[0_1_7rem]">
           <label htmlFor={`${id}-days`} className="text-sm">
             Thời hạn
           </label>
@@ -259,11 +271,18 @@ function ActiveLink({
     },
     onError: () => refreshAccess(queryClient, slug),
   })
-  const error = revoke.isError ? errorText(revoke.error, 'Không thu hồi được link.', 'link đã bị thu hồi chưa') : null
+  const error = revoke.isError
+    ? errorText(
+        readSince(queryClient, accessQuery(slug).queryKey, revoke.error, revoke.submittedAt),
+        'Không thu hồi được link.',
+        'link đã bị thu hồi chưa',
+      )
+    : null
 
   return (
     <li className="flex flex-wrap items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
-      <div className="min-w-0 flex-1">
+      {/* The button goes under the text when both do not fit. */}
+      <div className="min-w-0 flex-[1_1_10rem]">
         <p className="font-medium text-sm">{nameOf(link)}</p>
         <p className="text-muted-foreground text-sm">
           Còn hạn tới {formatDateTime(link.expiresAt)} · {usage(link)}
@@ -272,7 +291,7 @@ function ActiveLink({
       <Button
         variant="outline"
         className="min-h-11 px-3"
-        aria-label={`${revoke.isPending ? 'Đang thu hồi' : 'Thu hồi'} ${nameOf(link)}`}
+        aria-label={`${revoke.isPending ? 'Đang thu hồi' : 'Thu hồi'} ${fullName(link)}`}
         disabled={revoke.isPending}
         focusableWhenDisabled
         onClick={() => {
@@ -286,7 +305,7 @@ function ActiveLink({
       <ErrorAlert message={asking ? null : error} className="basis-full empty:sr-only" />
       <ConfirmDialog
         open={asking}
-        title={`Thu hồi “${nameOf(link)}”?`}
+        title={`Thu hồi “${fullName(link)}”?`}
         confirmLabel="Thu hồi"
         pendingLabel="Đang thu hồi…"
         destructive

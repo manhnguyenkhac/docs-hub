@@ -91,7 +91,7 @@ export function SiteSummary({
         <Notice>
           {changeText(site.change)}
           {onRename && (
-            <Button variant="outline" className="mt-2 flex h-11 px-4" onClick={onRename}>
+            <Button variant="outline" className="mt-2 flex min-h-11 px-4" onClick={onRename}>
               Đổi tên thành {site.change.from}
             </Button>
           )}
@@ -140,7 +140,7 @@ function FileList({
             {onDrop && (
               <Button
                 variant="ghost"
-                className="h-11 shrink-0 px-3"
+                className="min-h-11 shrink-0 px-3"
                 data-rejected={row.rejected}
                 disabled={disabled}
                 aria-label={`Bỏ ${row.file.path}`}
@@ -154,7 +154,7 @@ function FileList({
         ))}
       </ul>
       {rows.length > limit && (
-        <Button variant="ghost" className="mt-1 h-11 px-3" onClick={() => setLimit(limit + MORE_LISTED)}>
+        <Button variant="ghost" className="mt-1 min-h-11 px-3" onClick={() => setLimit(limit + MORE_LISTED)}>
           Hiện thêm, còn {rows.length - limit} file
         </Button>
       )}
@@ -192,7 +192,7 @@ export function UnknownFiles({
         Phiên bản mới thay toàn bộ file của trang: file nào không nằm trong các file đã chọn ở trên sẽ không còn.
       </p>
       {!truncated && (
-        <Button variant="outline" className="mt-2 flex h-11 px-4" disabled={loading || disabled} onClick={onRetry}>
+        <Button variant="outline" className="mt-2 flex min-h-11 px-4" disabled={loading || disabled} onClick={onRetry}>
           {loading ? 'Đang đọc lại…' : 'Đọc lại danh sách'}
         </Button>
       )}

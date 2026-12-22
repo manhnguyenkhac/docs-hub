@@ -73,7 +73,7 @@ function CompareScreen() {
           className="-ml-2 inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-xl px-2 text-muted-foreground text-sm outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-foreground"
         >
           <ArrowLeft aria-hidden="true" className="size-4 shrink-0" />
-          <span className="truncate">{title}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
         </Link>
         <h1 className="mt-1 font-semibold text-2xl leading-tight">So sánh phiên bản</h1>
       </header>

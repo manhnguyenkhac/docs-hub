@@ -39,7 +39,7 @@ export function SourcePicker({
         {MODES.map(([value, text, Icon]) => (
           <label
             key={value}
-            className="relative flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl text-sm has-checked:bg-background has-checked:font-medium has-checked:shadow-xs has-focus-visible:outline-2 has-focus-visible:outline-foreground"
+            className="relative flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl text-sm has-checked:bg-background has-checked:font-medium has-checked:shadow-xs has-focus-visible:outline-2 has-focus-visible:outline-foreground"
           >
             <input
               type="radio"
@@ -94,7 +94,7 @@ function FileButton({
     <label
       className={cn(
         className,
-        'relative h-11 cursor-pointer px-4 has-focus-visible:outline-2 has-focus-visible:outline-foreground',
+        'relative min-h-11 cursor-pointer px-4 has-focus-visible:outline-2 has-focus-visible:outline-foreground',
       )}
     >
       <input
@@ -127,7 +127,7 @@ function PastePanel({ pasted, onPaste }: { pasted: string; onPaste: (text: strin
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <Button variant="outline" className="h-11 self-start px-4" onClick={() => void pasteFromClipboard()}>
+      <Button variant="outline" className="min-h-11 self-start px-4" onClick={() => void pasteFromClipboard()}>
         <ClipboardPaste aria-hidden="true" />
         Dán từ bộ nhớ tạm
       </Button>

@@ -1,6 +1,6 @@
 # PLAN — docs-hub
 
-> Cập nhật: 10/12/2026
+> Cập nhật: 22/12/2026
 >
 > Quy ước:
 > - Trạng thái: `- [ ]` chưa làm · `- [~]` đang làm · `- [x]` xong. Hook SessionStart đọc các dòng `- [~]`.
@@ -100,9 +100,11 @@
       Đã làm: `POST /api/deploys` (`routes/deploys.test.ts`, D-57); workflow nằm ở draft PR của repo nội dung. Còn lại: T1.5, T1.7 và một lần push thật.
 - [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
       Lưu ý: đo cả callback đăng nhập GitHub của hub (11–19 ms trên máy local, D-47) và `GET /api/me`; nếu callback thường gặp lỗi 1102 thì đề xuất cách xử lý.
+      Lưu ý: kiểm luôn cache của asset server (D-72): mở một file của trang thử, đăng bản không có file đó, file phải trả 404.
       Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
-- [ ] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
+- [x] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
       Xong khi: không còn phát hiện mức cao hoặc nghiêm trọng.
+      Đã kiểm (D-72): không có phát hiện cao hay nghiêm trọng; ba phát hiện mức vừa đã sửa kèm test (`grant.test.ts` và `gate-flow.test.ts`: vé lấy trước khi đăng xuất mọi thiết bị; `gate.test.ts`: file của lần deploy trước, một hàng log mỗi 10 phút; `cron/purge`). Còn lại cho T3.7: xem file đã bỏ khỏi trang có trả 404 trên production không.
 
 ## M4 — Đăng nhanh và phiên bản
 

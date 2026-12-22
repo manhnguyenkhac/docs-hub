@@ -138,7 +138,7 @@ test('explains errors and offers a retry', async ({ page }) => {
   await section(page).getByRole('button', { name: 'Tạo token' }).click()
   // The hub failed while making it, and the list cannot be read: the token may exist.
   await expect(section(page).getByRole('alert').filter({ hasText: 'không rõ' })).toHaveText(
-    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ token đã được tạo chưa. Kiểm tra mạng rồi tải lại màn hình để xem hub đang có gì trước khi thử lại.',
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ token đã được tạo chưa. Danh sách token chưa tải được: khi có mạng, bấm “Thử lại” ở danh sách bên dưới để xem hub đang có gì trước khi tạo lại.',
   )
   await expect(section(page).getByRole('textbox', { name: 'Tên token' })).toHaveValue('Máy mới')
 
@@ -227,4 +227,18 @@ test('closing the revoke dialog while it runs keeps the change and sends it once
   )
   await expect(section(page).getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(0)
   expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['DELETE /api/tokens/2'])
+})
+
+/** 320 px wide with the text twice as large (WCAG 1.4.4 and 1.4.10): nothing may scroll sideways. */
+async function makeNarrow(page: Page): Promise<() => Promise<boolean>> {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.addStyleTag({ content: 'html { font-size: 200% }' })
+  return () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+}
+
+test('token rows fit 320 px with text twice as large', async ({ page }) => {
+  await openSettings(page, [token(1, 'Máy tính ở nhà của chủ sở hữu'), token(2, 'Repo nội dung')])
+  const fits = await makeNarrow(page)
+  await expect(section(page).getByRole('list', { name: 'Token đang dùng được' })).toBeVisible()
+  expect(await fits()).toBe(true)
 })

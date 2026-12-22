@@ -15,6 +15,7 @@
     "dev": "npm run dev -w @docs-hub/hub",
     "demo": "npm run demo -w @docs-hub/hub --",
     "db:migrate:local": "npm run db:migrate:local -w @docs-hub/hub",
+    "setup": "node --disable-warning=ExperimentalWarning tools/setup/src/main.ts",
     "build": "npm run build --workspaces --if-present",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

@@ -5,11 +5,16 @@ import {
   accessQuery,
   answerLost,
   errorText,
+  NOT_SENT_TEXT,
+  NotSent,
+  OutcomeShown,
   OutcomeUnknown,
   readAccess,
+  readSince,
   SecretNotShown,
   sendChecked,
   sendSecret,
+  whenOnline,
 } from './api-access'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -93,7 +98,59 @@ describe('errorText', () => {
     expect(checked).toContain('Lúc kiểm tra lại, hub chưa có thay đổi này')
     expect(checked).not.toContain('Không gỡ được')
     const unchecked = errorText(new OutcomeUnknown(false, null), 'Không gỡ được trang.', 'trang đã được gỡ chưa')
-    expect(unchecked).toContain('tải lại màn hình để xem hub đang có gì')
+    // An installed app has no reload button: the section brings its own.
+    expect(unchecked).toContain('Chưa kiểm tra lại được với hub: khi có mạng, bấm “Kiểm tra lại”')
+    expect(unchecked).not.toContain('tải lại')
+  })
+
+  it('says that nothing was sent by a device without a network', () => {
+    expect(errorText(new NotSent(), 'Không gỡ được trang.')).toBe(NOT_SENT_TEXT)
+    expect(NOT_SENT_TEXT).toBe('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  })
+
+  it('asks to open docs-hub again, not "the page", when the session ended', () => {
+    expect(errorText(new ApiError(401, 'unauthorized'), 'Không gỡ được trang.')).toBe(
+      'Phiên đăng nhập đã hết hạn. Mở lại docs-hub để đăng nhập lại.',
+    )
+  })
+})
+
+describe('readSince', () => {
+  it('stops pointing to a check once the state was read again after the change was sent', () => {
+    const client = new QueryClient()
+    const key = ['access', 'thu']
+    const unchecked = new OutcomeUnknown(false, null)
+    expect(readSince(client, key, unchecked, 1000)).toBe(unchecked)
+    client.setQueryData(key, { visibility: 'link' }, { updatedAt: 900 })
+    expect(readSince(client, key, unchecked, 1000)).toBe(unchecked)
+    client.setQueryData(key, { visibility: 'private' }, { updatedAt: 1100 })
+    const shown = readSince(client, key, unchecked, 1000)
+    expect(shown).toBeInstanceOf(OutcomeShown)
+    expect(errorText(shown, 'Không đổi được.', 'mức truy cập đã đổi chưa')).toBe(
+      'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ mức truy cập đã đổi chưa. Hub đã được đọc lại sau đó: xem mục này trước khi thử lại.',
+    )
+    const checked = new OutcomeUnknown(true, null)
+    expect(readSince(client, key, checked, 1000)).toBe(checked)
+    client.clear()
+  })
+})
+
+describe('whenOnline', () => {
+  it('sends nothing without a network, and that counts as not done', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const send = vi.fn(async () => 'sent')
+    const read = vi.fn(async () => 'state')
+    await expect(whenOnline(send)).rejects.toBeInstanceOf(NotSent)
+    await expect(sendChecked(send, read, () => 'made')).rejects.toBeInstanceOf(NotSent)
+    await expect(sendSecret(send, read, () => [1])).rejects.toBeInstanceOf(NotSent)
+    expect(send).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(answerLost(new NotSent())).toBe(false)
+  })
+
+  it('sends with a network', async () => {
+    vi.stubGlobal('navigator', { onLine: true })
+    await expect(whenOnline(async () => 'sent')).resolves.toBe('sent')
   })
 
   it('explains a refusal and a request that failed before the hub', () => {

@@ -11,6 +11,7 @@ export const CACHE_MS = 30_000
 export const PAGE_INFO_PATH = '/__hub/page.json'
 /** prepare-site has checked the slug in full (`isValidSlug`); this refuses a file that is something else. */
 const SLUG_PATTERN = /^[a-z0-9-]{1,28}$/
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/
 
 interface Cached<T> {
   value: T
@@ -18,24 +19,30 @@ interface Cached<T> {
 }
 
 export class PageCache {
-  #slug: string | undefined
+  #page: PageInfo | undefined
   readonly #rules = new Map<string, Cached<PageRule>>()
   readonly #links = new Map<number, Cached<ShareLink>>()
 
   /**
-   * The page this deployment serves. It comes from the bundle, never from the Host header: every URL of a deployment,
-   * old ones included, has to get the same rule.
+   * The page this deployment serves, and its commit. It comes from the bundle, never from the Host header: every URL of
+   * a deployment, old ones included, has to get the same rule.
    */
-  async slug(env: GateEnv, requestUrl: string): Promise<string> {
-    if (this.#slug !== undefined) return this.#slug
+  async page(env: GateEnv, requestUrl: string): Promise<PageInfo> {
+    if (this.#page !== undefined) return this.#page
     const file = await env.ASSETS.fetch(new URL(PAGE_INFO_PATH, requestUrl).href)
     // A page with `spa: true` answers index.html for a missing file, so the content decides, not the status alone.
     const info = file.ok ? ((await file.json().catch(() => null)) as Partial<PageInfo> | null) : null
-    if (typeof info?.slug !== 'string' || !SLUG_PATTERN.test(info.slug)) {
+    const { slug, commit } = info ?? {}
+    if (
+      typeof slug !== 'string' ||
+      !SLUG_PATTERN.test(slug) ||
+      typeof commit !== 'string' ||
+      !COMMIT_PATTERN.test(commit)
+    ) {
       throw new GateSetupError(`${PAGE_INFO_PATH} is missing or invalid`)
     }
-    this.#slug = info.slug
-    return info.slug
+    this.#page = { slug, commit }
+    return this.#page
   }
 
   /** The rule seen less than CACHE_MS ago, if any. */

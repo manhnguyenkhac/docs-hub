@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
  * focus, closes it on Escape or the back gesture and gives the focus back. The cancel button comes first, so it has
  * the focus when the dialog opens.
  *
- * Escape and the back gesture close it even while the action runs, so `onClose` must not drop a running action: keep
+ * Closing it never stops a running action (the request is on its way): while it runs, cancel reads "Đóng" and a line
+ * says so. Escape and the back gesture close it too, so `onClose` must not drop a running action: keep
  * it (do not reset the mutation), disable the button that opened the dialog until it ends (focusable, so the focus can
  * come back to it) and show its outcome next to that button.
  */
@@ -61,19 +62,23 @@ export function ConfirmDialog({
             {children}
           </div>
           <ErrorAlert message={error} className="mt-4 empty:mt-0" />
-          <div className="mt-5 grid grid-cols-2 gap-2">
-            <Button variant="outline" className="min-h-11" onClick={onClose}>
-              Huỷ
+          {/* Side by side, or one under the other when the text is large. */}
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Button variant="outline" className="min-h-11 flex-[1_1_8rem]" onClick={onClose}>
+              {pending ? 'Đóng' : 'Huỷ'}
             </Button>
             <Button
               variant={destructive ? 'destructive' : 'default'}
-              className="min-h-11"
+              className="min-h-11 flex-[1_1_8rem]"
               disabled={pending}
               onClick={onConfirm}
             >
               {pending ? pendingLabel : confirmLabel}
             </Button>
           </div>
+          <p role="status" className="mt-3 text-muted-foreground text-sm empty:sr-only">
+            {pending && 'Đóng hộp thoại không dừng việc đang làm; kết quả sẽ hiện trên màn hình.'}
+          </p>
         </>
       )}
     </dialog>

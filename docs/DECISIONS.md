@@ -604,6 +604,8 @@
   - Không gắn vào phiên bản **cũ** cùng tree: đó là lần khôi phục nội dung cũ hoặc báo cáo muộn. `failed` của commit khác có cùng nội dung không ghi đè `live`.
   - Workflow `deploy-pages` ở repo nội dung: mỗi trang một job, tối đa 4 job cùng lúc, mỗi slug một hàng đợi, luôn deploy đầu nhánh `main`. Action ghim theo SHA; secret Cloudflare chỉ có ở bước deploy.
   - Workflow không chạy cho tới khi đặt biến `PAGES_PROJECT`, và dừng nếu thiếu `.docs-hub/gate-ref`: deploy với gate cũ nghĩa là trang không được bảo vệ.
+  - `.docs-hub/gate-ref` chỉ nhận tag dạng `gate-vX.Y.Z`, không nhận tên nhánh hay SHA. Workflow dừng nếu bản ở tag đó chưa gọi `createGate`: gate tạm trước T3.2 cho mọi request đi qua.
+  - Gate mới được thử ở một trang trước: xoá biến `PAGES_PROJECT`, merge thay đổi `gate-ref`, đặt lại biến, deploy riêng trang thử, kiểm tra, rồi mới chạy với `all`.
 - **Đã loại:** chỉ khớp theo commit (kẹt `pending` khi HEAD đã sang commit khác); khớp mọi phiên bản cùng tree (khôi phục nội dung cũ sẽ báo `live` trước khi deploy).
 
 ### D-58 · CLI `docs-hub` và MCP server (T4.7, T7.1, 13/12/2026)
@@ -690,7 +692,8 @@
 
 - **Bối cảnh:** gate dùng chung hạn mức 100.000 lượt ghi D1 mỗi ngày với hub. Người lạ gọi liên tục vào trang riêng tư có thể dùng hết hạn mức; khi đó gate không đốt được vé và chủ sở hữu cũng không vào được trang.
 - **Lựa chọn:**
-  - Trong một isolate, mỗi trang, mạng, loại và phút chỉ ghi 1 hàng, với mọi loại (chủ sở hữu, mật khẩu, link, `denied`).
+  - Lượt bị từ chối (`denied`): trong một isolate, mỗi trang và mạng chỉ ghi 1 hàng mỗi phút.
+  - Lượt mở (chủ sở hữu, mật khẩu, link): mỗi trang, mạng và loại chỉ ghi 1 hàng trong 10 phút, tính trên mọi isolate. Một tab tự tải lại mỗi phút tạo 144 hàng một ngày thay vì 1.440.
   - Mọi trang cộng lại tối đa 3 hàng `denied` mỗi phút. Trần này nằm ngay trong câu `INSERT`, vì mỗi trang chạy trong isolate riêng nên đếm trong bộ nhớ không chặn được.
   - Lượt mở trang chỉ ghi khi `Sec-Fetch-Dest` là `document` hoặc không có: trang nạp `<iframe>` liên tục không tốn lượt ghi. Nhập sai mật khẩu và vé bị từ chối luôn được xét ghi, vì script tự chọn được header này.
   - Một hàng tốn tới 6 lượt ghi (hàng và hai chỉ mục, lúc ghi và lúc cron xoá). Một ngày xấu nhất:
@@ -702,9 +705,9 @@
     | Đồng bộ (D-65): 2.900 chunk × 14 | 40.600 |
     | Còn lại cho vé, lượt mở và hub | 15.480 |
 
-  - Đường dẫn của hàng `denied` cắt còn 100 ký tự (loại khác 500). Trang đang khoá form mật khẩu thì mạng mới không ghi gì thêm.
-  - Cron xoá hàng `denied` sau 14 ngày, các loại khác vẫn 180 ngày.
-- **Chấp nhận:** khi đang bị dội, lượt từ chối của người khác có thể không có hàng log. Nhập sai mật khẩu ngay sau khi mở form cũng không có hàng riêng; số lần sai vẫn nằm trong `rate_limits`. Mở nhiều đường dẫn của cùng một trang trong một phút chỉ có hàng của đường dẫn đầu.
+  - Đường dẫn của hàng `denied` cắt còn 100 ký tự, của lượt mở 200 ký tự. Trang đang khoá form mật khẩu thì mạng mới không ghi gì thêm.
+  - Cron xoá hàng `denied` sau 14 ngày, các loại khác vẫn 180 ngày. Lượt xoá hàng `denied` chỉ đọc các hàng từ 14 đến 16 ngày tuổi: đọc lại mọi hàng cũ 96 lần một ngày sẽ dùng hết 5 triệu lượt đọc của D1 (D-72).
+- **Chấp nhận:** khi đang bị dội, lượt từ chối của người khác có thể không có hàng log. Nhập sai mật khẩu ngay sau khi mở form cũng không có hàng riêng; số lần sai vẫn nằm trong `rate_limits`. Mở nhiều đường dẫn của cùng một trang trong 10 phút chỉ có hàng của đường dẫn đầu.
 - **Đã loại:** chỉ đặt trần theo isolate (nhân lên theo số trang); bỏ hẳn log lượt từ chối (mất dấu vết khi có người dò).
 - **Theo dõi:** người biết mật khẩu hoặc có link không có trần tổng: khoảng 2.600 lần đăng nhập đúng là dùng hết phần còn lại của ngày. Cách tính lượt ghi lấy từ D1 local và tài liệu, chưa đối chiếu trên production (T3.7).
 
@@ -717,6 +720,7 @@
   - Giữ 30 bản hoàn chỉnh có `id` lớn nhất, cộng bản mới nhất theo giờ máy khách nếu nó cũ hơn, cộng bản hub đang chép sang repo sao lưu. Tỉa theo `created_at` sẽ xoá bản thua xung đột ngay khi vừa lưu.
   - Chunk cuối là một transaction: ghi chunk, so với bản mới nhất, đánh dấu xong, tỉa. Nhiều nhất 10 lượt dở dang mỗi trang; cron xoá lượt dở dang quá 1 giờ, tính từ chunk đầu. Chấp nhận: mạng chậm tới mức 20 MB không gửi xong trong 1 giờ (dưới khoảng 6 KB/giây) thì không đồng bộ được, dữ liệu vẫn ở trên máy.
   - Gate kiểm SHA-256 của từng chunk và tổng số byte, không băm lại cả payload. Máy tải về phải tự kiểm checksum.
+  - Chunk gửi lại vì mất câu trả lời không ghi gì: giống bản đã lưu thì trả `202` như lần đầu, khác thì `409 other_chunk`.
   - Chunk tối đa 250.000 byte (trước là 1.900.000, D-45). Đo trên máy local đang bận: 9,4 ms CPU cho chunk 250 KB, 25 ms cho chunk 500 KB. Payload 20 MB cần tối đa 81 request.
   - Nhiều nhất 2.900 chunk mỗi ngày UTC cho mọi trang, để đồng bộ không dùng hết lượt ghi D1 của gate (bảng ở D-64). Cả lượt tải lên được tính ngay khi bắt đầu, nên lượt đã bắt đầu luôn gửi tiếp được. 290 chunk cuối chỉ dành cho lượt có tối đa 4 chunk. Hết lượt thì trả `429` kèm `Retry-After` tới 00:00 UTC; dữ liệu vẫn ở trên máy.
   - Lưu dạng chữ thường, không mã hoá: mã hoá cộng băm không vừa 10 ms CPU, và mất khoá là mất mọi bản sao lưu. Ai đọc được D1 thì đọc được dữ liệu của trang.
@@ -788,19 +792,39 @@
 - **Đã loại:** chép bản cũ thành snapshot mới (tốn ngân sách 60 MB của trang, không chép nổi 20 MB trong 10 ms CPU); thêm cột đánh dấu bản đang dùng (gate, `sync.js`, cron đều phải đổi theo).
 - **Chấp nhận:** sau khi dùng lại, giờ sửa gốc của bản đó không còn.
 
-### D-71 · Công cụ cài đặt production trên máy (T1.6, T1.7, T2.9, 14/12/2026)
+### D-71 · Công cụ cài đặt production trên máy (T1.6, T1.7, T2.9, 14/12/2026, sửa 22/12/2026)
 
 - **Bối cảnh:** đưa hub lên chạy cần 16 giá trị ở 4 nơi: Worker, Pages production, Pages preview và GitHub App. Ba secret phải giống nhau ở nhiều nơi. Sai một chỗ thì lỗi chỉ hiện khi mở trang; quên Fail closed thì không có lỗi nào báo.
 - **Lựa chọn:**
   - `npm run setup -- <lệnh>`: `app-url`, `check` (chỉ đọc), `secrets`, `rotate <TÊN…>`, `pages-fail-closed` (chỉ đọc). Hướng dẫn từng bước ở `docs/SETUP.md`.
-  - Công cụ không deploy, không chạy migration, không ghi file. Nó hỏi một lần trước khi gọi ra ngoài và một lần trước khi ghi.
-  - Secret đi qua stdin của wrangler, không bao giờ là tham số dòng lệnh; mọi chữ in ra đi qua bộ lọc che secret. Chủ sở hữu chỉ dán một giá trị là client secret của App.
-  - Chạy lại `secrets` không thay secret đang dùng; chỉ `rotate` mới thay. Nơi bắt đầu dùng secret được ghi sau cùng, nên dừng giữa chừng không làm hỏng gì đang chạy.
-  - Giá trị được chính các hàm đọc cấu hình của hub và gate kiểm trước khi gửi.
-- **Secret nào kéo theo secret nào:**
+  - Công cụ không deploy, không chạy migration, không ghi file. Nó hỏi một lần trước khi gọi ra ngoài và một lần trước khi ghi. `secrets` và `rotate` chỉ chạy khi stdin là terminal: câu "y" từ pipe, script hay trợ lý AI không thay được secret.
+  - Secret đi qua stdin của wrangler, không bao giờ là tham số dòng lệnh; mọi chữ in ra đi qua bộ lọc che secret. Sau một câu trả lời ẩn, phần còn lại của đoạn dán trong 200 ms bị bỏ, không tới shell. Chủ sở hữu chỉ dán client secret của App và một API token Cloudflare (Pages) để đọc Fail closed; wrangler luôn ghi bằng lần `wrangler login`, không bằng token đó.
+  - Chạy lại `secrets` không thay secret đang dùng; chỉ `rotate` mới thay, và `rotate` từ chối khi nơi dùng secret (Worker, hoặc preview với `COOKIE_SECRET`) chưa có nó: Worker chưa tồn tại, hay wrangler đăng nhập nhầm tài khoản, thì không ghi gì. Nơi bắt đầu dùng secret được ghi sau cùng, nên dừng giữa chừng không làm hỏng gì đang chạy.
+  - `pages secret bulk` của wrangler PATCH đúng `deployment_configs` có `fail_open`, nên sau mỗi lần ghi vào Pages công cụ tự đọc lại Fail closed của cả hai môi trường.
+  - Giá trị được chính các hàm đọc cấu hình của hub và gate kiểm trước khi gửi. Client secret chỉ được coi là đúng khi GitHub trả lời đúng mã chứng minh điều đó (404); mã khác là "chưa kiểm được".
+- **Secret nào kéo theo việc gì:**
   - Lộ `GRANT_SECRET` thì thay cả `COOKIE_SECRET`: người có nó tự ký được vé và đổi lấy cookie chủ sở hữu 7 ngày.
-  - Lộ `CLOUDFLARE_API_TOKEN` coi như lộ cả ba secret của gate, vì token đó deploy được code đọc chúng và tắt được Fail closed.
-  - `wrangler rollback` đưa secret cũ trở lại. Sau khi thay secret vì bị lộ thì không rollback về trước mốc đó.
+  - Lộ `BETTER_AUTH_SECRET`: thay nó rồi làm các bước khẩn cấp của D-55 (đăng xuất mọi thiết bị khác, thu hồi mọi token API, kiểm tra mức truy cập và link chia sẻ lạ của từng trang).
+  - Lộ `CLOUDFLARE_API_TOKEN` (Pages: Edit): token đó deploy được code có binding D1, tức đọc và ghi được toàn bộ D1 của hub (token API, link chia sẻ, mức truy cập), đọc được ba secret của gate, đổi được `HUB_URL` và tắt được Fail closed. Phải thay cả ba secret của gate, chạy lại `secrets` để ghi lại `HUB_URL`, làm các bước khẩn cấp của D-55 hoặc khôi phục D1 về trước lúc lộ, deploy lại mọi trang, xoá mọi bản deploy cũ và lạ, rồi đọc lại Fail closed.
+  - Lộ khoá riêng của App: người có khoá ghi được repo nội dung, nên sửa được `.docs-hub/gate-ref` và `scripts/` mà workflow deploy chạy cùng token Cloudflare. Token cài đặt đã cấp sống tới 1 giờ. Thấy commit hay lượt Actions lạ thì xử lý như lộ `CLOUDFLARE_API_TOKEN` và thay `HUB_DEPLOY_TOKEN`.
+  - Khôi phục D1 bằng Time Travel làm sống lại phiên, token, link và mật khẩu đã thu hồi hay đã đổi sau mốc đó: làm lại các bước khẩn cấp của D-55 và đặt lại các mật khẩu đã đổi.
+  - `wrangler rollback` đưa secret cũ trở lại, và chạy không qua terminal thì nó tự trả lời "có" cho mọi câu hỏi. Rollback và xoá bản deploy cũ do chủ sở hữu tự chạy trong terminal; không rollback về trước một lần thay secret vì bị lộ.
+- **Gate mới:** đổi `.docs-hub/gate-ref` deploy mọi trang cùng lúc. Quy trình: xoá biến `PAGES_PROJECT`, merge `gate-ref`, đặt lại biến, deploy riêng `trang-thu`, kiểm tra, rồi mới `all`. Tag phải chứa gate thật (`apps/gate/functions/_middleware.ts` gọi `createGate`); bản trên `main` trước T3.2 cho mọi request đi qua.
 - **Đã loại:** GitHub App manifest flow (cần một server nhận mã ở localhost); tự bật Fail closed và tự xoá bản deploy cũ (chủ sở hữu bấm, công cụ chỉ đọc lại); ghi `.dev.vars`.
 - **Chấp nhận:** Cloudflare không cho đọc giá trị secret, nên `secrets` chỉ so được tên. `rotate` dừng giữa chừng thì phải chạy lại.
-- **Theo dõi:** chưa chạy với tài khoản GitHub và Cloudflare thật.
+- **Theo dõi:** chưa chạy với tài khoản GitHub và Cloudflare thật; chưa xác nhận `pages secret bulk` có giữ `fail_open` không (công cụ đọc lại nên sẽ thấy); chưa xác nhận một token chỉ có Pages: Edit có deploy được binding D1 không (hướng dẫn coi như được).
+
+### D-72 · Kiểm tra bảo mật cuối M2–M3 (T3.8, 22/12/2026)
+
+- **Bối cảnh:** `security-auditor` đọc lại toàn bộ hub và gate trước lần deploy đầu tiên, ở năm vị trí: người lạ, người có link hoặc mật khẩu, trang có script xấu, phiên hub bị lộ, token bị lộ. Không có lỗi nghiêm trọng hay cao.
+- **Đã sửa:**
+  - Vé lấy trước khi bấm "Đăng xuất mọi thiết bị khác" vẫn đổi được cookie chủ sở hữu 7 ngày sau đó. Gate nay từ chối vé có `iat` ≤ `cred_version` của trang. Vé ký đúng giây đăng xuất cũng bị từ chối; mở lại từ hub là được.
+  - Asset server của Pages giữ mỗi file đã phục vụ một tuần, khoá theo cả URL, và dùng bản đó trước khi trả 404. File đã bỏ khỏi trang, hay file của trang cũ cùng slug, vì vậy vẫn đọc được. Gate nay thêm `__hub_deploy=<commit>` vào request gửi cho asset server, nên mỗi lần deploy có khoá riêng, rồi bỏ phần này khỏi `Location` khi chuyển hướng.
+  - Log lượt mở có thể dùng hết lượt đọc D1 mỗi ngày: xem D-64.
+  - Bước khẩn cấp ở D-55 có thêm việc kiểm tra link chia sẻ lạ. Worker hub tắt `preview_urls` để bản cũ không còn chạy với D1 production.
+- **Chấp nhận:**
+  - Service worker của một trang thấy được vé chủ sở hữu của **chính trang đó**. Trang có script xấu có thể gửi vé ra ngoài và giữ quyền chủ sở hữu của trang đó 7 ngày; trang khác và hub không bị ảnh hưởng. Ba trang hiện có dùng service worker riêng nên không chặn hẳn. Gặp trường hợp này: gỡ trang rồi đặt trở lại (tăng `cred_version`), sau đó xoá dữ liệu trang web trên các máy đã mở.
+  - Một trang có script xấu đặt được nhiều cookie lớn cho cả `<pages-project>.pages.dev`, làm trình duyệt đó không mở được trang nào. Hub và dữ liệu không bị ảnh hưởng. Cách sửa: xoá cookie của `pages.dev` trong trình duyệt.
+  - Ai gửi đủ 100.000 request trong một ngày thì hub và mọi trang ngừng tới 07:00 sáng giờ Việt Nam. Gói Free không có cách chặn; nhờ fail closed, lúc đó không trang nào bị lộ.
+- **Đã loại:** chặn mọi service worker (hỏng ba trang hiện có); thêm trường trong `page.json` để cho phép service worker từng trang (chưa làm, chủ sở hữu quyết định).
+- **Theo dõi:** cache của asset server chỉ có trên production; test dùng bản giả dựng theo mã của nó. Kiểm lại ở T3.7: đăng bản bỏ một file, file đó phải trả 404.

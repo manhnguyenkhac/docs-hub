@@ -48,13 +48,13 @@ export function MetaEditor(props: EditorProps) {
         <div className="mt-3 flex flex-wrap gap-2">
           <Button
             variant="outline"
-            className="h-11 px-4"
+            className="min-h-11 px-4"
             disabled={meta.isFetching}
             onClick={() => void meta.refetch()}
           >
             Thử lại
           </Button>
-          <Button variant="ghost" className="h-11 px-4" onClick={props.onCancel}>
+          <Button variant="ghost" className="min-h-11 px-4" onClick={props.onCancel}>
             Đóng
           </Button>
         </div>
@@ -245,7 +245,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
       {outdated && (
         <Button
           variant="outline"
-          className="h-11 self-start px-4"
+          className="min-h-11 self-start px-4"
           disabled={reload.isPending}
           onClick={() => reload.mutate()}
         >
@@ -253,12 +253,12 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
         </Button>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" className="h-11 px-5" disabled={save.isPending}>
+        <Button type="submit" className="min-h-11 px-5" disabled={save.isPending}>
           {save.isPending ? 'Đang lưu…' : 'Lưu thông tin'}
         </Button>
         <Button
           variant="ghost"
-          className="h-11 px-4"
+          className="min-h-11 px-4"
           disabled={save.isPending}
           onClick={() => {
             clearDraft(key)

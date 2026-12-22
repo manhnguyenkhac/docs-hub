@@ -57,6 +57,8 @@ interface Hub {
   loseNext?: boolean
   /** The answer to the next change waits for this. */
   holdNext?: Promise<void>
+  /** Reading the access rule fails. */
+  failReads?: boolean
 }
 
 const PASSWORD = 'abcd-efgh-2345'
@@ -98,7 +100,10 @@ async function openPage(page: Page, access: Partial<Access> = {}): Promise<Hub> 
   const answer = async (route: Route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice(base.length)
-    if (request.method() === 'GET') return route.fulfill({ json: { slug: ENTRY.slug, ...hub.access } })
+    if (request.method() === 'GET') {
+      if (hub.failReads) return route.fulfill({ status: 500, json: { error: { code: 'internal_error' } } })
+      return route.fulfill({ json: { slug: ENTRY.slug, ...hub.access } })
+    }
     const body = request.postDataJSON() as Record<string, unknown>
     hub.calls.push([request.method(), path, body])
     const hold = hub.holdNext
@@ -342,7 +347,7 @@ test('stops saying that a link was revoked once something else is done', async (
   const notice = section(page).getByRole('status').filter({ hasText: 'Đã thu hồi Khách' })
   const revoke = async (name: string) => {
     await active.getByRole('button', { name: `Thu hồi ${name}` }).click()
-    const dialog = page.getByRole('dialog', { name: `Thu hồi “${name}”?` })
+    const dialog = page.getByRole('dialog', { name: new RegExp(`^Thu hồi “${name}`) })
     await dialog.getByRole('button', { name: 'Thu hồi', exact: true }).click()
     await expect(dialog).toBeHidden()
   }
@@ -359,7 +364,9 @@ test('stops saying that a link was revoked once something else is done', async (
   await expect(notice).toHaveCount(0)
 
   await revoke('Link không đặt tên')
-  const unnamed = section(page).getByRole('status').filter({ hasText: 'Đã thu hồi Link không đặt tên.' })
+  const unnamed = section(page)
+    .getByRole('status')
+    .filter({ hasText: /^Đã thu hồi Link không đặt tên, hết hạn \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}\.$/ })
   await expect(unnamed).toHaveCount(1)
   await chooseLevel(page, 'Riêng tư')
   await section(page).getByRole('button', { name: 'Áp dụng' }).click()
@@ -411,7 +418,7 @@ test('explains an error and keeps what the owner typed', async ({ page }) => {
   const create = section(page).getByRole('button', { name: 'Tạo link' })
   hub.failNext = { status: 401, code: 'unauthorized' }
   await create.click()
-  await expect(section(page).getByText('Phiên đăng nhập đã hết hạn. Tải lại trang để đăng nhập lại.')).toBeVisible()
+  await expect(section(page).getByText('Phiên đăng nhập đã hết hạn. Mở lại docs-hub để đăng nhập lại.')).toBeVisible()
   await page.route('**/api/pages/cai-dat/links', (route) => route.abort('internetdisconnected'))
   await create.click()
   // No answer: the link may exist. The list read again has none, which is what the hub has now.
@@ -482,7 +489,12 @@ test('closing the dialog while the change runs keeps it: no second request, the 
   const dialog = page.getByRole('dialog', { name: 'Gỡ trang “Cài đặt máy chủ”?' })
   await dialog.getByRole('button', { name: 'Gỡ trang' }).click()
   await expect(dialog.getByRole('button', { name: 'Đang gỡ…' })).toBeDisabled()
-  await dialog.getByRole('button', { name: 'Huỷ' }).click()
+  // Closing does not stop it, and the dialog says so.
+  await expect(dialog.getByRole('button', { name: 'Huỷ' })).toHaveCount(0)
+  await expect(dialog.getByRole('status')).toHaveText(
+    'Đóng hộp thoại không dừng việc đang làm; kết quả sẽ hiện trên màn hình.',
+  )
+  await dialog.getByRole('button', { name: 'Đóng' }).click()
   await expect(dialog).toBeHidden()
 
   const running = section(page).getByRole('button', { name: 'Đang gỡ…' })
@@ -568,4 +580,142 @@ test.describe('sign-in that returns to a page', () => {
     await page.getByRole('link', { name: 'Về danh mục' }).click()
     await expect(page).toHaveURL(/\/login$/)
   })
+})
+
+/** 320 px wide with the text twice as large (WCAG 1.4.4 and 1.4.10): nothing may scroll sideways. */
+async function makeNarrow(page: Page): Promise<() => Promise<boolean>> {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.addStyleTag({ content: 'html { font-size: 200% }' })
+  return () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+}
+
+test('tells two links without a name apart by their expiry', async ({ page }) => {
+  await openPage(page, {
+    visibility: 'link',
+    links: [link(2, '', { expiresAt: inDays(3) }), link(1, '', { expiresAt: inDays(6) })],
+  })
+  const buttons = section(page)
+    .getByRole('list', { name: 'Link còn hạn' })
+    .getByRole('button', { name: /^Thu hồi Link không đặt tên, hết hạn \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/ })
+  await expect(buttons).toHaveCount(2)
+  const names = await buttons.evaluateAll((all) => all.map((button) => button.getAttribute('aria-label')))
+  expect(new Set(names).size).toBe(2)
+  await buttons.nth(1).click()
+  await expect(page.getByRole('dialog')).toHaveAccessibleName(`Thu hồi “${names[1]?.slice('Thu hồi '.length)}”?`)
+})
+
+test('sends nothing without a network and says so', async ({ page, context }) => {
+  const hub = await openPage(page, { visibility: 'link' })
+  await context.setOffline(true)
+  await section(page).getByRole('button', { name: 'Tạo link' }).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'chưa gửi' })).toHaveText(
+    'Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.',
+  )
+  await chooseLevel(page, 'Riêng tư')
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'chưa gửi' })).toHaveCount(2)
+  expect(hub.calls).toEqual([])
+  await context.setOffline(false)
+})
+
+test('marks the rule as not checked when the answer and the read after it are lost, and checks again', async ({
+  page,
+}) => {
+  const hub = await openPage(page, { visibility: 'link' })
+  Object.assign(hub, { loseNext: true, failReads: true })
+  await chooseLevel(page, 'Riêng tư')
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'không rõ' })).toContainText(
+    'Chưa kiểm tra lại được với hub: khi có mạng, bấm “Kiểm tra lại” để xem hub đang có gì trước khi thử lại.',
+  )
+  const stale = section(page).getByRole('status').filter({ hasText: 'có thể đã cũ' })
+  await expect(stale).toContainText('Chưa kiểm tra lại được với hub: mức truy cập và link dưới đây có thể đã cũ.')
+  await expectTouchable(stale.getByRole('button', { name: 'Kiểm tra lại' }))
+  hub.failReads = false
+  await stale.getByRole('button', { name: 'Kiểm tra lại' }).click()
+  await expect(level(page)).toHaveText('Mức truy cập: Riêng tư')
+  await expect(stale).toHaveCount(0)
+  // Read again: the error no longer points to a button that is gone.
+  await expect(section(page).getByRole('alert').filter({ hasText: 'không rõ' })).toHaveText(
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ mức truy cập đã đổi chưa. Hub đã được đọc lại sau đó: xem mục này trước khi thử lại.',
+  )
+})
+
+test('keeps an error of the level in sight when the choices are closed', async ({ page }) => {
+  const hub = await openPage(page, { visibility: 'link' })
+  hub.failNext = { status: 503, code: 'gate_not_configured' }
+  await chooseLevel(page, 'Riêng tư')
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  const alert = section(page).getByRole('alert').filter({ hasText: 'Máy chủ' })
+  await expect(alert).toBeVisible()
+  const choices = section(page).locator('details').filter({ hasText: 'Đổi mức truy cập' })
+  await section(page).getByText('Đổi mức truy cập').click()
+  await expect(choices).not.toHaveAttribute('open')
+  await expect(alert).toBeVisible()
+})
+
+test('asks before leaving while a password is being made', async ({ page }) => {
+  const hub = await openPage(page)
+  await chooseLevel(page, 'Mật khẩu')
+  let release = () => {}
+  hub.holdNext = new Promise((resolve) => {
+    release = resolve
+  })
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  await page.getByRole('link', { name: 'Danh mục' }).click()
+  const ask = page.getByRole('dialog', { name: 'Rời đi lúc đang tạo?' })
+  await expect(ask).toContainText('người xem không vào được')
+  await ask.getByRole('button', { name: 'Huỷ' }).click()
+  await expect(page).toHaveURL(/\/pages\/cai-dat$/)
+  release()
+  await expect(section(page).getByRole('group', { name: 'Mật khẩu của trang' })).toContainText(PASSWORD)
+
+  await section(page).getByRole('button', { name: 'Đã lưu, ẩn đi' }).click()
+  hub.holdNext = new Promise(() => {})
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  await page.getByRole('link', { name: 'Danh mục' }).click()
+  await ask.getByRole('button', { name: 'Vẫn rời đi' }).click()
+  await expect(page).toHaveURL(/\/$/)
+  // That request was given up: it holds nobody back any more.
+  await page.getByRole('link', { name: 'Cài đặt', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings$/)
+  await expect(ask).toHaveCount(0)
+})
+
+test('does not leave the hub to open a page without a network', async ({ page, context }) => {
+  await openPage(page, { visibility: 'link' })
+  await context.setOffline(true)
+  await page.getByRole('link', { name: 'Mở trang' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'mở trang cần có mạng' })).toHaveText(
+    'Không có kết nối mạng nên chưa mở được trang: mở trang cần có mạng.',
+  )
+  await expect(page).toHaveURL(/\/pages\/cai-dat$/)
+  await context.setOffline(false)
+})
+
+test('"Danh mục" goes back to the catalog with its search and filters', async ({ page }) => {
+  await openPage(page)
+  await page.goto('/?q=cai+dat&type=runbook')
+  await page.getByRole('link', { name: 'Quản lý Cài đặt máy chủ' }).click()
+  await page.getByRole('link', { name: 'Danh mục' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Tìm trang' })).toHaveValue('cai dat')
+  await expect(page).toHaveURL(/type=runbook/)
+})
+
+test('fits 320 px with text twice as large, dialog included', async ({ page }) => {
+  await openPage(page, {
+    visibility: 'link',
+    hasPassword: true,
+    links: [link(2, 'Khách hàng có tên khá dài ở đây'), link(1, '')],
+  })
+  const fits = await makeNarrow(page)
+  expect(await fits()).toBe(true)
+  await section(page).getByRole('button', { name: 'Gỡ trang' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  expect(await fits()).toBe(true)
+  // Too narrow for two buttons side by side: one goes under the other.
+  const cancel = await dialog.getByRole('button', { name: 'Huỷ' }).boundingBox()
+  const confirm = await dialog.getByRole('button', { name: 'Gỡ trang' }).boundingBox()
+  expect(confirm?.y ?? 0).toBeGreaterThan((cancel?.y ?? 0) + (cancel?.height ?? 0) - 1)
 })

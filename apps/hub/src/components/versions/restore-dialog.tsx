@@ -7,6 +7,7 @@ import { CustomerChoice } from '@/components/publish/customer-choice'
 import { Button } from '@/components/ui/button'
 import { ApiError, pagesQuery } from '@/lib/api'
 import { accessQuery } from '@/lib/api-access'
+import { snapshotsQuery } from '@/lib/api-snapshots'
 import { restoreVersion, versionsQuery } from '@/lib/api-versions'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { restoreErrorMessage } from '@/lib/versions/errors'
@@ -51,8 +52,9 @@ export function RestoreDialog({
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: versionsQuery(slug).queryKey })
       void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey })
-      // Another customer resets the access of the page.
+      // Another customer resets the access of the page and deletes its saved app data.
       void queryClient.invalidateQueries({ queryKey: accessQuery(slug).queryKey })
+      void queryClient.invalidateQueries({ queryKey: snapshotsQuery(slug).queryKey })
     },
   })
   useSessionEnd(restore.error)
@@ -133,10 +135,12 @@ export function RestoreDialog({
             className="mt-3 empty:mt-0"
           />
           <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <AlertDialog.Close render={<Button variant="outline" className="h-11 px-5" disabled={restore.isPending} />}>
+            <AlertDialog.Close
+              render={<Button variant="outline" className="min-h-11 px-5" disabled={restore.isPending} />}
+            >
               Huỷ
             </AlertDialog.Close>
-            <Button className="h-11 px-5" disabled={restore.isPending} onClick={submit}>
+            <Button className="min-h-11 px-5" disabled={restore.isPending} onClick={submit}>
               {restore.isPending ? 'Đang khôi phục…' : 'Khôi phục'}
             </Button>
           </div>

@@ -3,11 +3,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useId, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { INPUT_CLASS } from '@/components/form-styles'
+import { SECRET_MUTATION } from '@/components/leave-guard'
 import { Button } from '@/components/ui/button'
 import {
+  accessQuery,
   errorText,
   OutcomeUnknown,
   readAccess,
+  readSince,
   refreshAccess,
   sendChecked,
   setPassword,
@@ -55,6 +58,8 @@ export function PasswordForm({
     },
     // The answer holds the password: nothing keeps it once the form is gone.
     gcTime: 0,
+    // Leaving the screen while it runs asks first.
+    mutationKey: SECRET_MUTATION,
   })
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -93,7 +98,10 @@ export function PasswordForm({
       <ErrorAlert
         message={
           save.isError && !(save.error instanceof OutcomeUnknown)
-            ? errorText(save.error, 'Không đặt được mật khẩu.')
+            ? errorText(
+                readSince(queryClient, accessQuery(slug).queryKey, save.error, save.submittedAt),
+                'Không đặt được mật khẩu.',
+              )
             : null
         }
         className="mt-3 empty:mt-0"

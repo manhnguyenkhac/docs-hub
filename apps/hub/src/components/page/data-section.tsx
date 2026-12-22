@@ -6,7 +6,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorAlert } from '@/components/error-alert'
 import { Section } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { errorText } from '@/lib/api-access'
+import { CHECK_AGAIN, errorText, readSince } from '@/lib/api-access'
 import {
   downloadSnapshot,
   isPruned,
@@ -39,7 +39,7 @@ export function DataSection({ page: { slug } }: { page: CatalogPage }) {
             disabled={saved.isFetching}
             onClick={() => void saved.refetch()}
           >
-            Thử lại
+            {saved.data ? CHECK_AGAIN : 'Thử lại'}
           </Button>
         </div>
       )}
@@ -91,7 +91,19 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
     // The list is out of date: the copy was pruned, or the change was made and only its answer got lost.
     onError: refresh,
   })
-  const failure = reuse.isError ? snapshotErrorText(reuse.error, 'Không dùng lại được bản này.') : null
+  const failure = reuse.isError
+    ? snapshotErrorText(
+        readSince(queryClient, snapshotsQuery(slug).queryKey, reuse.error, reuse.submittedAt),
+        'Không dùng lại được bản này.',
+        'bản này đã được dùng chưa',
+      )
+    : null
+  /** A failure that came after the dialog was closed, shown in the section and focused like a success. */
+  const failedLater = asking ? null : failure
+  const failed = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (failedLater) failed.current?.focus()
+  }, [failedLater])
 
   // The copy has moved to the top of the list, away from where the owner was, and its button is gone.
   useEffect(() => {
@@ -119,7 +131,13 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
           }`}
       </p>
       {/* The dialog was closed before the answer came. */}
-      <ErrorAlert message={asking ? null : failure} className="mt-3 empty:mt-0" />
+      <div
+        ref={failed}
+        tabIndex={-1}
+        className="rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+      >
+        <ErrorAlert message={failedLater} className="mt-3 empty:mt-0" />
+      </div>
       {snapshots.length === 0 ? (
         <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
           <p className="font-medium">Chưa có bản nào.</p>
@@ -142,6 +160,7 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
                 slug={slug}
                 snapshot={snapshot}
                 locked={reuse.isPending}
+                reusing={reuse.isPending && reuse.variables?.id === snapshot.id}
                 onReuse={() => setAsking(snapshot)}
                 onRefresh={refresh}
               />
@@ -164,7 +183,8 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
         }}
       >
         {asking && (
-          <p className="rounded-lg bg-muted p-3 [overflow-wrap:anywhere]">
+          // The text of the dialog is grey: on the grey box it would fall below 4.5:1.
+          <p className="rounded-lg bg-muted p-3 text-foreground [overflow-wrap:anywhere]">
             <span className="block font-medium text-foreground">{timeText(asking)}</span>
             {detailsText(asking)}
           </p>
@@ -193,6 +213,7 @@ function SavedCopy({
   slug,
   snapshot,
   locked,
+  reusing,
   onReuse,
   onRefresh,
 }: {
@@ -200,6 +221,8 @@ function SavedCopy({
   snapshot: PageSnapshot
   /** Another copy is being put in use. */
   locked: boolean
+  /** This copy is being put in use, also after its dialog was closed. */
+  reusing: boolean
   onReuse: () => void
   onRefresh: () => void
 }) {
@@ -256,14 +279,14 @@ function SavedCopy({
             variant="ghost"
             className="min-h-11 px-4"
             aria-haspopup="dialog"
-            aria-label={`Dùng lại bản này: ${name}`}
+            aria-label={`${reusing ? 'Đang chuyển sang' : 'Dùng lại'} bản này: ${name}`}
             disabled={locked}
             // The focus comes back here when the dialog is closed while the change runs.
             focusableWhenDisabled
             onClick={onReuse}
           >
             <RotateCcw aria-hidden="true" />
-            Dùng lại bản này
+            {reusing ? 'Đang chuyển…' : 'Dùng lại bản này'}
           </Button>
         )}
       </div>

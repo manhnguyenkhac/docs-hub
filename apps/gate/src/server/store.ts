@@ -144,17 +144,23 @@ export interface AccessLogEntry {
   path: string
 }
 
-/** A refusal above `denied.max` per window, all pages together, is not written; a visit by somebody let in is. */
+/**
+ * A refusal above `denied.max` per window, all pages together, is not written; a visit by somebody let in is, once per
+ * page, network and kind in `visitMs`.
+ */
 export async function writeAccessLog(
   db: D1Database,
   entry: AccessLogEntry,
   denied: { max: number; windowMs: number },
+  visitMs: number,
 ): Promise<void> {
+  const { slug, at, kind, ipHash, path } = entry
   await db
     .prepare(
       `INSERT INTO access_log (slug, at, kind, ip_hash, path) SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE ?3 <> 'denied' OR (SELECT COUNT(*) FROM access_log WHERE at > ?6 AND kind = 'denied') < ?7`,
+       WHERE CASE WHEN ?3 = 'denied' THEN (SELECT COUNT(*) FROM access_log WHERE at > ?6 AND kind = 'denied') < ?7
+         ELSE NOT EXISTS (SELECT 1 FROM access_log WHERE slug = ?1 AND at > ?8 AND kind = ?3 AND ip_hash IS ?4) END`,
     )
-    .bind(entry.slug, entry.at, entry.kind, entry.ipHash, entry.path, entry.at - denied.windowMs, denied.max)
+    .bind(slug, at, kind, ipHash, path, at - denied.windowMs, denied.max, at - visitMs)
     .run()
 }

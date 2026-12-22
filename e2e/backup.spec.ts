@@ -219,7 +219,7 @@ test('explains a snapshot that is gone, a lost session and a failed list', async
   hub.failChunks = { status: 401, code: 'unauthorized' }
   await start(page).click()
   await expect(alert(page).getByRole('listitem').first()).toHaveText(
-    'Chấm công: Phiên đăng nhập đã hết hạn. Tải lại trang để đăng nhập lại.',
+    'Chấm công: Phiên đăng nhập đã hết hạn. Mở lại docs-hub để đăng nhập lại.',
   )
   await expect(saveLink(page)).toHaveCount(0)
 })

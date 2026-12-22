@@ -16,6 +16,8 @@ export interface Visit {
   config: GateConfig
   db: D1Database
   slug: string
+  /** The commit this deployment was built from (`page.json`). */
+  commit: string
   rule: PageRule
   /** A session that opens the page under its current rule, or null. */
   session: Session | null

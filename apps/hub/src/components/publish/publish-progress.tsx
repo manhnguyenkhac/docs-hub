@@ -49,7 +49,7 @@ export function ProgressPanel({
       {/* A commit on its way cannot be taken back, so there is nothing to cancel then. */}
       <Button
         variant="outline"
-        className="mt-3 h-11 px-4"
+        className="mt-3 min-h-11 px-4"
         disabled={phase === 'commit' && waiting === undefined}
         onClick={onCancel}
       >

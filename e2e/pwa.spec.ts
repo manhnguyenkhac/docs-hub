@@ -24,7 +24,8 @@ const ENTRY = {
 const OLD = 'a0'.repeat(20)
 const NEW = 'b0'.repeat(20)
 const UNAUTHORIZED = { status: 401, json: { error: { code: 'unauthorized', message: 'Sign-in required' } } }
-const SAVED_NOTICE = /^Đang xem bản đã lưu lúc \d{2}:\d{2} \d{2}\/\d{2}\/\d{4}\.$/
+const SAVED_NOTICE =
+  /^Không kết nối được hub\. Đang xem bản đã lưu lúc \d{2}:\d{2} \d{2}\/\d{2}\/\d{4}; mở trang cần có mạng\.$/
 
 /** The hub API as the owner meets it; `online` also cuts the browser's network, service worker included. */
 async function openHub(page: Page, context: BrowserContext) {
@@ -218,14 +219,16 @@ test('signing out deletes the saved catalog', async ({ page, context }) => {
   await expect(page.getByText('Cài đặt máy chủ')).toHaveCount(0)
 })
 
-test('a sign-out whose answer is lost deletes it too, and says that the sign-out failed', async ({ page, context }) => {
+test('a sign-out without a network deletes it too, and says that nothing was sent', async ({ page, context }) => {
   const hub = await openHub(page, context)
   await page.goto('/')
   await expect.poll(() => savedCatalog(page)).toEqual(['/api/pages'])
 
   await hub.setOnline(false)
   await page.getByRole('button', { name: 'Đăng xuất' }).click()
-  await expect(page.getByRole('alert').filter({ hasText: 'Không đăng xuất được' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'chưa gửi gì' })).toHaveText(
+    'Không có kết nối mạng, chưa gửi gì nên chưa đăng xuất được. Kiểm tra mạng rồi thử lại.',
+  )
   expect(await savedCatalog(page)).toEqual([])
 })
 

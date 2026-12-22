@@ -93,6 +93,44 @@ it('keeps the list after the change although an older answer arrives later', asy
   expect(queryClient.getQueryData(snapshotsQuery('so-tay').queryKey)).toEqual(after)
 })
 
+describe('reuseSnapshot with a lost answer', () => {
+  const LIST = '/api/pages/so-tay/snapshots'
+  const USE = `${LIST}/7/use`
+
+  it('counts the copy as in use when the list read again says so', async () => {
+    const queryClient = new QueryClient()
+    const after = { sync: true, snapshots: [await copy({ current: true }), await copy({ id: 9 })] }
+    answers[USE] = () => Promise.reject(new TypeError('Failed to fetch'))
+    answers[LIST] = () => Response.json(after)
+    await reuseSnapshot(queryClient, 'so-tay', 7)
+    expect(queryClient.getQueryData(snapshotsQuery('so-tay').queryKey)).toEqual(after)
+  })
+
+  it('does not know when the list read again has another copy in use, or cannot be read', async () => {
+    const queryClient = new QueryClient()
+    const before = { sync: true, snapshots: [await copy({ id: 9, current: true }), await copy()] }
+    answers[USE] = () => Response.json({ error: { code: 'internal_error' } }, { status: 500 })
+    answers[LIST] = () => Response.json(before)
+    await expect(reuseSnapshot(queryClient, 'so-tay', 7)).rejects.toMatchObject({
+      name: 'OutcomeUnknown',
+      checked: true,
+    })
+    answers[LIST] = () => Response.json({ error: { code: 'page_not_found' } }, { status: 404 })
+    await expect(reuseSnapshot(queryClient, 'so-tay', 7)).rejects.toMatchObject({
+      name: 'OutcomeUnknown',
+      checked: false,
+    })
+  })
+
+  it('sends nothing without a network', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const sent = vi.fn(() => Response.json({}))
+    answers[USE] = sent
+    await expect(reuseSnapshot(new QueryClient(), 'so-tay', 7)).rejects.toMatchObject({ name: 'NotSent' })
+    expect(sent).not.toHaveBeenCalled()
+  })
+})
+
 it('snapshotFileName carries the page and the Vietnamese time of arrival', async () => {
   expect(snapshotFileName('so-tay', await copy())).toBe('so-tay-du-lieu-2026-12-13-03h05.json')
 })

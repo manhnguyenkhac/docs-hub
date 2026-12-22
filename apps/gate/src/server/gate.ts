@@ -48,7 +48,7 @@ async function startVisit(context: GateContext, config: GateConfig, cache: PageC
   const db = env.DB
   const now = Date.now()
   const url = new URL(request.url)
-  const slug = await cache.slug(env, request.url)
+  const { slug, commit } = await cache.page(env, request.url)
   const cookie = await readSession(config.cookieSecret, slug, request.headers.get('Cookie'), now)
 
   // A visitor with a new share link must not meet the rule from before the owner shared the page.
@@ -61,7 +61,7 @@ async function startVisit(context: GateContext, config: GateConfig, cache: PageC
     rule = await cache.loadRule(db, slug, now)
     session = (await opens(cookie, rule)) ? cookie : null
   }
-  return { context, request, url, config, db, slug, rule, session, now, log }
+  return { context, request, url, config, db, slug, commit, rule, session, now, log }
 
   async function opens(candidate: Session, current: PageRule): Promise<boolean> {
     if (candidate.credVersion !== current.credVersion) return false
@@ -73,7 +73,7 @@ async function startVisit(context: GateContext, config: GateConfig, cache: PageC
 }
 
 async function answerVisit(visit: Visit, cache: PageCache): Promise<Response> {
-  const { context, request, url, config, rule, session } = visit
+  const { request, url, config, rule, session } = visit
   if (rule.visibility === 'gone') {
     if (isNavigation(request)) logAccess(visit, 'denied')
     return gone(request, config.hubOrigin)
@@ -82,7 +82,7 @@ async function answerVisit(visit: Visit, cache: PageCache): Promise<Response> {
     const answer = await answerHubPath(visit, cache)
     if (answer) return answer
   }
-  if (rule.visibility === 'public') return context.next()
+  if (rule.visibility === 'public') return fetchFile(visit, request)
 
   const token = rule.visibility === 'link' ? shareTokenOf(request, url) : null
   if (token !== null) {
@@ -120,11 +120,32 @@ const PARTIAL_REQUEST_HEADERS = [
   'Range',
 ]
 
+/** Makes the keys of the asset server's cache unique per deployment; it finds files by their path alone. */
+const DEPLOYMENT_PARAM = '__hub_deploy'
+
+/**
+ * A file of the page from the asset server. That keeps what it served in a cache for a week, keyed by the whole URL, and
+ * answers from there before a 404: a file removed from the page, or of the page that had this slug before, would stay
+ * readable. A query with the commit gives every deployment its own keys; redirects get the page's own address back.
+ */
+async function fetchFile(visit: Visit, request: Request): Promise<Response> {
+  const url = new URL(request.url)
+  const marker = `${DEPLOYMENT_PARAM}=${visit.commit}`
+  url.search = url.search ? `${url.search}&${marker}` : marker
+  const file = await visit.context.next(new Request(url, request))
+  const location = file.headers.get('Location')
+  if (location === null || !location.includes(marker)) return file
+  const response = new Response(file.body, file)
+  // The asset server puts the request's query at the end of the address, before a fragment of a _redirects rule.
+  response.headers.set('Location', location.replace(new RegExp(`[?&]${marker}(?=#|$)`), ''))
+  return response
+}
+
 async function serveFile(visit: Visit, session: Session): Promise<Response> {
-  const { context, request, config } = visit
+  const { request, config } = visit
   const headers = new Headers(request.headers)
   for (const name of PARTIAL_REQUEST_HEADERS) headers.delete(name)
-  const response = protectResponse(await context.next(new Request(request, { headers })), config.hubOrigin)
+  const response = protectResponse(await fetchFile(visit, new Request(request, { headers })), config.hubOrigin)
   const isHtml = /^text\/html\b/i.test(response.headers.get('Content-Type') ?? '')
   if (request.method === 'GET' && isNavigation(request) && isHtml) logAccess(visit, session.kind)
   return response
