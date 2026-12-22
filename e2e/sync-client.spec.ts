@@ -259,6 +259,8 @@ test.describe('sync.js', () => {
     await waitForSyncEvent(page, { type: 'pushed', reason: 'start' })
     await settle(page)
 
+    // Counted before the write: the snapshot is prepared 2 s after it, on a slow machine before the page is hidden.
+    const after = await eventCount(page)
     const sha = await page.evaluate(async () => {
       const bytes = new Uint8Array(4 * 1024 * 1024)
       for (let i = 0; i < bytes.length; i += 65_536) crypto.getRandomValues(bytes.subarray(i, i + 65_536))
@@ -279,7 +281,6 @@ test.describe('sync.js', () => {
     })
     // 23 rows of the day's quota: too many to send whenever somebody looks at another app for a moment.
     const posts = snapshotPosts(await captured(request, testId)).length
-    const after = await eventCount(page)
     await hidePage(page)
     await waitForSyncEvent(page, { type: 'prepared', chunks: 23 }, after)
     await expectNoNewPosts(request, testId, posts)

@@ -966,6 +966,16 @@ describe('restore and conflicts', () => {
       expect(t.notices).toEqual(['kept'])
     })
 
+    it('a change here made at the very time of the other one replaces it: the gate puts the later upload first', async () => {
+      const t = await open()
+      await t.advance(30_000)
+      t.write('v1')
+      await t.loop.flush('hidden')
+      expect(t.sentAt).toEqual([other.createdAt])
+      expect(t.events).toContainEqual({ type: 'conflict', winner: 'local' })
+      expect(t.notices).toEqual(['kept'])
+    })
+
     it('an older change here loses: the user is told, and only a new change is pushed after that', async () => {
       const t = await open()
       await t.advance(10_000)
@@ -1562,6 +1572,41 @@ describe('a page that the hub has reset', () => {
     await made.loop.start(reset())
     expect(made.notices).toEqual([])
     expect(made.sentAt).toEqual([1])
+  })
+
+  it('storage emptied before this device knew of the reset is nobody’s: the page keeps the data it has now', async () => {
+    // The owner deleted the earlier customer's data here and, on another device, kept data for the page as it is now.
+    const kept = info({ id: 9, createdAt: T + 30_000, checksum: 'sum-customer-b', deviceId: 'dev-b' })
+    const t = setup({ now: T, meta: before })
+    // The page has been open since before all of this: the deletion was made on it.
+    t.setSinceOpen(65_000 + APP_PUSH_INTERVAL_MS)
+    await t.loop.start(stateOf({ id: 5, createdAt: T - 1_000, checksum: 'sum-v0' }))
+    await t.advance(60_000)
+    t.write('')
+    await t.advance(5_000)
+    t.setAnswer({ ...reset(kept), history: [kept] })
+    await t.advance(APP_PUSH_INTERVAL_MS)
+    await t.loop.show()
+    await t.loop.tick()
+    await t.loop.flush('hidden')
+    // Not asked: nothing of the earlier page is left. Told that the page has newer data.
+    expect(t.notices).toEqual(['newer'])
+    expect(t.uploads.filter((u) => u.edited)).toEqual([])
+    expect(t.meta).toMatchObject({ reset: 5, changedAt: null })
+  })
+
+  it('a deletion made on an earlier visit, before this device knew of the reset, does not count for the page now', async () => {
+    // The page starts empty because the owner deleted the earlier customer's data; the app creates its first data.
+    const kept = info({ id: 9, createdAt: T - 500, checksum: 'sum-customer-b', deviceId: 'dev-b' })
+    const t = setup({ now: T, meta: { changedAt: T - 100 }, startedEmpty: true })
+    t.neverUsed()
+    t.appWrite('seed')
+    await t.loop.start({ ...reset(kept), history: [kept] })
+    // What the app created is only kept in the history; the page gets the data it has now.
+    expect(t.notices).toEqual([])
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-seed', reason: 'archive' }])
+    expect(t.staged).toMatchObject([{ id: 9 }])
+    expect(t.meta).toMatchObject({ reset: 5, changedAt: null })
   })
 
   it('does not ask when there is nothing from before: empty, made since, or the same as the page has now', async () => {

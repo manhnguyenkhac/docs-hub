@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
-import { accessResetText } from '@/lib/customer-outcome'
+import { accessResetText, newPageAccessText } from '@/lib/customer-outcome'
 import { useOpenGuard } from '@/lib/open-guard'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useDeployProgress } from '@/lib/versions/use-followed-versions'
@@ -71,13 +71,15 @@ export function PublishResult({
       <p className="mt-1 font-medium [overflow-wrap:anywhere]">{title}</p>
       <p className="mt-2 text-muted-foreground text-sm">
         Nội dung đã lưu trên GitHub.
-        {isNew && ' Trang mới ở mức Riêng tư: chỉ mình bạn mở được cho tới khi bạn đổi quyền truy cập.'}
-        {accessReset === 'done' && ` ${accessResetText(accessReset, gone)}`}
+        {/* A new page may take the address of an earlier one: the hub resets what that one left (D-41). */}
+        {isNew
+          ? accessReset !== 'pending' && ` ${newPageAccessText()}`
+          : accessReset === 'done' && ` ${accessResetText(accessReset, gone)}`}
       </p>
       {/* Something the owner has to do now, not a remark. */}
       {accessReset === 'pending' && (
         <div className="mt-3">
-          <Notice tone="warning">{accessResetText(accessReset, gone)}</Notice>
+          <Notice tone="warning">{isNew ? newPageAccessText(accessReset) : accessResetText(accessReset, gone)}</Notice>
         </div>
       )}
       <p role="status" className="mt-3 flex min-w-0 items-start gap-2 text-sm">

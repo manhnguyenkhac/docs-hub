@@ -87,6 +87,10 @@ function saveFailure(error: unknown, maybeSaved: boolean): string {
   if (code === 'page_changed' && maybeSaved) {
     return 'Lần lưu trước nhiều khả năng đã xong. Hãy tải bản mới nhất để kiểm tra.'
   }
+  // Nothing left this time, but the earlier attempt is as unclear as it was.
+  if (code === 'not_sent' && maybeSaved) {
+    return 'Không có kết nối mạng, chưa gửi gì. Lần lưu trước vẫn chưa rõ đã lưu hay chưa: khi có mạng, hãy tải bản mới nhất để kiểm tra.'
+  }
   return failureMessage(error)
 }
 
@@ -137,8 +141,11 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const unanswered = names !== null && answer === null
   const blockers = new Set<MetaField>([...invalid, ...(unanswered ? (['customer'] as const) : [])])
 
-  /** The version whose change got no clear answer, with the answer sent for it: it may have been saved. */
-  const [unclear, setUnclear] = useState<{ tree: string; answer: CustomerChange | null } | null>(null)
+  /**
+   * The version whose change got no clear answer, with the answer about the customer sent for it: it may have been
+   * saved. `mixed` when attempts on it sent different answers: which one went through is not known.
+   */
+  const [unclear, setUnclear] = useState<{ tree: string; answer: CustomerChange | null; mixed: boolean } | null>(null)
   const maybeSaved = unclear?.tree === base.tree
 
   /** `note` says what happened to the access; a page that was taken down stays down whatever it says. */
@@ -163,12 +170,16 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
       finish(meta, catalogChange(change, accessReset), accessReset ? accessResetText(accessReset, gone) : null, commit),
     onError: (error, sent) => {
       if (errorCode(error) !== 'commit_unknown') return
-      // The first one: if it went through, the next ones on the same version were refused.
-      setUnclear((first) => (first?.tree === base.tree ? first : { tree: base.tree, answer: sent }))
+      const tree = base.tree
+      setUnclear((first) =>
+        first?.tree === tree
+          ? { tree, answer: first.answer ?? sent, mixed: first.mixed || first.answer !== sent }
+          : { tree, answer: sent, mixed: false },
+      )
     },
   })
   const code = save.isError ? errorCode(save.error) : null
-  const outdated = code === 'page_changed' || code === 'commit_unknown'
+  const outdated = code === 'page_changed' || code === 'commit_unknown' || (code === 'not_sent' && maybeSaved)
 
   const reload = useMutation({
     mutationFn: () => fetchPageMeta(slug),
@@ -176,9 +187,9 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
       // As it is written to page.json, without the spaces around it.
       const wanted = parseDraft(draft, latest.meta).meta
       if (unclear?.tree === base.tree && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) {
-        // Saved by the unclear attempt, with the answer sent then: the hub's own answer about the access is lost.
+        // Saved by an unclear attempt, with the answer sent then: the hub's own answer about the access is lost.
         const sent = unclear.answer
-        return finish(latest.meta, sent, sent && unclearChangeText(sent, answer, gone, true))
+        return finish(latest.meta, sent, sent && unclearChangeText(sent, answer, gone, !unclear.mixed))
       }
       const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
       setBase(latest)

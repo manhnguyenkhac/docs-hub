@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { accessResetText, catalogChange, unclearChangeText } from './customer-outcome'
+import { accessResetText, catalogChange, newPageAccessText, unclearChangeText } from './customer-outcome'
 
 it('says what became of the access from the answer of the hub', () => {
   expect(accessResetText('done', false)).toBe(
@@ -26,7 +26,10 @@ it('names the answer an unclear attempt sent when the owner has chosen another o
     'Hub đã dùng lựa chọn “Giao cho khách khác” của lần gửi trước, không phải lựa chọn đang chọn. Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.',
   )
   expect(unclearChangeText('rename', 'transfer', false, false)).toBe(
-    'Nếu lần đó đã xong, hub đã dùng lựa chọn “Chỉ sửa tên khách” của lần gửi trước, không phải lựa chọn đang chọn. Quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+    'Nếu lần đó đã xong, hub đã dùng lựa chọn “Chỉ sửa tên khách” của lần gửi trước, không phải lựa chọn đang chọn. Khi đó quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+  )
+  expect(unclearChangeText('rename', 'transfer', false, true)).toBe(
+    'Hub đã dùng lựa chọn “Chỉ sửa tên khách” của lần gửi trước, không phải lựa chọn đang chọn. Quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
   )
   // The same answer, or no answer on the screen any more: only what to check.
   expect(unclearChangeText('transfer', 'transfer', false, true)).toBe(
@@ -39,6 +42,14 @@ it('names the answer an unclear attempt sent when the owner has chosen another o
     'Hub đã dùng lựa chọn “Chỉ sửa tên khách” của lần gửi trước, không phải lựa chọn đang chọn.',
   )
   expect(unclearChangeText('transfer', null, true, true)).toBe('')
+})
+
+it('never calls a new page private when the hub could not reset what an earlier page of its address left', () => {
+  const PRIVATE = 'Trang mới ở mức Riêng tư: chỉ mình bạn mở được cho tới khi bạn đổi quyền truy cập.'
+  expect([newPageAccessText(), newPageAccessText('done')]).toEqual([PRIVATE, PRIVATE])
+  expect(newPageAccessText('pending')).toBe(
+    'Địa chỉ này từng thuộc một trang đã xoá và hub chưa đặt lại được quyền truy cập của trang đó: mật khẩu và link chia sẻ cũ có thể vẫn mở được trang mới. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
+  )
 })
 
 it('shows the access in the catalog as the hub left it', () => {

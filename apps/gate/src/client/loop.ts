@@ -641,7 +641,12 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     // a restore that was given up: the page was used without sync, perhaps for long.
     const isNew = !current.gaveUp && (current.fresh || (deps.sinceOpen() < OPENING_MS && (await deps.startedEmpty())))
     const isFromBefore = current.baseVersion !== null || !isNew
-    const settled: Partial<SyncMeta> = isFromBefore ? { ...UNKNOWN_DATA, reset } : { reset }
+    // A change made before this page opened, while the reset was not known here, was made to the earlier page: such as
+    // the deletion that left the storage empty.
+    const isOldChange = (current.changedAt ?? Number.POSITIVE_INFINITY) < now() - deps.sinceOpen()
+    const settled: Partial<SyncMeta> = isFromBefore
+      ? { ...UNKNOWN_DATA, reset }
+      : { reset, ...(isOldChange && { changedAt: null }) }
     if (isFromBefore) {
       const snap = await ensurePrepared('start')
       if (stopped) return false
@@ -652,6 +657,8 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
       }
     }
     Object.assign(current, settled)
+    // A snapshot prepared before still has the change time that is nobody's now.
+    if ((isFromBefore || isOldChange) && prepared) prepared.changedAt = null
     await deps.updateMeta(() => settled)
     if (!unanswered) return true
     deps.notify('reset')

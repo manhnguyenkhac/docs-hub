@@ -1,14 +1,26 @@
 import { env } from 'cloudflare:workers'
-import { createDb, eq, kvCache, pageAccess, pages, shareLinks, sql, syncChunks, syncSnapshots } from '@docs-hub/db'
-import { type CustomerChange, gitBlobSha, PageMetaSchema, toBase64 } from '@docs-hub/shared'
+import {
+  createDb,
+  eq,
+  kvCache,
+  pageAccess,
+  pages,
+  pageVersions,
+  shareLinks,
+  sql,
+  syncChunks,
+  syncSnapshots,
+} from '@docs-hub/db'
+import { type CustomerChange, type CustomerNames, gitBlobSha, PageMetaSchema, toBase64 } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RENAME_NOTE_MS } from '../catalog/customer.ts'
-import { reconcileCatalog, recordHubCommit } from '../catalog/reconcile.ts'
+import { CONTENT_HEAD_KEY, reconcileCatalog, recordCustomer, recordHubCommit } from '../catalog/reconcile.ts'
 import { type ContentApp, clearContentTables, createContentApp } from '../test/content-app.ts'
 import { createFakeContentRepo, type FakeContentRepo, pageMeta } from '../test/fake-content-repo.ts'
 import { addSnapshot } from '../test/snapshots.ts'
 import { hubCommitMessage } from './commit-message.ts'
-import { commitPage, pageJsonEntry } from './commit-page.ts'
+import { commitPage, type PageChange, pageJsonEntry } from './commit-page.ts'
+import type { PageFolder } from './page-repo.ts'
 
 // Another customer name corrects the old one or gives the page to somebody else: what stays and what goes, whatever the
 // order in which the hub and the push webhook write the catalog.
@@ -16,6 +28,7 @@ import { commitPage, pageJsonEntry } from './commit-page.ts'
 const db = createDb(env.DB)
 const A = 'Khách hàng A'
 const B = 'Khách hàng B'
+const C = 'Khách hàng C'
 const SLUG = 'cai-dat'
 const metaOf = (customer: string | null, title = 'Cài đặt máy chủ') => pageMeta(title, customer ? { customer } : {})
 
@@ -74,26 +87,39 @@ async function kept() {
 }
 const EVERYTHING = { visibility: 'link', cookiesValid: true, linkWorks: true, data: 2 }
 const NOTHING = { visibility: 'private', cookiesValid: false, linkWorks: false, data: 0 }
+/** What stays after each answer of the owner. */
+const OWNER_ANSWERS: [CustomerChange, typeof EVERYTHING][] = [
+  ['rename', EVERYTHING],
+  ['transfer', NOTHING],
+]
 
-const putMeta = (meta: object, customerChange?: string) =>
-  app.send('PUT', `/api/pages/${SLUG}/meta`, { meta, baseTree: treeOf(), customerChange })
+/** `customer`: the names the owner answered for. */
+const putMeta = (meta: object, customerChange?: string, customer?: CustomerNames) =>
+  app.send('PUT', `/api/pages/${SLUG}/meta`, { meta, baseTree: treeOf(), customerChange, customer })
 
-async function publish(meta: object, customerChange?: string, baseTree: string | null = treeOf()) {
+async function publish(
+  meta: object,
+  customerChange?: string,
+  baseTree: string | null = treeOf(),
+  customer?: CustomerNames,
+) {
   const bytes = new Uint8Array(new TextEncoder().encode('bản mới'))
   await app.send('POST', '/api/publish/blobs', { content: toBase64(bytes), encoding: 'base64' })
   const files = [{ path: 'index.html', sha: await gitBlobSha(bytes), size: bytes.length }]
   content.requests.length = 0
-  return app.send('POST', '/api/publish/commit', { slug: SLUG, meta, files, baseTree, customerChange })
+  return app.send('POST', '/api/publish/commit', { slug: SLUG, meta, files, baseTree, customerChange, customer })
 }
 
-const restore = (commit: string, customerChange?: string) =>
-  app.send('POST', `/api/pages/${SLUG}/restore`, { commit, customerChange })
+const restore = (commit: string, customerChange?: string, customer?: CustomerNames) =>
+  app.send('POST', `/api/pages/${SLUG}/restore`, { commit, customerChange, customer })
+
+type Send = (old: string, customerChange?: string, customer?: CustomerNames) => Promise<Response>
 
 /** Every request that gives the page of customer A to customer B. */
-const REQUESTS: [string, (old: string, customerChange?: string) => Promise<Response>][] = [
-  ['a metadata change', (_old, customerChange) => putMeta(metaOf(B), customerChange)],
-  ['a publish', (_old, customerChange) => publish(metaOf(B), customerChange)],
-  ['a restore', (old, customerChange) => restore(old, customerChange)],
+const REQUESTS: [string, Send][] = [
+  ['a metadata change', (_old, customerChange, customer) => putMeta(metaOf(B), customerChange, customer)],
+  ['a publish', (_old, customerChange, customer) => publish(metaOf(B), customerChange, treeOf(), customer)],
+  ['a restore', (old, customerChange, customer) => restore(old, customerChange, customer)],
 ]
 
 /** Checks a successful commit; `accessReset` null means the answer has none. */
@@ -123,23 +149,41 @@ function failingDb(failures: number) {
   return createDb(d1)
 }
 
+/** The change PUT /meta makes. */
+function metaChange(customer: string | null, answer?: CustomerChange): PageChange {
+  const meta = PageMetaSchema.parse(metaOf(customer))
+  return {
+    slug: SLUG,
+    meta,
+    message: hubCommitMessage('meta', SLUG, meta.title),
+    customerChange: answer,
+    check() {},
+    entries: async () => [pageJsonEntry(SLUG, meta)],
+  }
+}
+
+/** A D1 on which `write` happens just before the second batch: between the comparison and the write of a run. */
+function writingBeforeRunWrites(write: () => Promise<unknown>) {
+  let batches = 0
+  const d1 = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          if (++batches === 2) await write()
+          return target.batch(statements)
+        }
+      }
+      const value = Reflect.get(target, key)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return createDb(d1)
+}
+
 /** commitPage as PUT /meta calls it, on a D1 that fails `failures` batches first. */
 function changeCustomer(customer: string | null, answer: CustomerChange, failures = 2) {
   silenceErrors()
-  const meta = PageMetaSchema.parse(metaOf(customer))
-  return commitPage(
-    failingDb(failures),
-    content.pageRepo,
-    {
-      slug: SLUG,
-      meta,
-      message: hubCommitMessage('meta', SLUG, meta.title),
-      customerChange: answer,
-      check() {},
-      entries: async () => [pageJsonEntry(SLUG, meta)],
-    },
-    Date.now(),
-  )
+  return commitPage(failingDb(failures), content.pageRepo, metaChange(customer, answer), Date.now())
 }
 
 /** Runs the webhook after `main` has moved and before the hub writes its own commit into the catalog. */
@@ -201,6 +245,16 @@ describe.each(REQUESTS)('%s with another customer', (_name, send) => {
   it('refuses an answer it does not know', async () => {
     expect((await send(await pageOf(A), 'delete')).status).toBe(400)
   })
+
+  it('asks again when the names the owner answered for are not the ones it finds', async () => {
+    const old = await pageOf(A)
+    const response = await send(old, 'transfer', { from: C, to: B })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: { customer: { from: A, to: B } } })
+    expect([await customerInCatalog(), await kept()]).toEqual([A, EVERYTHING])
+    await committed(await send(old, 'transfer', { from: A, to: B }), 'done')
+    expect(await kept()).toEqual(NOTHING)
+  })
 })
 
 describe('what counts as another customer', () => {
@@ -244,10 +298,40 @@ describe('what counts as another customer', () => {
     async (answer) => {
       await pageOf(A)
       await content.push('Xoá', { [SLUG]: null })
-      await committed(await publish(metaOf(A), answer, null))
+      await committed(await publish(metaOf(A), answer, null), 'done')
       expect([await customerInCatalog(), await kept()]).toEqual([A, NOTHING])
     },
   )
+
+  it('resets a slug that is made again before it reads GitHub again', async () => {
+    await pageOf(A)
+    await content.push('Xoá', { [SLUG]: null })
+    loseRecord()
+    await committed(await publish(metaOf(A), undefined, null), 'done')
+    expect([await customerInCatalog(), await kept()]).toEqual([A, NOTHING])
+  })
+
+  it.each(OWNER_ANSWERS)(
+    'keeps the word of the owner when another device made the same change meanwhile (%s)',
+    async (answer, whatStays) => {
+      const old = await pageOf(A)
+      // The restore asked about A → B; before the answer, another device corrects A to B.
+      await committed(await putMeta(metaOf(B), 'rename'))
+      const response = await restore(old, answer, { from: A, to: B })
+      await committed(response, answer === 'transfer' ? 'done' : null)
+      expect([await customerInCatalog(), await kept()]).toEqual([B, whatStays])
+    },
+  )
+
+  it('gives the page away when a commit rebuilt on a newer main finds the new customer there already', async () => {
+    const old = await pageOf(A)
+    content.beforeRefUpdate(async () => {
+      content.beforeRefUpdate(undefined)
+      await content.push('Chen', { [SLUG]: { meta: metaOf(B), site: 'chen' } })
+    })
+    await committed(await restore(old, 'transfer'), 'done')
+    expect(await kept()).toEqual(NOTHING)
+  })
 
   it('keeps the promise of a transfer when the catalog names the new customer already', async () => {
     await content.push('Trang', { [SLUG]: { meta: metaOf(B) } })
@@ -287,12 +371,6 @@ describe('what counts as another customer', () => {
     expect(await kept()).toEqual({ ...whatStays, visibility: 'gone' })
   })
 })
-
-/** What stays after each answer of the owner. */
-const OWNER_ANSWERS: [CustomerChange, typeof EVERYTHING][] = [
-  ['rename', EVERYTHING],
-  ['transfer', NOTHING],
-]
 
 describe('a webhook that is faster than the hub, or the only one to write', () => {
   it.each(OWNER_ANSWERS)('does the same for a %s when it comes first', async (answer, whatStays) => {
@@ -468,7 +546,17 @@ describe('the note of a corrected name when the commit fails', () => {
     expect(await kept()).toEqual(NOTHING)
   })
 
-  it('goes with the page when a push gives the page to somebody else or removes it', async () => {
+  it('goes with the page when a push removes it', async () => {
+    silenceErrors()
+    await pageOf(A)
+    content.failNext(500, { on: 'PATCH' })
+    expect((await putMeta(metaOf(B), 'rename')).status).toBe(502)
+    await content.push('Xoá', { [SLUG]: null })
+    expect(await reconcile()).toMatchObject({ removed: [SLUG] })
+    expect(await noted()).toEqual([])
+  })
+
+  it('goes with the page when a push gives the page to somebody else', async () => {
     silenceErrors()
     await pageOf(A)
     content.failNext(500, { on: 'PATCH' })
@@ -481,6 +569,185 @@ describe('the note of a corrected name when the commit fails', () => {
       await content.push('Đẩy', { [SLUG]: { meta: metaOf(customer) } })
       expect(await reconcile()).toMatchObject({ reassigned: [SLUG] })
     }
+  })
+})
+
+describe('notes of earlier attempts', () => {
+  it('drops a note of the same names when a retry gets through', async () => {
+    silenceErrors()
+    await pageOf(A)
+    content.failNext(500, { on: 'PATCH' })
+    expect((await putMeta(metaOf(B), 'rename')).status).toBe(502)
+    await committed(await putMeta(metaOf(B), 'rename'))
+    expect(await noted()).toEqual([])
+  })
+
+  it('drops every note of the page when the owner gives it away', async () => {
+    silenceErrors()
+    await pageOf(A)
+    // An attempt to correct A to B whose result nobody knows leaves its note.
+    content.failNext(500, { on: 'PATCH' })
+    expect((await putMeta(metaOf(B), 'rename')).status).toBe(502)
+    // A push gives the page to C, unseen by the catalog; the owner gives it from C to B, and nothing reaches the catalog.
+    await content.push('Đẩy', { [SLUG]: { meta: metaOf(C), site: 'đẩy' } })
+    loseRecord()
+    expect(await changeCustomer(B, 'transfer')).toMatchObject({ accessReset: 'pending' })
+    expect(await reconcile()).toMatchObject({ reassigned: [SLUG] })
+    expect(await kept()).toEqual(NOTHING)
+  })
+
+  it('follows two corrections of the hub that neither reached the catalog', async () => {
+    await pageOf(A)
+    loseRecord()
+    await changeCustomer(B, 'rename')
+    vi.restoreAllMocks()
+    loseRecord()
+    await changeCustomer(C, 'rename')
+    expect(await customerInCatalog()).toBe(A)
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept(), await noted()]).toEqual([C, EVERYTHING, []])
+  })
+})
+
+describe('a run of an older HEAD that writes while the hub changes the customer', () => {
+  it.each(OWNER_ANSWERS)('keeps what the owner set up after a %s', async (answer, whatStays) => {
+    await pageOf(A)
+    // A push whose run is still at work when the owner changes the customer: it writes A just before main moves.
+    await content.push('Sửa nội dung', { [SLUG]: { meta: metaOf(A), site: 'đẩy' } })
+    content.beforeRefUpdate(async () => {
+      content.beforeRefUpdate(undefined)
+      await reconcile()
+    })
+    await committed(await putMeta(metaOf(B), answer), answer === 'transfer' ? 'done' : null)
+    // The owner sets the page up for the new customer: the next run must not take it away.
+    await db.update(pageAccess).set({ visibility: 'public' }).where(eq(pageAccess.slug, SLUG))
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept(), await noted()]).toEqual([
+      B,
+      { ...whatStays, visibility: 'public' },
+      [],
+    ])
+  })
+
+  it('looks at a page again when the hub wrote it between the comparison and the write of a run', async () => {
+    await pageOf(A)
+    loseRecord()
+    const { commit } = await changeCustomer(B, 'rename')
+    const seen = (await pageRow())?.updatedAt?.getTime() ?? null
+    // The hub's write of the customer comes late: after the run compared the rows, before it writes them.
+    const write = { slug: SLUG, names: { from: A, to: B }, seen, reset: false, attempt: commit }
+    await reconcileCatalog({
+      db: writingBeforeRunWrites(() => recordCustomer(db, write, Date.now())),
+      repo: content.repo,
+    })
+    const [pointer] = await db.select().from(kvCache).where(eq(kvCache.key, CONTENT_HEAD_KEY))
+    expect(pointer?.value).not.toBe(content.headSha)
+
+    expect(await reconcile()).toMatchObject({ upToDate: false, updated: [SLUG], reassigned: [] })
+    const [row] = await db
+      .select({ tree: pageVersions.treeSha })
+      .from(pages)
+      .innerJoin(pageVersions, eq(pageVersions.id, pages.currentVersionId))
+    expect([row?.tree, await kept()]).toEqual([treeOf(), EVERYTHING])
+  })
+
+  it('keeps the note of a correction when an older run writes the old name before this run writes', async () => {
+    await pageOf(A)
+    loseRecord()
+    await changeCustomer(B, 'rename')
+    const older = () => db.update(pages).set({ customer: A, updatedAt: new Date() }).where(eq(pages.slug, SLUG))
+    await reconcileCatalog({ db: writingBeforeRunWrites(older), repo: content.repo })
+    expect((await noted()).length).toBe(1)
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [] })
+    expect([await customerInCatalog(), await kept()]).toEqual([B, EVERYTHING])
+  })
+
+  it('compares a page with HEAD again when only its customer was written and a push brings back the old tree', async () => {
+    await pageOf(A)
+    loseRecord()
+    await committed(await putMeta(metaOf(B), 'transfer'), 'done')
+    await db.update(pageAccess).set({ visibility: 'public' }).where(eq(pageAccess.slug, SLUG))
+    // A push gives the page back to A with exactly the content the catalog last recorded, before any run saw B.
+    await content.push('Hoàn tác', { [SLUG]: { meta: metaOf(A) } })
+    expect(await reconcile()).toMatchObject({ updated: [SLUG], reassigned: [SLUG] })
+    expect([await customerInCatalog(), (await kept()).visibility]).toEqual([A, 'private'])
+  })
+})
+
+describe('a push that gave the page to somebody else before the catalog saw it', () => {
+  // The owner then saves with the customer of that push: nothing to ask, but the page still changes hands.
+  const pushB = () => content.push('Đẩy', { [SLUG]: { meta: metaOf(B, 'Đẩy từ máy tính'), site: 'đẩy' } })
+  /** Runs `then` instead of the first read of GitHub after `main` has moved (a restore reads more before). */
+  function onceMoved(then: (read: () => Promise<PageFolder | null>) => Promise<PageFolder | null>) {
+    let moved = false
+    const { moveMain, pageFolder } = content.pageRepo
+    vi.spyOn(content.pageRepo, 'moveMain').mockImplementation(async (commit) => {
+      const done = await moveMain(commit)
+      moved = done
+      return done
+    })
+    vi.spyOn(content.pageRepo, 'pageFolder').mockImplementation(async (...args) => {
+      if (!moved) return pageFolder(...args)
+      moved = false
+      return then(() => pageFolder(...args))
+    })
+  }
+
+  it.each(REQUESTS)('resets the page with %s that comes first, and says so', async (_name, send) => {
+    const old = await pageOf(A)
+    await pushB()
+    await committed(await send(old), 'done')
+    expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
+    // The late webhook finds nothing to do.
+    expect(await reconcile()).toMatchObject({ reassigned: [] })
+  })
+
+  it.each(REQUESTS)('leaves the reset to the webhook that comes first, with %s', async (_name, send) => {
+    const old = await pageOf(A)
+    await pushB()
+    onceMoved(async (read) => {
+      expect(await reconcile()).toMatchObject({ reassigned: [SLUG] })
+      return read()
+    })
+    await committed(await send(old), null)
+    expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
+  })
+
+  it.each(REQUESTS)(
+    'says the reset is still to come when %s is not recorded, and the cron does it',
+    async (_name, send) => {
+      const old = await pageOf(A)
+      await pushB()
+      silenceErrors()
+      onceMoved(() => Promise.reject(new Error('lost')))
+      await committed(await send(old), 'pending')
+      expect([await customerInCatalog(), await kept()]).toEqual([A, EVERYTHING])
+      expect(await reconcile()).toMatchObject({ reassigned: [SLUG] })
+      expect([await customerInCatalog(), await kept()]).toEqual([B, NOTHING])
+    },
+  )
+})
+
+describe('a phone that goes away while main moves', () => {
+  it.each([
+    ['another customer', B, 'transfer'],
+    ['the same customer', A, undefined],
+  ] as const)('keeps the Worker alive before the PATCH, with %s', async (_case, customer, answer) => {
+    await pageOf(A)
+    const order: string[] = []
+    const { moveMain } = content.pageRepo
+    vi.spyOn(content.pageRepo, 'moveMain').mockImplementation(async (commit) => {
+      order.push('PATCH')
+      return moveMain(commit)
+    })
+    const change = { ...metaChange(customer, answer), meta: PageMetaSchema.parse(metaOf(customer, 'Tên mới')) }
+    let work: Promise<unknown> | undefined
+    const result = await commitPage(db, content.pageRepo, change, Date.now(), (promise) => {
+      order.push('keepAlive')
+      work = promise
+    })
+    expect(order).toEqual(['keepAlive', 'PATCH'])
+    expect(await work).toEqual(result)
   })
 })
 

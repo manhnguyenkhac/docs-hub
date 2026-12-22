@@ -8,7 +8,11 @@ import type { CustomerNames } from '@docs-hub/shared'
 // that came in by `git push` has no note, so it counts as another customer.
 //
 // Every attempt has a note of its own (`customer:rename:<slug>:<commit>`): two requests at the same time never remove
-// or overwrite each other's. A note is good for one change, and for as long as the webhook and the cron need.
+// or overwrite each other's. A note is good for one change, and for as long as the webhook and the cron need. It goes
+// only once the catalog holds the new name: until then an older run may still write the old one (D-67).
+//
+// A page that the hub gave to another customer gets the same kind of note when the catalog does not hold the new name
+// after the reset: the reset is done, and the webhook must not do it again over what the owner set up since.
 
 const KEY_PREFIX = 'customer:rename:'
 export const RENAME_NOTE_MS = 2 * 60 * 60 * 1000
@@ -35,13 +39,28 @@ function parseNote(value: unknown): Note | null {
   }
 }
 
-/** Whether one of the notes (a JSON array of kv_cache values) says that `from` became `to` by a correction. */
+/**
+ * Whether the notes (a JSON array of kv_cache values) say that `from` became `to` through the hub, also in several
+ * steps (A → B, then B → C, neither of them in the catalog yet).
+ */
 export function explains(notes: string | null, { from, to }: CustomerNames): boolean {
   let values: unknown = []
   try {
     values = notes ? JSON.parse(notes) : []
   } catch {}
-  return Array.isArray(values) && values.map(parseNote).some((note) => note?.from === from && note.to === to)
+  if (!Array.isArray(values)) return false
+  const steps = values.map(parseNote).filter((note): note is Note => note !== null)
+  const reached = new Set([from])
+  for (let grown = true; grown; ) {
+    grown = false
+    for (const step of steps) {
+      if (reached.has(step.from) && !reached.has(step.to)) {
+        reached.add(step.to)
+        grown = true
+      }
+    }
+  }
+  return from !== to && reached.has(to)
 }
 
 export interface Statement {
@@ -64,18 +83,56 @@ export const dropRename = (slug: string, attempt: string): Statement => ({
   params: [noteKey(slug, attempt)],
 })
 
-/** Removes the notes of these two names: an earlier attempt of the owner may have left one. */
-export const dropRenamesOf = (slug: string, { from, to }: CustomerNames): Statement => ({
-  sql: `DELETE FROM kv_cache WHERE ${notesOf('?1')}
-    AND json_extract(value, '$.from') IS ?2 AND json_extract(value, '$.to') IS ?3`,
-  params: [slug, from, to],
-})
-
 /** Removes every note of the pages in the JSON array `slugs`. */
 export const dropRenames = (slugs: string): Statement => ({
   sql: `DELETE FROM kv_cache WHERE EXISTS (SELECT 1 FROM json_each(?1) s WHERE ${notesOf('s.value')})`,
   params: [slugs],
 })
+
+/**
+ * Removes the notes of the rows in the JSON array `rows` ({ slug, customer }) whose catalog row holds that customer
+ * now: a row that an older run wrote back still needs its note.
+ */
+export const dropRenamesWritten = (rows: string): Statement => ({
+  sql: `DELETE FROM kv_cache WHERE EXISTS (SELECT 1 FROM json_each(?1) r JOIN pages p
+    ON p.slug = json_extract(r.value, '$.slug') AND p.customer IS json_extract(r.value, '$.customer')
+    WHERE ${notesOf('p.slug')})`,
+  params: [rows],
+})
+
+/**
+ * What becomes of the notes of a page after a write of the hub for `names` (null: no change of customer), as the last
+ * statements of its batch. After a reset no note of the page stays but the hub's own, and that one only while the
+ * catalog does not hold the new name. Otherwise the notes of these two names go once the catalog holds the new one.
+ */
+export function notesAfter(
+  slug: string,
+  names: CustomerNames | null,
+  attempt: string,
+  reset: boolean,
+  now: number,
+): Statement[] {
+  const writtenAs = (to: string | null) => `EXISTS (SELECT 1 FROM pages WHERE slug = ?1 AND customer IS ${to})`
+  if (reset) {
+    const all = dropRenames(JSON.stringify([slug]))
+    if (!names) return [all]
+    const note: Note = { from: names.from, to: names.to, attempt }
+    const done: Statement = {
+      sql: `INSERT INTO kv_cache (key, value, expires_at) SELECT ?2, ?3, ?4 WHERE NOT ${writtenAs('?5')}
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
+      params: [slug, noteKey(slug, attempt), JSON.stringify(note), now + RENAME_NOTE_MS, names.to],
+    }
+    return [all, done]
+  }
+  if (!names) return []
+  return [
+    {
+      sql: `DELETE FROM kv_cache WHERE ${notesOf('?1')}
+        AND json_extract(value, '$.from') IS ?2 AND json_extract(value, '$.to') IS ?3 AND ${writtenAs('?3')}`,
+      params: [slug, names.from, names.to],
+    },
+  ]
+}
 
 export async function run(db: Db, { sql, params }: Statement) {
   await db.$client

@@ -5,7 +5,7 @@ import {
   type CatalogCustomer,
   catalogCustomer,
   dropRename,
-  dropRenamesOf,
+  dropRenames,
   explains,
   run,
   saveRename,
@@ -72,8 +72,17 @@ interface CustomerMove {
   reset: boolean
 }
 
-/** Commits the change and shows it in the catalog. */
-export async function commitPage(db: Db, repo: PageRepo, change: PageChange, now: number): Promise<Committed> {
+/**
+ * Commits the change and shows it in the catalog. `keepAlive` keeps the Worker running for the work it gets, also when
+ * the client has gone (`waitUntil`, up to 30 seconds).
+ */
+export async function commitPage(
+  db: Db,
+  repo: PageRepo,
+  change: PageChange,
+  now: number,
+  keepAlive: (work: Promise<unknown>) => void = waitUntil,
+): Promise<Committed> {
   const { slug, message } = change
   let entries: TreeEntry[] | undefined
   /** The names of the first round: an answer is for them only. */
@@ -86,7 +95,6 @@ export async function commitPage(db: Db, repo: PageRepo, change: PageChange, now
     change.check(current)
     const before = current && parsePageMeta(await repo.readPageJson(tip.commit, slug))
     const catalog = await catalogCustomer(db, slug, now)
-    // A page that is made now keeps nothing: recordHubCommit resets whatever an earlier one left (D-41).
     const names = current && customerNames(change, before, catalog)
     asked = asked === undefined ? names : asked
     if (names) checkAnswer(change, names, asked)
@@ -95,13 +103,16 @@ export async function commitPage(db: Db, repo: PageRepo, change: PageChange, now
     // Nothing to change: an empty commit would never be deployed, so the answer is the version that is already there.
     if (tree === tip.tree) return { commit: (await repo.lastPageCommit(slug, tip.commit)) ?? tip.commit }
     const commit = await repo.createCommit(message, tree, tip.commit)
-    const move = names && { names, reset: changesHands(change, names, catalog) }
-    if (move ? await moveMainNoted(db, repo, commit, slug, move, now) : await moveMain(repo, commit)) {
-      // Whatever the phone does now, the catalog and the reset of the page are written.
-      const done = settle(db, repo, change, { commit, created: current === null, move, catalog }, now)
-      waitUntil(done)
-      return { commit, ...(await done) }
-    }
+    const move = customerMove(change, current === null, names, asked, catalog)
+    // From the moment `main` may move, whatever the phone does: the catalog and the reset of the page get written.
+    // Nothing of it starts before it is kept alive.
+    const work = Promise.resolve().then(async () => {
+      if (!(move ? await moveMainNoted(db, repo, commit, slug, move, now) : await moveMain(repo, commit))) return null
+      return { commit, ...(await settle(db, repo, change, { commit, created: current === null, move, catalog }, now)) }
+    })
+    keepAlive(work.catch(() => undefined))
+    const done = await work
+    if (done) return done
   }
   // Refused although `main` never moved: a rule of the repo, not another push.
   if (heads.size === 1) throw refused(422)
@@ -133,6 +144,27 @@ function checkAnswer(change: PageChange, names: CustomerNames, asked: CustomerNa
 }
 
 /**
+ * What the commit does about the customer of the page, null when nothing:
+ * - a page made again under a slug that the catalog still holds keeps nothing of the earlier one (D-41);
+ * - another customer is what the owner said it is;
+ * - a transfer that the owner answered for still counts when the hub finds the page at the new customer already
+ *   (another device made the same change meanwhile): the old customer's access goes all the same.
+ */
+function customerMove(
+  change: PageChange,
+  created: boolean,
+  names: CustomerNames | null,
+  asked: CustomerNames | null | undefined,
+  catalog: CatalogCustomer | undefined,
+): CustomerMove | null {
+  const to = change.meta.customer ?? null
+  if (created) return catalog ? { names: { from: catalog.customer, to }, reset: true } : null
+  if (names) return { names, reset: changesHands(change, names, catalog) }
+  const shown = asked ?? (change.customer && change.customer.from !== change.customer.to ? change.customer : null)
+  return change.customerChange === 'transfer' && shown ? { names: { from: shown.from, to }, reset: true } : null
+}
+
+/**
  * Whether the page changes hands. A correction counts as one when the catalog names somebody else than the page.json
  * being corrected and no correction of the hub explains it: a push gave the page to that customer and nothing has
  * reset it yet.
@@ -153,8 +185,9 @@ async function moveMainNoted(
   now: number,
 ): Promise<boolean> {
   if (!reset) await saveRename(db, slug, names, commit, now)
-  // An earlier attempt with the same names may have left one, which would make this change look like a correction.
-  else await run(db, dropRenamesOf(slug, names))
+  // Earlier attempts may have left notes that would make this change, or one a push makes before the catalog has seen
+  // it, look like a correction.
+  else await run(db, dropRenames(JSON.stringify([slug])))
   try {
     const moved = await moveMain(repo, commit)
     if (!moved) await run(db, dropRename(slug, commit))
@@ -208,9 +241,10 @@ async function settle(
   const { commit, created, move, catalog } = done
   /** The row as this request found it, or as it wrote it: a row written by somebody else since is left alone. */
   let seen = catalog?.seen ?? null
+  /** The batch of recordCustomer ran: the reset is done, whether the row took the new name or not. */
   let written = false
   if (move) {
-    const write = { slug, customer: move.names.to, seen, reset: move.reset, attempt: commit }
+    const write = { slug, names: move.names, seen, reset: move.reset, attempt: commit }
     for (let round = 0; round < CUSTOMER_WRITES && !written; round++) {
       try {
         if (await recordCustomer(db, write, now)) seen = now
@@ -224,15 +258,31 @@ async function settle(
   }
   // A reset that could not be written yet is tried once more with the version.
   const transferred = move?.reset === true && !written
-  let resetLater = false
+  /** Whether recordHubCommit reset the page; undefined when it could not record the version. */
+  let reset: boolean | undefined
   try {
     const folder = await repo.pageFolder(commit, slug)
     if (!folder) throw new GitHubApiError(404, 'The new commit is not readable yet')
-    const record = { slug, commit, treeSha: folder.tree, message, meta, created, transferred, seen }
-    resetLater = (await recordHubCommit(db, record, now)).reset && transferred
+    // A page made again over a row of the catalog was handled as a move.
+    const record = {
+      ...{ slug, commit, treeSha: folder.tree, message, meta, created: created && !move, transferred, seen },
+      ...(move && { names: move.names }),
+    }
+    reset = (await recordHubCommit(db, record, now)).reset
   } catch (error) {
     console.error(`Catalog: ${slug} at ${commit.slice(0, 7)} was not recorded: ${(error as Error).name}`)
   }
-  if (!move?.reset) return {}
-  return { accessReset: written || resetLater ? 'done' : 'pending' }
+  if (move?.reset) return { accessReset: written || reset ? 'done' : 'pending' }
+  // Also without a question: a push gave the page to somebody else before, and the catalog had not seen it yet.
+  if (reset) return { accessReset: 'done' }
+  // Not recorded: the webhook or the cron resets it.
+  if (!move && reset === undefined && pushedAway(catalog, meta)) return { accessReset: 'pending' }
+  return {}
+}
+
+/** Whether the catalog names another customer than `meta` that no correction of the hub explains. */
+function pushedAway(catalog: CatalogCustomer | undefined, meta: PageMeta): boolean {
+  if (!catalog) return false
+  const names = { from: catalog.customer, to: meta.customer ?? null }
+  return names.from !== names.to && !explains(catalog.notes, names)
 }

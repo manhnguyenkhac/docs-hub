@@ -430,6 +430,59 @@ test('says which answer a save with a lost answer used when another one is chose
   ])
 })
 
+test('does not say which answer was used when two saves with lost answers sent different ones', async ({ page }) => {
+  const state = await mockApi(page, async (route, count) => {
+    if (count === 1) savedUnanswered(state, route.request().postDataJSON().meta)
+    await route.abort('connectionreset')
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await customerField(page).fill('Khách hàng D')
+  const asked = question(page, B_TO_D)
+  const alert = section(page).getByRole('alert').filter({ hasText: 'lưu' })
+  await asked.getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+  await saveButton(page).click()
+  await expect(alert).toContainText('chưa rõ đã lưu hay chưa')
+  // Either of the two may be the one that went through.
+  await asked.getByRole('radio', { name: 'Giao cho khách khác' }).check()
+  await saveButton(page).click()
+  await expect.poll(() => state.saves.length).toBe(2)
+  await expect(alert).toContainText('chưa rõ đã lưu hay chưa')
+  await section(page).getByRole('button', { name: 'Tải bản mới nhất, giữ phần đang gõ' }).click()
+  await expect(outcome(page)).toHaveText(
+    'Đã lưu. Nếu lần đó đã xong, hub đã dùng lựa chọn “Chỉ sửa tên khách” của lần gửi trước, không phải lựa chọn đang chọn. Khi đó quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay. Trang cập nhật sau ít phút.',
+  )
+})
+
+test('keeps saying that an earlier save may have gone through when a retry finds no network', async ({
+  page,
+  context,
+}) => {
+  const state = await mockApi(page, async (route, count) => {
+    if (count === 1) savedUnanswered(state, route.request().postDataJSON().meta)
+    await route.abort('connectionreset')
+    return true
+  })
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await page.getByLabel('Tiêu đề').fill('Tên mới')
+  const alert = section(page).getByRole('alert').filter({ hasText: 'lưu' })
+  await saveButton(page).click()
+  await expect(alert).toContainText('chưa rõ đã lưu hay chưa')
+  await context.setOffline(true)
+  await saveButton(page).click()
+  await expect(alert).toHaveText(
+    'Không có kết nối mạng, chưa gửi gì. Lần lưu trước vẫn chưa rõ đã lưu hay chưa: khi có mạng, hãy tải bản mới nhất để kiểm tra.',
+  )
+  const reload = section(page).getByRole('button', { name: 'Tải bản mới nhất, giữ phần đang gõ' })
+  await expect(reload).toBeVisible()
+  await context.setOffline(false)
+  await reload.click()
+  await expect(outcome(page)).toHaveText('Đã lưu. Trang cập nhật sau ít phút.')
+  expect(state.saves).toHaveLength(1)
+})
+
 test('sends nothing without a network and says so', async ({ page, context }) => {
   const state = await mockApi(page)
   await page.goto('/pages/cai-dat')

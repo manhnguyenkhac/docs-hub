@@ -742,10 +742,11 @@
 
 - **Bối cảnh:** theo D-41 và D-48, trang đổi `customer` được coi là giao cho khách khác: về `private`, xoá mật khẩu, thu hồi link, xoá snapshot. Sửa một lỗi gõ trong tên khách cũng bị như vậy.
 - **Lựa chọn (chủ sở hữu chốt):** khi khách hàng của phiên bản mới khác bản hiện tại, hub hỏi. "Chỉ sửa tên khách" giữ nguyên quyền xem, link và dữ liệu đã lưu. "Giao cho khách khác" đặt lại như D-41. Không chọn sẵn câu nào.
-- Thay đổi vào bằng `git push` không có chỗ để hỏi nên vẫn đặt lại.
+- Thay đổi vào bằng `git push` không có chỗ để hỏi nên vẫn đặt lại, kể cả khi chủ sở hữu lưu tiếp từ hub trước khi danh mục thấy lần push đó; hub nói việc đặt lại trong câu trả lời.
 - **Bổ sung sau kiểm tra bảo mật (22/12/2026):**
   - Ngay khi `main` dời, trước mọi lần đọc GitHub, một batch D1 ghi khách mới và đặt lại quyền nếu giao cho khách khác. Thử 2 lần. Không ghi được thì hub nói rõ là chưa đặt lại và bảo đặt trang về Riêng tư ngay; webhook hoặc lượt đối soát đặt lại sau.
-  - Câu trả lời chỉ đúng cho hai tên đã hiện trên màn hình. Hub thấy tên khác (có người vừa sửa trang) thì hỏi lại.
+  - Câu trả lời chỉ đúng cho hai tên đã hiện trên màn hình. Hub thấy tên khác (có người vừa sửa trang) thì hỏi lại. Đã trả lời "Giao cho khách khác" mà trang vừa được máy khác đổi sang đúng khách đó thì hub vẫn đặt lại.
+  - Trang tạo lại trên một slug mà danh mục còn hàng cũ được đặt lại như giao cho khách khác.
   - "Chỉ sửa tên khách" vẫn đặt lại khi danh mục đang ghi một khách khác mà không lần sửa tên nào giải thích: một lần `git push` trước đó đã giao trang cho người khác.
 - **Đã loại:** luôn đặt lại (sửa lỗi gõ làm mất dữ liệu); không bao giờ đặt lại (người của khách cũ vẫn vào được trang của khách mới).
 
@@ -852,7 +853,7 @@
   - **Xoá hết và quay lại cũng là sửa.** Dữ liệu rỗng có thời điểm sửa là việc của chủ; trình duyệt tự xoá dữ liệu thì xoá luôn thời điểm đó. Dữ liệu trùng với một bản **cũ hơn bản gốc**, hoặc với bản của **máy khác** có trước lúc sửa, là một thay đổi chưa ai có. Trùng với chính bản gốc, với bản máy này gửi sau bản gốc, hoặc với một bản có từ lúc sửa trở đi thì không phải thay đổi. Lúc sửa luôn được tính là sau bản gốc, kể cả khi đồng hồ máy bị lùi.
   - **Bản thua được tải lên lịch sử trước**, kể cả khi một bản cũ trong lịch sử có cùng nội dung: bản cũ đó có thể sắp bị tỉa. Tải lên không được thì không ghi đè gì.
   - **Cột `edited`** ở `sync_snapshots`: bản có thay đổi của chủ, và mọi bản thua vừa tải lên (có thể là bản duy nhất). Khi tỉa còn 30 bản: bản vừa lưu, 3 bản mới nhất không `edited`, các bản `edited`, rồi `id` lớn. Nhờ vậy app tự lưu bao nhiêu lần cũng chỉ chiếm 3 chỗ.
-  - **Trang bị đặt lại** (gỡ, hoặc giao cho khách khác): hub ghi dấu `sync:reset:<slug>` trong cùng batch xoá snapshot. Máy còn dữ liệu từ trước đó không gửi và không khôi phục gì, mà hỏi chủ: giữ cho trang hiện tại, hay xoá khỏi máy. Gate từ chối bản tải lên chưa biết dấu mới (`409 page_reset`).
+  - **Trang bị đặt lại** (gỡ, hoặc giao cho khách khác): hub ghi dấu `sync:reset:<slug>` trong cùng batch xoá snapshot. Máy còn dữ liệu từ trước đó không gửi và không khôi phục gì, mà hỏi chủ: giữ cho trang hiện tại, hay xoá khỏi máy. Máy trống, hoặc có đúng dữ liệu mới nhất, thì không hỏi. Thay đổi làm khi máy chưa biết lần đặt lại, kể cả xoá hết, là của trang cũ: không được gửi như một lần sửa. Máy quên bản gốc của trang cũ, nên sau đó tính như máy chưa từng đồng bộ (bảng dưới). Gate từ chối bản tải lên chưa biết dấu mới (`409 page_reset`).
   - **Dùng lại bản cũ trên hub (D-70)** tính như một lần sửa vào lúc đó, kể cả khi đó là bản gốc của máy. Chỉ thay đổi sau lúc đó mới thắng. Gate lưu `created_at = min(giờ máy gửi, max(giờ gate, bản đang dùng + 1))`, không bao giờ nâng cao hơn giờ máy gửi.
   - **Dữ liệu chưa từng đồng bộ:**
 

@@ -1,9 +1,16 @@
 import { type Db, eq, kvCache, pages, pageVersions, type VersionSource } from '@docs-hub/db'
-import { type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-hub/shared'
+import { type CustomerNames, type PageMeta, PageMetaSchema, SYNC_RESET_PREFIX, viFold } from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
 import { hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
-import { type CustomerState, compareCustomers, dropRename, dropRenames, type Statement } from './customer.ts'
+import {
+  type CustomerState,
+  compareCustomers,
+  dropRenames,
+  dropRenamesWritten,
+  notesAfter,
+  type Statement,
+} from './customer.ts'
 
 // Brings the D1 catalog in line with the tip of docs-hub-content (docs/ARCHITECTURE.md §4.4, D-48). The push webhook
 // runs it now; the 15-minute cron (T2.5) runs the same function. It always reads HEAD instead of trusting a webhook
@@ -204,6 +211,19 @@ const saveKey = (key: string, value: string): Statement => ({
   params: [key, value],
 })
 
+/**
+ * Saves the head pointer, first in the batch, only when every row of the run (JSON array of { slug, seen }) is still
+ * as the run read it, so that the upsert and the delete after it write them all. A row that the hub wrote in between
+ * is skipped by them, and the next run must look at that page again.
+ */
+const saveHeadIfAllWritten = (head: string, rows: string): Statement => ({
+  sql: `INSERT INTO kv_cache (key, value, expires_at) SELECT ?1, ?2, NULL
+    WHERE NOT EXISTS (SELECT 1 FROM json_each(?3) j WHERE json_type(j.value, '$.seen') IS NOT NULL
+      AND (SELECT p.updated_at FROM pages p WHERE p.slug = json_extract(j.value, '$.slug')) IS NOT json_extract(j.value, '$.seen'))
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL`,
+  params: [CONTENT_HEAD_KEY, head, rows],
+})
+
 const deleteKeys = (keys: string[]): Statement => ({
   sql: 'DELETE FROM kv_cache WHERE key IN (SELECT value FROM json_each(?1))',
   params: [JSON.stringify(keys)],
@@ -217,8 +237,8 @@ async function runBatch(db: Db, statements: Statement[]): Promise<D1Result[]> {
 
 export interface CustomerWrite {
   slug: string
-  /** The customer of the commit that is on `main` now. */
-  customer: string | null
+  /** The customer before and the one of the commit that is on `main` now. */
+  names: CustomerNames
   /** updated_at of the catalog row before `main` moved: a row written since then is left alone. */
   seen: number | null
   /** The page changes hands: reset its access and delete its saved data. */
@@ -229,19 +249,21 @@ export interface CustomerWrite {
 
 /**
  * The hub's first write after it moved `main` for another customer, before it reads anything from GitHub again: the
- * customer, the reset of a page that changes hands and the end of the note, in one transaction. The version and the
- * rest of the row follow in recordHubCommit. Returns whether the row was written (false when the page is not in the
- * catalog or somebody wrote it since `seen`); the reset happens either way.
+ * customer, the reset of a page that changes hands and the notes, in one transaction. The version and the rest of the
+ * row follow in recordHubCommit; until then the row points at no version, so that a run compares this page with HEAD
+ * whatever tree HEAD has. Returns whether the row was written (false when the page is not in the catalog or somebody
+ * wrote it since `seen`); the reset happens either way.
  */
 export async function recordCustomer(db: Db, write: CustomerWrite, now: number): Promise<boolean> {
-  const { slug, customer, seen, reset, attempt } = write
+  const { slug, names, seen, reset, attempt } = write
   const [updated] = await runBatch(db, [
     {
-      sql: 'UPDATE pages SET customer = ?2, updated_at = ?3 WHERE slug = ?1 AND updated_at IS ?4',
-      params: [slug, customer, now, seen],
+      sql: `UPDATE pages SET customer = ?2, current_version_id = NULL, updated_at = ?3
+        WHERE slug = ?1 AND updated_at IS ?4`,
+      params: [slug, names.to, now, seen],
     },
     ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
-    dropRename(slug, attempt),
+    ...notesAfter(slug, names, attempt, reset, now),
   ])
   return (updated?.meta.changes ?? 0) > 0
 }
@@ -257,6 +279,8 @@ export interface HubCommit {
   created: boolean
   /** The owner gave the page to another customer: what the one before left goes, whatever the catalog says by now. */
   transferred?: boolean
+  /** The change of customer the commit made, if any: its notes go once the catalog holds the new name. */
+  names?: CustomerNames
   /**
    * updated_at of the catalog row before `main` moved (or as recordCustomer wrote it): a row that somebody wrote since
    * then holds a newer commit and stays. Undefined writes in any case.
@@ -269,7 +293,7 @@ export interface HubCommit {
  * (T4.2). The webhook or cron then finds the same tree and adds nothing; if this write is lost, they do it themselves.
  */
 export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<{ reset: boolean }> {
-  const { slug, commit, treeSha, message, meta, created, transferred = false, seen } = change
+  const { slug, commit, treeSha, message, meta, created, transferred = false, seen, names = null } = change
   const row = { ...catalogRow({ slug, treeSha }, meta, 'hub'), ...(seen !== undefined && { seen }) }
   const json = JSON.stringify([row])
   // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it. A row
@@ -281,9 +305,9 @@ export async function recordHubCommit(db: Db, change: HubCommit, now: number): P
     upsertPages(commit, now, json),
     ...(reset ? resetAccess(now, JSON.stringify([slug])) : []),
     // Without the pointer the next webhook or cron compares every page with HEAD again: a write lost or skipped here
-    // gets repaired. The note of a corrected name is good for this commit only.
+    // gets repaired.
     deleteKeys([CONTENT_HEAD_KEY]),
-    dropRename(slug, commit),
+    ...notesAfter(slug, names, commit, reset, now),
   ])
   return { reset }
 }
@@ -375,6 +399,11 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
 
   const remaining = pending.length - batch.length
   const statements: Statement[] = []
+  // The hub may have written only the customer of a page so far (recordCustomer), or write a row in the time between
+  // the comparison and this batch: the next run looks at it again.
+  if (remaining === 0 && !written) {
+    statements.push(saveHeadIfAllWritten(head.sha, JSON.stringify([...rows, ...goneRows])))
+  }
   if (rows.length > 0) {
     const json = JSON.stringify(rows)
     statements.push(upsertVersions(head.sha, head.message, json), upsertPages(head.sha, at, json))
@@ -382,13 +411,13 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
   if (removed.length > 0) statements.push(deletePages(JSON.stringify(goneRows)))
   const reset = [...removed, ...reassigned]
   if (reset.length > 0) statements.push(...resetAccess(at, JSON.stringify(reset)))
-  // A note is good for one change, and none outlives a page that changed hands or went.
-  const noted = [...renamed, ...reset]
-  if (noted.length > 0) statements.push(dropRenames(JSON.stringify(noted)))
+  // A note is good for one change, and none outlives a page that changed hands or went. A corrected name keeps its
+  // note while the row does not hold it (another run wrote an older one in between).
+  if (reset.length > 0) statements.push(dropRenames(JSON.stringify(reset)))
+  const corrected = rows.filter((row) => renamed.includes(row.slug)).map(({ slug, customer }) => ({ slug, customer }))
+  if (corrected.length > 0) statements.push(dropRenamesWritten(JSON.stringify(corrected)))
   const invalidJson = JSON.stringify(nextInvalid)
   if (invalidJson !== JSON.stringify(knownInvalid)) statements.push(saveKey(INVALID_TREES_KEY, invalidJson))
-  // The hub may have written only the customer of a page so far (recordCustomer): the next run looks at it again.
-  if (remaining === 0 && !written) statements.push(saveKey(CONTENT_HEAD_KEY, head.sha))
   if (statements.length > 0) await runBatch(db, statements)
 
   return {

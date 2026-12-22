@@ -28,6 +28,17 @@ export function accessResetText(outcome: AccessOutcome, gone: boolean): string {
 }
 
 /**
+ * What the result of a publish says about the access of a page made now. Its address may have been an earlier page's:
+ * when the hub could not reset what that page left yet, the new one is not private.
+ */
+export function newPageAccessText(accessReset?: AccessReset): string {
+  if (accessReset === 'pending') {
+    return 'Địa chỉ này từng thuộc một trang đã xoá và hub chưa đặt lại được quyền truy cập của trang đó: mật khẩu và link chia sẻ cũ có thể vẫn mở được trang mới. Mở mục Quyền truy cập và đặt trang về Riêng tư ngay.'
+  }
+  return 'Trang mới ở mức Riêng tư: chỉ mình bạn mở được cho tới khi bạn đổi quyền truy cập.'
+}
+
+/**
  * About an attempt whose answer was lost and that went through (`certain`) or probably did, with the answer `sent`:
  * which choice the hub used when the owner has picked another one since, and what to check under "Quyền truy cập".
  */
@@ -44,9 +55,8 @@ export function unclearChangeText(
   }
   if (sent === 'transfer') parts.push(accessResetText('unknown', gone))
   else if (chosen === 'transfer' && !gone) {
-    parts.push(
-      'Quyền truy cập vẫn như cũ: nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.',
-    )
+    const what = 'nếu trang đã sang khách khác, mở mục Quyền truy cập và đặt trang về Riêng tư ngay.'
+    parts.push(certain ? `Quyền truy cập vẫn như cũ: ${what}` : `Khi đó quyền truy cập vẫn như cũ: ${what}`)
   }
   return parts.filter(Boolean).join(' ')
 }

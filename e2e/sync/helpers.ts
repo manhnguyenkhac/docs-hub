@@ -104,7 +104,7 @@ export function syncEvents(page: Page): Promise<SyncEventDetail[]> {
 
 /** Waits for an event matching every given field, among events after index `after`; returns its index. */
 export async function waitForSyncEvent(page: Page, match: Partial<SyncEventDetail>, after = 0): Promise<number> {
-  const handle = await page.waitForFunction(
+  const found = page.waitForFunction(
     ({ match, after }) => {
       const index = window.__syncEvents.findIndex(
         (event, i) =>
@@ -115,7 +115,15 @@ export async function waitForSyncEvent(page: Page, match: Partial<SyncEventDetai
       return index >= 0 ? { index } : false
     },
     { match, after },
+    { timeout: 20_000 },
   )
+  const handle = await found.catch(async (error: Error) => {
+    // Which events came instead says why this one did not.
+    const seen = await syncEvents(page).catch(() => 'the page is gone')
+    throw new Error(`No sync event ${JSON.stringify(match)} after ${after}, but ${JSON.stringify(seen)}`, {
+      cause: error,
+    })
+  })
   return ((await handle.jsonValue()) as { index: number }).index
 }
 

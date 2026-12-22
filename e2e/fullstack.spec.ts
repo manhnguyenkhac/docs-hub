@@ -53,8 +53,14 @@ const heading = (page: Page, name: string) => page.getByRole('heading', { name, 
 
 async function signIn(page: Page): Promise<void> {
   await page.context().setExtraHTTPHeaders(ownAddress())
-  await page.goto('/')
-  await signInButton(page).click()
+  const signInOnce = async () => {
+    await page.goto('/')
+    await signInButton(page).click()
+    await page.waitForURL((url) => url.pathname === '/' || url.searchParams.has('error'))
+  }
+  await signInOnce()
+  // The database is empty at first: of two tests that sign in at the same moment only one can make the owner's account.
+  if (new URL(page.url()).searchParams.get('error') === 'unable_to_create_user') await signInOnce()
   await expect(heading(page, 'Danh mục')).toBeVisible()
 }
 

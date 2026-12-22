@@ -174,6 +174,14 @@ describe('decide when a page opens', () => {
     expect(findUnconfirmed(inOrder(others)[0] ?? null, others, metaOf(meta))).toBeUndefined()
   })
 
+  it('does not take its own upload for unconfirmed when it was sent before the base was fetched', () => {
+    // 5 was sent from here, but its answer was lost. The owner chose 4 again in the hub, which this device then got,
+    // while the other device went on from 5. This device has the data of 4, not of 5.
+    const history = [{ ...snapshot(4, 100, OTHER, null), createdAt: timeOf(500) }, snapshot(5, 300, ME, 4)]
+    const built = inOrder([...history, snapshot(6, 600, OTHER, 5)])
+    expect(findUnconfirmed(built[0] ?? null, built, metaOf(basedOn(4, 500)))).toBeUndefined()
+  })
+
   it('tells the user when the other device replaced a pushed change without having seen it', () => {
     const history = [snapshot(1, 100, ME, null), snapshot(2, 200, ME, 1), snapshot(3, 300, OTHER, 1)]
     expect(run(history, basedOn(2, 200), { checksum: 'sum-2' })).toEqual(restore(false, true))
@@ -222,6 +230,9 @@ describe('decide when a page opens', () => {
     // The same as what this device is based on, or as something newer than the change: nothing to send.
     expect(run(history, { ...basedOn(2, 200), changedAt: 400 }, { checksum: 'sum-2' })).toEqual(restore(false, false))
     expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-3' })).toEqual(push)
+    // Dated exactly at the change, on another device that 4 then went on from: it has the change too.
+    const later = [...history, snapshot(4, 400, OTHER, 3)]
+    expect(run(later, { ...basedOn(2, 200), changedAt: 300 }, { checksum: 'sum-3' })).toEqual(restore(false, false))
   })
 
   it('the same data as a snapshot of another device is not sent by this one', () => {

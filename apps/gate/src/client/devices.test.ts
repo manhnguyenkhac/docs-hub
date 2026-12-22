@@ -144,6 +144,7 @@ class World {
   readonly madeFrom = new Map<string, string>()
   /** Broken promises. Not thrown: the loop would take an error for a failed upload and go on. */
   readonly violations: string[] = []
+  readonly devices: Device[] = []
   readonly random: () => number
 
   constructor(random: () => number) {
@@ -345,6 +346,11 @@ class Device {
       const newer = gate.snapshots.filter((s) => s.edited && s.id > gone.id).length
       if (newer < KEPT - KEPT_UNEDITED - 1) world.violated(`${gone.edit} is pushed out of the history`)
     }
+    // The owner made the same bytes on this device: the device that sent the latest snapshot now took part in data that
+    // somebody changed, and it may go on from there although the answer to its own upload never reached it.
+    const merged = result.duplicate && snap.edited ? gate.all[result.id - 1] : undefined
+    for (const d of world.devices)
+      d.mayHaveJoined ||= merged?.deviceId === d.meta.deviceId && merged.createdAt >= FIRST_CHANGE
     // The hub made this device's own base the latest again.
     if (result.previous?.id === ids.baseVersion && (result.previous?.createdAt ?? 0) >= FIRST_CHANGE) {
       this.mayHaveJoined = true
@@ -437,7 +443,11 @@ class Device {
       loadMeta: () => step(() => structuredClone(this.meta)),
       updateMeta: (change) =>
         step(() => {
-          Object.assign(this.meta, change(structuredClone(this.meta)))
+          const next = change(structuredClone(this.meta))
+          // A reset settled by forgetting the base, as when the data of the earlier page is deleted: what this device took
+          // part in was the earlier page.
+          if (next.reset !== undefined && next.reset > this.meta.reset && next.baseVersion === null) this.joined = false
+          Object.assign(this.meta, next)
           // A tab can be killed between the answer and this.
           if (page.hasWon && this.meta.baseCreatedAt >= FIRST_CHANGE) this.joined = true
         }),
@@ -596,10 +606,14 @@ class Device {
     const opening = !page.contact && world.time - page.openedAt < OPENING_MS
     this.say(`edits: ${what}${opening ? ' (while opening)' : ''}`)
     page.untimed = opening
-    // A few words on a device that began with nothing only win when there is nothing else.
-    const isCertain = !opening && (this.joined || !this.meta.startedEmpty)
-    // What a device still has from before a reset is not part of the page.
-    if (epoch === world.gate.resets) world.newest = isCertain ? newest : '?'
+    // A few words on a device that began with nothing only win when there is nothing else. Nor is a change certain on a
+    // device that has never synced: its data is below real data on the gate (D-73), whether it began with nothing (which
+    // a tab killed early may not have recorded) or has data of unknown age.
+    const isCertain = !opening && (this.joined || (this.meta.baseVersion !== null && !this.meta.startedEmpty))
+    // What a device still has from before a reset is not part of the page. Nor is a change made where the reset is not
+    // settled yet (unknown, or asked about): it is a change to the earlier page's data, even a deletion of all of it.
+    const isOfThePage = epoch === world.gate.resets && (opening || this.meta.reset === world.gate.resets)
+    if (isOfThePage) world.newest = isCertain ? newest : '?'
     await settle()
     await vi.advanceTimersByTimeAsync(PREPARE_DEBOUNCE_MS)
     await settle()
@@ -707,6 +721,7 @@ async function run(seed: number) {
     }
     return device
   })
+  world.devices.push(...devices)
   /** What the owner does in the hub: rare, and not in every order, so that the plain cases are tried as well. */
   const hub = (action: number) => {
     const older = gate.inOrder().slice(1)
