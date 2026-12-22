@@ -1,4 +1,4 @@
-import { isScannable, PUBLISH_MAX_FILES, type ScanFinding, SITE_MAX_FILE_BYTES, scanText } from '@docs-hub/shared'
+import { PUBLISH_MAX_FILES, type ScanFinding, SITE_MAX_FILE_BYTES, scanFile } from '@docs-hub/shared'
 import { useEffect, useState } from 'react'
 import type { ChosenFile } from '@/lib/site-files'
 
@@ -20,9 +20,8 @@ export function useContentScan(files: readonly ChosenFile[]): { findings: ScanFi
       const findings: ScanFinding[] = []
       for (const { path, blob } of files.length > PUBLISH_MAX_FILES ? [] : files) {
         if (stale) return
-        // A file that cannot be read is reported when it is sent.
-        if (isScannable(path) && blob.size <= SITE_MAX_FILE_BYTES)
-          findings.push(...scanText(path, await blob.text().catch(() => '')))
+        if (blob.size > SITE_MAX_FILE_BYTES) continue
+        findings.push(...(await scanFile(path, async () => new Uint8Array(await blob.arrayBuffer()))))
       }
       if (!stale) setResult({ files, findings })
     }, DELAY_MS)

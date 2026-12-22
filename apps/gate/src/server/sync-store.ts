@@ -167,7 +167,10 @@ export interface Chunk {
 }
 
 export interface StoreResult {
-  /** False when the upload is gone or complete, the chunk is out of order, or the bytes exceed the declared size. */
+  /**
+   * False when the upload is gone or complete, the chunk is out of order or was stored before, or the bytes exceed the
+   * declared size.
+   */
   stored: boolean
   /** Only after the last chunk: the id when the snapshot is now complete. Otherwise the upload has been deleted. */
   completedId: number | null
@@ -176,8 +179,8 @@ export interface StoreResult {
 }
 
 /**
- * Stores one chunk in one transaction; a chunk sent again replaces itself. `start` is for the first chunk of a new
- * upload. Every limit is checked in SQL again, so requests that arrive together cannot exceed one.
+ * Stores one chunk in one transaction; a chunk sent again is not stored again (see `sentBefore`). `start` is for the
+ * first chunk of a new upload. Every limit is checked in SQL again, so requests that arrive together cannot exceed one.
  */
 export async function storeChunk(
   db: D1Database,
@@ -299,9 +302,24 @@ function insertChunk(db: D1Database, slug: string, meta: SyncUploadMeta, text: s
          AND (SELECT COUNT(*) FROM sync_chunks c WHERE c.snapshot_id = s.id AND c.idx < ?3) = ?3
          AND (SELECT COALESCE(SUM(octet_length(c.data)), 0) FROM sync_chunks c
               WHERE c.snapshot_id = s.id AND c.idx <> ?3) + ?5 <= s.size
-       ON CONFLICT (snapshot_id, idx) DO UPDATE SET data = excluded.data`,
+       ON CONFLICT (snapshot_id, idx) DO NOTHING`,
     )
     .bind(slug, meta.upload, meta.idx, text, meta.chunkSize)
+}
+
+/**
+ * For a chunk that was not stored: true when its upload has these bytes at this place already, false when it has
+ * others, null when it has none. Only reads: a chunk sent again must not cost daily D1 writes.
+ */
+export async function sentBefore(db: D1Database, slug: string, meta: SyncUploadMeta, text: string) {
+  const row = await db
+    .prepare(
+      `SELECT c.data = ?4 AS same FROM sync_chunks c JOIN sync_snapshots s ON s.id = c.snapshot_id
+       WHERE s.slug = ?1 AND s.upload_id = ?2 AND c.idx = ?3`,
+    )
+    .bind(slug, meta.upload, meta.idx, text)
+    .first<{ same: number }>()
+  return row ? row.same === 1 : null
 }
 
 /**

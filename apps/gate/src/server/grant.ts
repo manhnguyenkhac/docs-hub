@@ -5,7 +5,7 @@ import type { PageCache } from './page-cache.ts'
 import { isPrefetch } from './request.ts'
 import { grantRefused, methodNotAllowed, prefetchRefused, redirect } from './responses.ts'
 import { burnGrant } from './store.ts'
-import { logAccess, type Visit } from './visit.ts'
+import { logRefusedAttempt, type Visit } from './visit.ts'
 
 /** Where the hub checks the owner's session and answers with a grant for this page. */
 export function hubGoUrl(visit: Visit, path: string): string {
@@ -22,7 +22,7 @@ export async function handleGrant(visit: Visit, cache: PageCache): Promise<Respo
   const returnPath = safeReturnPath(url.searchParams.get(RETURN_PATH_PARAM))
   const grant = await verifyGrant(config.grantSecret, url.searchParams.get('t') ?? '', slug, now)
   if (!grant || !(await burnGrant(db, grant))) {
-    logAccess(visit, 'denied')
+    logRefusedAttempt(visit)
     return grantRefused(request, config.hubOrigin, hubGoUrl(visit, returnPath))
   }
   // Not the cached rule: a cookie with an old cred_version would be refused and sent back to the hub.

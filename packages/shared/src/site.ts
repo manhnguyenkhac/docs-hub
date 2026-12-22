@@ -37,7 +37,7 @@ export function isReservedSiteName(name: string): boolean {
  * matched by extension, which also refuses the rare harmless one (a public `.pem`, a Keynote `.key`).
  */
 const SECRET_FILE_NAME =
-  /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|\.git-credentials|\.dev\.vars|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|pfx|p12))$/i
+  /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|\.git-credentials|\.dev\.vars|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|ppk|pfx|p12))$/i
 
 /** True when `name` (one path segment of `site/`) looks like a credentials file. */
 export function isSecretSiteName(name: string): boolean {

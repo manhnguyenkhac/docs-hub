@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { isScannable, scanFindingMessage, scanText } from './content-scan.ts'
+import { scanFile, scanFindingMessage, scanText } from './content-scan.ts'
+import { API_TOKEN_PATTERN } from './gate.ts'
+import { SITE_MAX_FILE_BYTES } from './site-check.ts'
 
 // Built from parts, so that neither this file nor a secret scanner sees a real-looking value.
 const ip = (...octets: number[]) => octets.join('.')
@@ -15,6 +17,31 @@ describe('scanText', () => {
     ])
     expect(kinds(['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' '))).toEqual(['private_key'])
     expect(kinds(`"AKIA${'ABCD1234'.repeat(2)}"`)).toEqual(['token'])
+  })
+
+  it('finds an API token of the hub itself, in the form the hub makes', () => {
+    const token = `dhp${'_'}${'aB3-_'.repeat(8)}xyz`
+    expect(token).toMatch(API_TOKEN_PATTERN)
+    expect(kinds(`DOCS_HUB_TOKEN=${token}\n`)).toEqual(['token'])
+    expect(kinds(`DOCS_HUB_TOKEN=${token.slice(0, -1)}\n`)).toEqual([])
+  })
+
+  it('finds PGP and PuTTY keys, and a PEM key in base64, but no certificate', () => {
+    const pem = (name: string) => [['-----BEGIN', name].join(' '), 'MIIB'.repeat(8), ''].join('-----\n')
+    expect(kinds(pem(['PGP', 'PRIVATE KEY BLOCK'].join(' ')))).toEqual(['private_key'])
+    expect(kinds(`PuTTY-User-Key${'-'}File-3: ssh-ed25519`)).toEqual(['private_key'])
+    for (const name of [
+      'PRIVATE KEY',
+      'RSA PRIVATE KEY',
+      'EC PRIVATE KEY',
+      'OPENSSH PRIVATE KEY',
+      'ENCRYPTED PRIVATE KEY',
+    ]) {
+      expect(kinds(`client-key-data: ${btoa(pem(name))}`)).toEqual(['private_key'])
+    }
+    for (const name of ['CERTIFICATE', 'PUBLIC KEY', 'PGP PUBLIC KEY BLOCK']) {
+      expect(kinds(`${pem(name)} certificate-authority-data: ${btoa(pem(name))}`)).toEqual([])
+    }
   })
 
   it('finds the three private IPv4 ranges, each address once, three at most', () => {
@@ -35,11 +62,26 @@ describe('scanText', () => {
     expect(samples(`máy chủ,${ip(10, 0, 0, 2)},cổng`)).toEqual([ip(10, 0, 0, 2)])
   })
 
+  it('finds an address at the end of a long list without spaces', () => {
+    const list = `${`${ip(8, 8, 8, 8)},`.repeat(100)}${ip(10, 0, 0, 2)}`
+    expect(scanText('a.csv', list)[0]?.samples).toEqual([ip(10, 0, 0, 2)])
+    expect(scanText('a.csv', `máy chủ,${list}`)[0]?.samples).toEqual([ip(10, 0, 0, 2)])
+  })
+
   it('reads a long list of one address in linear time', () => {
     const start = performance.now()
     expect(kinds(`${ip(10, 0, 0, 1)},`.repeat(25_000))).toEqual(['private_ip'])
     expect(performance.now() - start).toBeLessThan(2000)
   })
+
+  // V8 gives up ("Maximum call stack size exceeded") when an open-ended repeat goes over about 16 million characters.
+  it.each(['ghp_', 'github_pat_', 'xoxb-', 'sk-', 'glpat-'])(
+    'reads the largest file made of one long run after %s',
+    { timeout: 60_000 },
+    (prefix) => {
+      expect(() => scanText('a.js', `"${prefix}${'a'.repeat(SITE_MAX_FILE_BYTES - 20)}"`)).not.toThrow()
+    },
+  )
 
   it('stays quiet on ordinary content', () => {
     const svgPath = `<path d="M3 4l-${ip(10, 5, 3, 2)}-1,${ip(10, 5, 3, 2)}z">`
@@ -61,7 +103,55 @@ it('names the file and the kind in Vietnamese, and an address but never a secret
   ])
 })
 
-it('skips files that are not text', () => {
-  expect(['a.png', 'font.WOFF2', 'x.pdf'].some(isScannable)).toBe(false)
-  expect(['index.html', 'app.js', 'LICENSE', '.htaccess'].every(isScannable)).toBe(true)
+describe('scanFile', () => {
+  const token = `ghp${'_'}${'a1B2'.repeat(9)}`
+  const scan = (path: string, bytes: Uint8Array, isText?: boolean) => scanFile(path, async () => bytes, isText)
+  const utf16 = (text: string, littleEndian: boolean, mark = '\ufeff') => {
+    const view = new DataView(new ArrayBuffer((mark.length + text.length) * 2))
+    for (const [index, unit] of [...(mark + text)].entries())
+      view.setUint16(index * 2, unit.charCodeAt(0), littleEndian)
+    return new Uint8Array(view.buffer)
+  }
+  const utf8 = (text: string) => new TextEncoder().encode(text)
+  const found = { kind: 'token', path: 'a.html', samples: [] }
+  const notScanned = (path: string) => ({ kind: 'not_scanned', path, samples: [] })
+
+  it('reads UTF-8 and both kinds of UTF-16', async () => {
+    const text = `Mã của trang: ${token}`
+    for (const bytes of [utf8(text), utf8(`\ufeff${text}`), utf16(text, true), utf16(text, false)]) {
+      expect(await scan('a.html', bytes)).toEqual([found])
+    }
+    expect(await scan('a.html', utf16('Trang thử', true))).toEqual([])
+  })
+
+  it('says so when a file is not text after all', async () => {
+    expect(await scan('a.html', utf16(token, true, ''))).toEqual([notScanned('a.html')])
+    expect(await scan('data.bin', Uint8Array.of(1, 0, 2))).toEqual([notScanned('data.bin')])
+    expect(await scan('a.html', utf8(`${token}\0`))).toEqual([found, notScanned('a.html')])
+  })
+
+  it('says so about archives, Office files and PDF without reading them, and nothing about images and fonts', async () => {
+    const refuse = () => Promise.reject(new Error('read'))
+    for (const path of ['a.zip', 'A.PDF', 'b.docx', 'c.xls', 'd.gz', 'e.wasm']) {
+      expect(await scan(path, utf8('%PDF-1.7'))).toEqual([notScanned(path)])
+    }
+    for (const path of ['a.png', 'font.WOFF2', 'a.mp4']) expect(await scanFile(path, refuse)).toEqual([])
+    for (const path of ['index.html', 'logo.svg', 'LICENSE']) {
+      expect(await scan(path, utf8(token))).toEqual([{ ...found, path }])
+    }
+  })
+
+  it('looks into text whatever its name is', async () => {
+    for (const path of ['a.png', 'a.pdf']) expect(await scan(path, utf8(token), true)).toEqual([{ ...found, path }])
+  })
+
+  it('counts a file that cannot be read as not looked into', async () => {
+    expect(await scanFile('a.html', () => Promise.reject(new Error('gone')))).toEqual([notScanned('a.html')])
+  })
+
+  it('has a Vietnamese sentence for it', () => {
+    expect(scanFindingMessage({ kind: 'not_scanned', path: 'a.pdf', samples: [] })).toBe(
+      '"a.pdf" chưa được kiểm tra nội dung vì không đọc được như văn bản.',
+    )
+  })
 })

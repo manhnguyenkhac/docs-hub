@@ -21,6 +21,7 @@ import {
   readSnapshots,
   type SnapshotRow,
   secondsToWait,
+  sentBefore,
   storeChunk,
 } from './sync-store.ts'
 import type { Visit } from './visit.ts'
@@ -138,9 +139,14 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
     if (!start) return refused(507, 'no_space')
   }
   const { stored, completedId, previous } = await storeChunk(db, slug, { meta, text }, now, start)
-  // A new upload is in order by itself: another one has just taken the space or the last chunks of the day. The next
-  // try learns which.
-  if (!stored) return start ? refused(503, 'busy') : refused(409, 'out_of_order')
+  if (!stored) {
+    // A chunk sent again: the same bytes are received once more, others at its place are refused.
+    const same = await sentBefore(db, slug, meta, text)
+    if (same !== null) return same ? answer(202, { v: 1, received: meta.idx }) : refused(409, 'other_chunk')
+    // A new upload is in order by itself: another one has just taken the space or the last chunks of the day. The next
+    // try learns which.
+    return start ? refused(503, 'busy') : refused(409, 'out_of_order')
+  }
   if (!isLast) return answer(202, { v: 1, received: meta.idx })
   if (completedId !== null) return answer(201, { v: 1, id: completedId, previous: previous && infoOf(previous) })
   // Another upload of the same data was completed since the check above.

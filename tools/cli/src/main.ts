@@ -10,13 +10,13 @@ import {
   VISIBILITY_LABELS,
   versionDeployLabel,
 } from '@docs-hub/shared'
-import { describePlan, itemLines } from './describe.ts'
+import { describePlan, describeRestore, itemLines } from './describe.ts'
 import { HubToolError, UsageError } from './errors.ts'
 import { formatBytes, plain, SOURCE_LABELS, safeJson, table } from './format.ts'
 import { HubClient, hubConfigFrom, TOKEN_VARIABLE, tokenHider } from './hub.ts'
 import { checkSlug, executePublish, planPublish } from './publish.ts'
+import { executeRestore, planRestore } from './restore.ts'
 import { readSiteFolder } from './site-folder.ts'
-import { pageVisibility, visibilityLine } from './visibility.ts'
 
 // The `docs-hub` command. Results go to stdout; what is about to be sent, progress and errors go to stderr. With --json
 // stdout is always exactly one JSON document. Exit codes: 0 done, 1 refused or failed, 2 wrong usage.
@@ -229,6 +229,7 @@ async function push({ hub, io, args, values }: Parameters<Command['run']>[0]): P
       directory: folder.dir,
       meta: plan.meta,
       metaChanges: plan.metaChanges,
+      customerKept: plan.customerKept,
       files: { total: plan.files.length, bytes: plan.bytes, ...changes },
       ignored: folder.ignored,
       warnings: plan.warnings,
@@ -295,16 +296,25 @@ async function versions({ hub, args, values }: Parameters<Command['run']>[0]): P
 
 async function restore({ hub, io, args }: Parameters<Command['run']>[0]): Promise<Output> {
   const [slug, from] = args as [string, string]
-  checkSlug(slug)
   if (!/^[0-9a-f]{40}$/.test(from)) {
     throw new UsageError('<commit> phải là mã đủ 40 ký tự, lấy từ docs-hub versions <slug>.')
   }
-  const visibility = await pageVisibility(hub, slug)
-  io.stderr.write(`${visibilityLine(visibility)}\n`)
-  const commit = await hub.restore(slug, from)
+  const plan = await planRestore(hub, slug, from)
+  io.stderr.write(`${describeRestore(plan, MAX_LINES).join('\n')}\n`)
+  const commit = await executeRestore(hub, plan)
   const url = hub.pageUrl(slug)
   return {
     text: `Đã khôi phục "${slug}" về nội dung của ${from}, ghi thành phiên bản ${commit}.\nTrang được deploy sau ít phút: ${url}`,
-    json: { slug, commit, restoredFrom: from, url, visibility },
+    json: {
+      slug,
+      commit,
+      restoredFrom: from,
+      url,
+      visibility: plan.visibility,
+      meta: plan.meta,
+      metaChanges: plan.metaChanges,
+      files: { total: plan.files.length, bytes: plan.bytes, ...plan.changes },
+      warnings: plan.warnings,
+    },
   }
 }

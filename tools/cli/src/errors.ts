@@ -22,6 +22,10 @@ export class UsageError extends HubToolError {
   }
 }
 
+/** What is sent must be what was checked and shown. */
+export const fileChanged = (path: string) =>
+  new HubToolError('file_changed', `"${path}" thay đổi trong lúc đăng nên đã dừng. Chạy lại lệnh.`)
+
 /** Vietnamese text for an error answer of the hub or an error code of `publishPage`. */
 export function hubError(code: string, status = 0, problems: readonly SiteProblem[] = []): HubToolError {
   // Without a text for a problem that a newer hub knows and this copy does not.

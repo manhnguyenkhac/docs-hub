@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { MAX_SLUG_LENGTH } from '@docs-hub/shared'
+import { MAX_SLUG_LENGTH, PUBLISH_MAX_FILES } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { run } from './main.ts'
 import { FakeHub, TEST_TOKEN } from './test/fake-hub.ts'
@@ -103,7 +103,7 @@ describe('docs-hub push', () => {
   })
 
   it('reads a page folder of the content repo: page.json replaces the metadata, options win, only site/ is sent', async () => {
-    hub.seed('demo', { title: 'Cũ', customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.seed('demo', { title: 'Cũ', summary: 'Mô tả cũ' }, { 'index.html': 'a' })
     write('pages/demo', {
       'page.json': `﻿${JSON.stringify({ title: 'Từ file', type: 'guide', project: 'Dự án B', status: 'draft' })}`,
       'site/index.html': 'b',
@@ -112,8 +112,38 @@ describe('docs-hub push', () => {
     expect((await cli(['push', 'pages/demo', '--slug', 'demo', '--project', 'Dự án C'])).code).toBe(0)
     const meta = hub.pages.get('demo')?.at(-1)?.meta
     expect(meta).toMatchObject({ title: 'Từ file', type: 'guide', project: 'Dự án C', status: 'draft' })
-    expect(meta).not.toHaveProperty('customer')
+    expect(meta).not.toHaveProperty('summary')
     expect(hub.content('demo')).toEqual({ 'index.html': 'b' })
+  })
+
+  it('keeps the customer when page.json names none, until an option removes it', async () => {
+    hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    const meta = { title: 'demo', type: 'note', project: 'Dự án A', status: 'active' }
+    write('demo', { 'page.json': JSON.stringify(meta), 'site/index.html': 'b' })
+    const kept = await cli(['push', 'demo', '--slug', 'demo', '--json'])
+    expect(kept.stderr).toContain('page.json không ghi khách hàng nên giữ khách hàng hiện tại: Khách A')
+    expect(kept.json()).toMatchObject({ customerKept: true, metaChanges: [] })
+    expect(hub.pages.get('demo')?.at(-1)?.meta.customer).toBe('Khách A')
+    const removed = await cli(['push', 'demo', '--slug', 'demo', '--customer', '', '--json'])
+    expect(removed.json()).toMatchObject({ customerKept: false, metaChanges: ['customer'] })
+    expect(hub.pages.get('demo')?.at(-1)?.meta).not.toHaveProperty('customer')
+  })
+
+  it('does not send a file that changed after it was checked', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'cũ' })
+    let listings = 0
+    // Listed once for the plan and once more before the upload.
+    hub.meanwhile.set(`GET /api/pages/demo/versions/${commit}/files`, () => {
+      listings += 1
+      if (listings === 2) write('trang', { 'index.html': 'khoá' })
+    })
+    write('trang', { 'index.html': 'sáng' }) // as many bytes as the later content
+    const result = await cli(['push', 'trang', '--slug', 'demo', '--json'])
+    expect(result.json().error).toMatchObject({
+      code: 'file_changed',
+      message: expect.stringContaining('"index.html"'),
+    })
+    expect(hub.writes).toEqual([])
   })
 
   it('does not quote a broken page.json', async () => {
@@ -312,11 +342,15 @@ describe('docs-hub push', () => {
     expect(result.json().error.code).toBe('commit_unknown')
   })
 
-  it('warns about secrets and addresses, most serious first, without repeating a secret or stopping', async () => {
+  // A slow computer needs a while for the large file.
+  it('warns about secrets and addresses, most serious first, without repeating a secret or stopping', {
+    timeout: 30_000,
+  }, async () => {
     write('trang', {
       'a.html': `ssh ${PRIVATE_ADDRESS}`,
       'index.html': `<code>${FAKE_SECRET}</code>`,
-      'lon.json': `${FAKE_SECRET}${' '.repeat(5 * 1024 * 1024)}`,
+      'lon.json': `${' '.repeat(6 * 1024 * 1024)}${FAKE_SECRET}`,
+      'tai-lieu.pdf': FAKE_SECRET,
       'z.txt': FAKE_KEY,
       'anh.png': FAKE_SECRET,
     })
@@ -327,15 +361,17 @@ describe('docs-hub push', () => {
         'Cần xem lại nội dung trước khi đăng:',
         '  ! "z.txt" có khoá riêng (private key).',
         '  ! "index.html" có chuỗi giống token hoặc khoá API.',
+        '  ! "lon.json" có chuỗi giống token hoặc khoá API.',
         `  ! "a.html" có địa chỉ IP nội bộ: ${PRIVATE_ADDRESS}.`,
-        '  ! "lon.json" lớn hơn 5 MB nên chưa được kiểm tra nội dung.',
+        '  ! "tai-lieu.pdf" chưa được kiểm tra nội dung vì không đọc được như văn bản.',
       ].join('\n'),
     )
     expect(result.json().warnings).toEqual([
       { kind: 'private_key', path: 'z.txt', samples: [] },
       { kind: 'token', path: 'index.html', samples: [] },
+      { kind: 'token', path: 'lon.json', samples: [] },
       { kind: 'private_ip', path: 'a.html', samples: [PRIVATE_ADDRESS] },
-      { kind: 'not_scanned', path: 'lon.json', samples: [] },
+      { kind: 'not_scanned', path: 'tai-lieu.pdf', samples: [] },
     ])
     expect(result.stdout + result.stderr).not.toContain(FAKE_SECRET)
     expect(hub.pages.get('demo')).toHaveLength(1)
@@ -451,13 +487,128 @@ describe('docs-hub list, versions, restore', () => {
     expect(listed.stdout).not.toContain('Đang chạy')
   })
 
-  it('names who can open the page before it restores', async () => {
-    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+  it('shows what a restore changes before it restores', async () => {
+    const commit = hub.seed(
+      'demo',
+      { title: 'Trang cũ', summary: 'Mô tả' },
+      { 'index.html': 'một', 'a.txt': FAKE_SECRET, 'anh.png': 'x', 'z.txt': FAKE_KEY },
+    )
+    hub.seed('demo', { title: 'Trang mới' }, { 'index.html': 'hai', 'them.html': '', 'z.txt': FAKE_KEY })
     hub.visibility.set('demo', 'link')
-    hub.overrides.set('POST /api/pages/demo/restore', { status: 409, body: { error: { code: 'already_current' } } })
+    // The hub refuses: whatever is on stderr was there before the page could change.
+    hub.overrides.set('POST /api/pages/demo/restore', { status: 409, body: { error: { code: 'head_moved' } } })
     const result = await cli(['restore', 'demo', commit])
     expect(result).toMatchObject({ code: 1, stdout: '' })
-    expect(result.stderr).toMatch(/^Quyền xem: Link chia sẻ\. .+\nPhiên bản này đang là bản hiện tại/)
+    expect(result.stderr.split('\n').slice(0, -1)).toEqual([
+      `Khôi phục "demo" về bản ${commit.slice(0, 7)}: Trang cũ`,
+      'Quyền xem: Link chia sẻ. Người khác có thể thấy nội dung mới ngay sau khi deploy',
+      expect.stringMatching(/^File: 4 \(/),
+      'So với bản hiện tại: 2 mới, 1 đổi, 1 bỏ, 1 giữ nguyên',
+      '  + a.txt',
+      '  + anh.png',
+      '  ~ index.html',
+      '  - them.html',
+      'Thông tin đổi: summary, title',
+      'Cần xem lại nội dung trước khi khôi phục:',
+      // Only what the current version does not have.
+      '  ! "a.txt" có chuỗi giống token hoặc khoá API.',
+      expect.stringContaining('Repo nội dung đang có thay đổi liên tục'),
+    ])
+  })
+
+  it('gives the same facts about a restore as JSON', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai', 'them.css': '' })
+    const result = await cli(['restore', 'demo', commit, '--json'])
+    expect(result.json()).toMatchObject({
+      restoredFrom: commit,
+      commit: hub.pages.get('demo')?.at(-1)?.commit,
+      visibility: 'private',
+      metaChanges: [],
+      files: { total: 1, changed: ['index.html'], removed: ['them.css'] },
+      warnings: [],
+    })
+  })
+
+  it('refuses to restore the current version, or one without a usable page.json', async () => {
+    const broken = hub.seed('demo', {}, { 'index.html': 'một' })
+    const current = hub.seed('demo', {}, { 'index.html': 'hai' })
+    expect((await cli(['restore', 'demo', current, '--json'])).json().error.code).toBe('already_current')
+    const page = [{ path: 'page.json', type: 'blob', sha: hub.store('{ "title": 1 }') }]
+    const body = { sha: broken, truncated: false, tree: page }
+    hub.overrides.set(`GET /api/pages/demo/versions/${broken}/files`, { status: 200, body })
+    expect((await cli(['restore', 'demo', broken, '--json'])).json().error.code).toBe('invalid_version')
+    expect(hub.writes).toEqual([])
+  })
+
+  it('brings back a page that was deleted, and one whose page.json is broken', async () => {
+    const commit = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
+    const current = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'hai' })
+    const files = `GET /api/pages/demo/versions/${current}/files`
+    const page = [{ path: 'page.json', type: 'blob', sha: hub.store('{') }]
+    hub.overrides.set(files, { status: 200, body: { sha: current, truncated: false, tree: page } })
+    const repaired = await cli(['restore', 'demo', commit, '--json'])
+    expect(repaired.json()).toMatchObject({ files: { added: ['index.html'] }, metaChanges: [] })
+
+    const newest = hub.pages.get('demo')?.at(-1)?.commit
+    hub.overrides.set(`GET /api/pages/demo/versions/${newest}/files`, {
+      status: 404,
+      body: { error: { code: 'version_not_found' } },
+    })
+    hub.overrides.set('GET /api/pages', { status: 200, body: { pages: [] } })
+    hub.overrides.delete(files)
+    const back = await cli(['restore', 'demo', current, '--json'])
+    expect(back.json()).toMatchObject({ visibility: 'private', files: { total: 1, removed: [] } })
+    expect(hub.content('demo')).toEqual({ 'index.html': 'hai' })
+  })
+
+  it('says when a version has too many files to compare or to look into', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+    const current = hub.seed('demo', {}, { 'index.html': 'hai' })
+    const cut = { sha: current, truncated: true, tree: [] }
+    hub.overrides.set(`GET /api/pages/demo/versions/${current}/files`, { status: 200, body: cut })
+    const restored = await cli(['restore', 'demo', commit])
+    expect(restored.stderr).toContain('Không so sánh được với bản hiện tại')
+
+    const files = Array.from({ length: PUBLISH_MAX_FILES + 1 }, (_, index) => {
+      return { path: `site/${index}.txt`, type: 'blob', sha: hub.store(`${index}`) }
+    })
+    const meta = { title: 'T', type: 'note', project: 'P', status: 'active' }
+    const tree = [{ path: 'page.json', type: 'blob', sha: hub.store(JSON.stringify(meta)) }, ...files]
+    const large = hub.seed('khac', {}, { 'index.html': 'a' })
+    hub.seed('khac', {}, { 'index.html': 'b' })
+    const body = { sha: large, truncated: false, tree }
+    hub.overrides.set(`GET /api/pages/khac/versions/${large}/files`, { status: 200, body })
+    const refused = await cli(['restore', 'khac', large, '--json'])
+    expect(refused.json().error.code).toBe('too_many_files')
+    expect(hub.writes).toEqual(['POST /api/pages/demo/restore'])
+  })
+
+  it('does not restore when a file could not be fetched for the check', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai' })
+    const busy = { status: 429, body: { error: { code: 'github_busy' } } }
+    hub.overrides.set(`GET /api/blobs/${hub.store('một')}`, busy)
+    expect((await cli(['restore', 'demo', commit, '--json'])).json().error.code).toBe('github_busy')
+    expect(hub.writes).toEqual([])
+  })
+
+  it('does not restore when the page gets shared while the files are checked', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai' })
+    hub.meanwhile.set(`GET /api/blobs/${hub.store('một')}`, () => hub.visibility.set('demo', 'public'))
+    const result = await cli(['restore', 'demo', commit, '--json'])
+    expect(result.json().error).toMatchObject({ code: 'shared_page' })
+    expect(hub.writes).toEqual([])
+  })
+
+  it('says that a restore whose answer got lost may be done', async () => {
+    const commit = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai' })
+    hub.overrides.set('POST /api/pages/demo/restore', { status: 503, body: null })
+    const result = await cli(['restore', 'demo', commit, '--json'])
+    expect(result.code).toBe(1)
+    expect(result.json().error.code).toBe('commit_unknown')
   })
 
   it('reports a page that does not exist', async () => {

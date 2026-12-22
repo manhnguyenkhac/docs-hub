@@ -1,20 +1,20 @@
-import { type CatalogVisibility, VISIBILITY_LABELS } from '@docs-hub/shared'
-import type { HubClient } from './hub.ts'
+import { type CatalogPage, type CatalogVisibility, VISIBILITY_LABELS } from '@docs-hub/shared'
 
 // Who can open a page. `null` stands for a page that the hub does not list: it may have been pushed a moment ago.
 
 /** Whether someone other than the owner may see a new version. An unknown level counts as shared. */
-export function isShared(visibility: CatalogVisibility | null): boolean {
+export function isShared(
+  visibility: CatalogVisibility | null,
+): visibility is Exclude<CatalogVisibility, 'private' | 'gone'> | null {
   return visibility !== 'private' && visibility !== 'gone'
 }
 
 /**
- * Who can open the page now. The level is kept by slug: a new page (`exists` false) is private, but it inherits the
- * level of a page of that name which is still listed.
+ * Who can open the page, from its row in the catalog. The level is kept by slug: a new page is private, but it inherits
+ * the level of a page of that name which is still listed.
  */
-export async function pageVisibility(hub: HubClient, slug: string, exists = true): Promise<CatalogVisibility | null> {
-  const listed = (await hub.pages()).find((page) => page.slug === slug)?.visibility
-  return listed ?? (exists ? null : 'private')
+export function visibilityOf(listed: CatalogPage | undefined, newPage: boolean): CatalogVisibility | null {
+  return listed?.visibility ?? (newPage ? 'private' : null)
 }
 
 export function visibilityLine(visibility: CatalogVisibility | null): string {

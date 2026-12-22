@@ -3,6 +3,7 @@
 import type { AccessLog } from './access-log.ts'
 import type { GateConfig, GateEnv } from './config.ts'
 import type { Session } from './cookie.ts'
+import { isOpenedInTab } from './request.ts'
 import { accessRequired } from './responses.ts'
 import type { AccessKind, PageRule } from './store.ts'
 
@@ -41,6 +42,12 @@ export function runLater(visit: Visit, what: string, work: () => Promise<void>):
   )
 }
 
+/** A page that was opened or refused. Frames are left out: they would use up the daily D1 writes. */
 export function logAccess(visit: Visit, kind: AccessKind): void {
-  visit.log.write(visit, kind)
+  if (isOpenedInTab(visit.request)) visit.log.write(visit, kind)
+}
+
+/** A wrong password or a refused grant. A script chooses its own headers, so Sec-Fetch-Dest must not hide these. */
+export function logRefusedAttempt(visit: Visit): void {
+  visit.log.write(visit, 'denied')
 }

@@ -1,13 +1,11 @@
 import {
-  type CatalogVisibility,
   COMMIT_SHA_PATTERN,
   checkSiteFiles,
   gitBlobSha,
   isHiddenSiteName,
-  isScannable,
   isValidSlug,
   MAX_SLUG_LENGTH,
-  type PageMeta,
+  mayHaveCommitted,
   type PageMetaResponse,
   PublishError,
   type PublishFile,
@@ -16,64 +14,38 @@ import {
   RESERVED_SLUGS,
   type ScanFinding,
   type SiteProblem,
-  scanText,
+  scanFile,
   siteFilesOf,
   siteProblemMessage,
 } from '@docs-hub/shared'
-import { HubToolError, hubError, UsageError } from './errors.ts'
+import { fileChanged, HubToolError, hubError, UsageError } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { changedFields, type MetaOverrides, resolveMeta } from './page-meta.ts'
-import { isShared, pageVisibility, visibilityLine } from './visibility.ts'
+import { commitUnknown, compareFiles, mostSeriousFirst, stopWhenShared, type VersionPlan } from './version-plan.ts'
+import { visibilityOf } from './visibility.ts'
 
 export const MAX_NOTE_LENGTH = 200
-/** Larger files are not searched for secrets, which the plan then says. */
-const MAX_SCAN_BYTES = 5 * 1024 * 1024
 
 export interface PublishInput {
   slug: string
   /** Refuses to publish when the page exists already (`create`) or does not exist yet (`update`). */
   mode?: 'create' | 'update'
   files: PublishFile[]
+  /** The files were given as text, so their names say nothing about what is in them. */
+  isText?: boolean
   /** Parsed page.json that came with the files, not validated. */
   pageJson?: unknown
   meta?: MetaOverrides
   note?: string | undefined
 }
 
-/** How the files differ from the version the page has now. */
-export interface FileChanges {
-  added: string[]
-  changed: string[]
-  removed: string[]
-  unchanged: number
-}
-
-/** Something in the content to know before publishing; `not_scanned`: the file was too large to look into. */
-export interface PublishWarning {
-  kind: ScanFinding['kind'] | 'not_scanned'
-  path: string
-  /** Addresses, for `private_ip` only. */
-  samples: string[]
-}
-
-/** Most serious first: lists are cut at the end. */
-const WARNING_ORDER: readonly PublishWarning['kind'][] = ['private_key', 'token', 'private_ip', 'not_scanned']
-
 /** Everything checked and compared, nothing sent yet. */
-export interface PublishPlan {
-  slug: string
-  meta: PageMeta
+export interface PublishPlan extends VersionPlan {
   files: PublishFile[]
-  bytes: number
-  /** null when the slug is new on the hub. */
+  /** The version being replaced; null when the slug is new on the hub. */
   base: PageMetaResponse | null
-  /** Who can open the page; null when it exists but the hub does not list it yet. A new page is private. */
-  visibility: CatalogVisibility | null
-  /** null when the current version has too many files for GitHub to list at once. */
-  changes: FileChanges | null
-  warnings: PublishWarning[]
-  /** Metadata fields that differ from the current version. */
-  metaChanges: string[]
+  /** page.json came without a customer although the page has one, which then stays. */
+  customerKept: boolean
   /** Publishing would only repeat the current version. */
   upToDate: boolean
   note: string | undefined
@@ -106,24 +78,30 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
   if (messages.length > 0) {
     throw new HubToolError('invalid_site', 'Chưa đăng được vì file của trang có lỗi:', messages)
   }
-  const [visibility, current] = await Promise.all([
-    pageVisibility(hub, slug, base !== null),
-    currentFiles(hub, slug, base),
-  ])
-  const { changes, warnings } = await inspectFiles(files, current)
+  const [listed, current] = await Promise.all([hub.listedPage(slug), currentFiles(hub, slug, base)])
+  const { checked, shas, warnings } = await inspectFiles(files, input.isText === true)
+  const changes = compareFiles(current, shas)
   const metaChanges = base ? changedFields(base.meta, meta) : []
   const sameFiles = changes !== null && changes.unchanged === files.length && changes.removed.length === 0
+  const upToDate = sameFiles && metaChanges.length === 0
   return {
     slug,
+    newPage: base === null,
     meta,
-    files,
+    files: checked,
     bytes: files.reduce((sum, file) => sum + file.size, 0),
     base,
-    visibility,
+    currentEntry: base?.meta.entry ?? null,
+    visibility: visibilityOf(listed, base === null),
     changes,
     warnings,
     metaChanges,
-    upToDate: sameFiles && metaChanges.length === 0,
+    customerKept:
+      meta.customer !== undefined &&
+      input.meta?.customer === undefined &&
+      input.pageJson !== undefined &&
+      !Object.hasOwn(input.pageJson as object, 'customer'),
+    upToDate,
     note,
   }
 }
@@ -156,54 +134,43 @@ async function currentFiles(
   return tree.truncated ? null : new Map(siteFilesOf(tree).map((file) => [file.path, file.sha]))
 }
 
-/** Compares the files with the current ones and looks for secrets in them, reading each file at most once. */
+/**
+ * Reads each file once, for its SHA and to look for secrets. The files it returns refuse to be read again with another
+ * content: what is sent is what was checked.
+ */
 async function inspectFiles(
   files: readonly PublishFile[],
-  current: ReadonlyMap<string, string> | null,
-): Promise<{ changes: FileChanges | null; warnings: PublishWarning[] }> {
-  const changes: FileChanges = { added: [], changed: [], removed: [], unchanged: 0 }
-  const warnings: PublishWarning[] = []
+  isText: boolean,
+): Promise<{ checked: PublishFile[]; shas: Map<string, string>; warnings: ScanFinding[] }> {
+  const checked: PublishFile[] = []
+  const shas = new Map<string, string>()
+  const warnings: ScanFinding[] = []
   for (const file of files) {
-    const { path } = file
-    const before = current?.get(path)
-    const scan = isScannable(path) && file.size <= MAX_SCAN_BYTES
-    const bytes = scan || before !== undefined ? await file.read() : new Uint8Array()
-    if (scan) warnings.push(...scanText(path, new TextDecoder().decode(bytes)))
-    else if (isScannable(path)) warnings.push({ kind: 'not_scanned', path, samples: [] })
-    if (before === undefined) changes.added.push(path)
-    else if (before === (await gitBlobSha(bytes))) changes.unchanged += 1
-    else changes.changed.push(path)
+    const bytes = await file.read()
+    const sha = await gitBlobSha(bytes)
+    shas.set(file.path, sha)
+    warnings.push(...(await scanFile(file.path, async () => bytes, isText)))
+    checked.push({
+      ...file,
+      async read() {
+        const again = await file.read()
+        if ((await gitBlobSha(again)) === sha) return again
+        throw fileChanged(file.path)
+      },
+    })
   }
-  const sent = new Set(files.map((file) => file.path))
-  changes.removed.push(...[...(current?.keys() ?? [])].filter((path) => !sent.has(path)))
-  warnings.sort((a, b) => WARNING_ORDER.indexOf(a.kind) - WARNING_ORDER.indexOf(b.kind))
-  return { changes: current && changes, warnings }
+  return { checked, shas, warnings: mostSeriousFirst(warnings) }
 }
 
-/** Answers to the commit request that leave open whether GitHub has the commit. */
-const MAYBE_COMMITTED = /^(?:network|github_error|internal_error|bad_response|http_5\d\d)$/
-
 /**
- * Sends the plan and returns the new commit. The caller has shown `plan.visibility`; when the owner shares the page
- * during the upload it stops, unless `sharedPage` says that this is agreed too.
+ * Sends the plan and returns the new commit. The caller has shown the plan; when the owner shares the page during the
+ * upload it stops.
  */
 export async function executePublish(
   hub: HubClient,
   plan: PublishPlan,
-  options: { onProgress?: (progress: PublishProgress) => void; signal?: AbortSignal; sharedPage?: boolean } = {},
+  options: { onProgress?: (progress: PublishProgress) => void; signal?: AbortSignal } = {},
 ): Promise<string> {
-  const stopWhenShared = async () => {
-    const visibility = await pageVisibility(hub, plan.slug, plan.base !== null)
-    if (!isShared(visibility)) return
-    throw new HubToolError(
-      'shared_page',
-      `Đã dừng trước khi ghi phiên bản: "${plan.slug}" được chia sẻ trong lúc gửi file. ${visibilityLine(visibility)}. Đăng lại nếu vẫn muốn.`,
-    )
-  }
-  const unknown = new HubToolError(
-    'commit_unknown',
-    `Mất kết quả ở bước ghi phiên bản: có thể đã ghi xong. Xem danh sách phiên bản của "${plan.slug}" trước khi đăng lại.`,
-  )
   let committing = false
   let commit: string
   try {
@@ -215,7 +182,7 @@ export async function executePublish(
       base: plan.base,
       ...(plan.note === undefined ? {} : { note: plan.note }),
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.sharedPage || isShared(plan.visibility) ? {} : { beforeCommit: stopWhenShared }),
+      beforeCommit: () => stopWhenShared(hub, plan),
       onProgress(progress) {
         committing ||= progress.phase === 'commit'
         options.onProgress?.(progress)
@@ -223,9 +190,9 @@ export async function executePublish(
     })
   } catch (error) {
     if (!(error instanceof PublishError)) throw error
-    if (committing && MAYBE_COMMITTED.test(error.code)) throw unknown
+    if (committing && mayHaveCommitted(error)) throw commitUnknown(plan.slug)
     throw hubError(error.code, error.status, error.problems)
   }
-  if (!COMMIT_SHA_PATTERN.test(commit)) throw unknown
+  if (!COMMIT_SHA_PATTERN.test(commit)) throw commitUnknown(plan.slug)
   return commit
 }

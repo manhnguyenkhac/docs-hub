@@ -277,7 +277,6 @@ describe('access log', () => {
       const headers = { ...NAVIGATION, 'Sec-Fetch-Dest': dest }
       expect((await send('/', { cookie: await cookieFor('owner'), headers })).status).toBe(200)
       await send('/', { headers })
-      await send('/__hub/grant?t=x', { headers })
       await setRule('gone')
       await send('/', { headers })
       expect(await accessLog()).toEqual([])

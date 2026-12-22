@@ -2,7 +2,7 @@ import type { Stats } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { PUBLISH_MAX_FILES, type PublishFile } from '@docs-hub/shared'
-import { HubToolError, UsageError } from './errors.ts'
+import { fileChanged, HubToolError, UsageError } from './errors.ts'
 
 /** Left behind by Git, desktops and archives inside a site folder, in lower case; never meant to be published. */
 const IGNORED_NAMES: ReadonlySet<string> = new Set(['.git', '.ds_store', 'thumbs.db', 'desktop.ini', '__macosx'])
@@ -82,9 +82,7 @@ function diskFile(relative: string, file: string, size: number): PublishFile {
     async read() {
       const bytes = await readFile(file)
       // A build may still be writing: the size is already part of what was checked and announced.
-      if (bytes.byteLength !== size) {
-        throw new HubToolError('file_changed', `"${relative}" thay đổi trong lúc đăng nên đã dừng. Chạy lại lệnh.`)
-      }
+      if (bytes.byteLength !== size) throw fileChanged(relative)
       return bytes
     },
   }

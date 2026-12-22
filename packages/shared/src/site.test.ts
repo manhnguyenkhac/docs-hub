@@ -49,6 +49,7 @@ describe('isSecretSiteName', () => {
     'SERVER.KEY',
     'cert.pfx',
     'cert.p12',
+    'putty.PPK',
     '.pem',
   ])('flags %s', (name) => {
     expect(isSecretSiteName(name)).toBe(true)

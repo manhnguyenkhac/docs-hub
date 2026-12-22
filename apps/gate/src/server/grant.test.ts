@@ -87,6 +87,19 @@ describe('GET /__hub/grant', () => {
     expect((await accessLog()).map((row) => `${row.kind} ${row.path}`)).toEqual(Array(4).fill('denied /__hub/grant'))
   })
 
+  it.each(['empty', 'iframe'])('logs a refused and a used grant that a script sends as %s', async (dest) => {
+    const headers = { ...NAVIGATION, 'Sec-Fetch-Dest': dest }
+    await expectRefused(await send('/__hub/grant?t=x', { headers }))
+    const url = grantUrl(await grantFor())
+    expect((await send(url, { headers })).status).toBe(302)
+    expect(await accessLog()).toHaveLength(1)
+    await expectRefused(await send(url, { headers }))
+    expect((await accessLog()).map((row) => `${row.kind} ${row.path}`)).toEqual(Array(2).fill('denied /__hub/grant'))
+    // The limit of the log still holds.
+    for (let index = 0; index < 3; index++) await expectRefused(await send(url, { headers }))
+    expect(await accessLog()).toHaveLength(3)
+  })
+
   it.each(['https://evil.example/', '//evil.example/', '/..//evil.example', '/__hub/grant'])(
     'never leaves the page for %s',
     async (to) => {

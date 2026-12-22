@@ -77,6 +77,15 @@ describe('POST /__hub/login', () => {
     expect(await accessLog()).toMatchObject([{ kind: 'denied', path: '/__hub/login' }])
   })
 
+  it.each(['empty', 'iframe'])('logs a wrong password that a script sends as %s, up to the limit', async (dest) => {
+    const attempt = (index: number) =>
+      sendLogin(WRONG, { headers: { 'Sec-Fetch-Dest': dest, 'CF-Connecting-IP': `198.51.100.${index}` } })
+    expect((await attempt(1)).status).toBe(401)
+    expect(await accessLog()).toMatchObject([{ kind: 'denied', path: '/__hub/login' }])
+    for (let index = 2; index <= 5; index++) expect((await attempt(index)).status).toBe(401)
+    expect(await accessLog()).toHaveLength(3)
+  })
+
   it('never leaves the page', async () => {
     for (const to of ['https://evil.example/', '//evil.example', '/__hub/login']) {
       expect((await sendLogin(PASSWORD, { to })).headers.get('Location')).toBe('/')

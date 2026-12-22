@@ -170,6 +170,21 @@ describe('a chunk', () => {
     expect(await textOf(body.id)).toBe('abcdef')
   })
 
+  it('sent again writes nothing, and other bytes at its place are refused', async () => {
+    const upload = await prepare('abcdef', {}, 3)
+    expect((await sendChunk(upload, 0)).status).toBe(202)
+    const { db, written } = countingWrites()
+    const again = await sync.sendChunk(upload, 0, { cookie: owner, env: { DB: db } })
+    expect(await answerOf(again)).toEqual({ status: 202, body: { v: 1, received: 0 } })
+    expect(written()).toBe(0)
+    const other = { ...upload, chunks: [new Uint8Array(new TextEncoder().encode('xy')), ...upload.chunks.slice(1)] }
+    expect(await sendChunk(other, 0)).toEqual({ status: 409, body: { v: 1, error: 'other_chunk' } })
+    expect((await sendChunk(upload, 1)).status).toBe(202)
+    const { status, body } = await sendChunk(upload, 2)
+    expect(status).toBe(201)
+    expect(await textOf(body.id)).toBe('abcdef')
+  })
+
   it('cannot change what its upload has declared', async () => {
     const upload = await prepare('abcdef', {}, 3)
     await sendChunk(upload, 0)
@@ -397,6 +412,23 @@ describe('the latest snapshot', () => {
 })
 
 /** The real database, where `work` happens after an upload has read what is stored and before it is stored itself. */
+/** The database, counting the rows written by its batches: data sync writes in batches only. */
+function countingWrites(): { db: D1Database; written: () => number } {
+  let written = 0
+  const db = new Proxy(env.DB, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target)
+      if (property !== 'batch') return typeof value === 'function' ? value.bind(target) : value
+      return async (statements: D1PreparedStatement[]) => {
+        const results = await target.batch(statements)
+        for (const { meta } of results) written += meta.rows_written
+        return results
+      }
+    },
+  })
+  return { db, written: () => written }
+}
+
 function beforeStoring(work: () => Promise<void>): D1Database {
   let batches = 0
   return new Proxy(env.DB, {
@@ -801,30 +833,19 @@ describe('the chunks of a day', () => {
   it.each([1, 10])(
     'leave 15,000 of D1’s daily writes to the rest, even in a flood of refusals and passwords: uploads of %i chunks',
     async (parts) => {
-      let written = 0
-      const counting = new Proxy(env.DB, {
-        get(db, property) {
-          const value = Reflect.get(db, property, db)
-          if (property !== 'batch') return typeof value === 'function' ? value.bind(db) : value
-          return async (statements: D1PreparedStatement[]) => {
-            const results = await db.batch(statements)
-            for (const { meta } of results) written += meta.rows_written
-            return results
-          }
-        },
-      })
-      const visitor = { cookie: owner, env: { DB: counting } }
+      let counting = countingWrites()
       // The last one pushes out a snapshot of the same number of chunks.
       for (let round = 0; round <= SYNC_KEEP_SNAPSHOTS; round++) {
         at(round)
-        written = 0
+        counting = countingWrites()
+        const visitor = { cookie: owner, env: { DB: counting.db } }
         const upload = await prepare(String(round).padStart(2, '0').repeat(parts), {}, parts)
         for (let idx = 0; idx < parts; idx++) await sync.sendChunk(upload, idx, visitor)
       }
       expect(await snapshotIds()).toHaveLength(SYNC_KEEP_SNAPSHOTS)
-      expect(written).toBe(8 + 3 * parts)
+      expect(counting.written()).toBe(8 + 3 * parts)
       // The local database counts a deleted row once. To be safe, its index entries too: 2 of a snapshot, 1 of a chunk.
-      const perUpload = written + 2 + parts
+      const perUpload = counting.written() + 2 + parts
       const refusals = MAX_DENIED_PER_MINUTE * 24 * 60 * 6
       // Three pages with a password; 5 for each attempt of a new network (login.ts).
       const passwords = 3 * PAGE_LIMIT.max * (DAY_MS / PAGE_LIMIT.windowMs) * 5

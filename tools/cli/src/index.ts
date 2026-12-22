@@ -1,5 +1,5 @@
 // What the MCP server shares with the command line.
-export { describePlan, itemLines, warningMessage } from './describe.ts'
+export { describePlan, describeRestore, itemLines } from './describe.ts'
 export { HubToolError, UsageError } from './errors.ts'
 export { formatBytes, plain, safeJson } from './format.ts'
 export { HubClient, type HubConfig, hubConfigFrom, tokenHider } from './hub.ts'
@@ -11,5 +11,7 @@ export {
   type PublishPlan,
   planPublish,
 } from './publish.ts'
+export { executeRestore, planRestore } from './restore.ts'
 export { readSiteFolder, type SiteFolder } from './site-folder.ts'
-export { isShared, pageVisibility, visibilityLine } from './visibility.ts'
+export type { VersionPlan } from './version-plan.ts'
+export { isShared, visibilityLine } from './visibility.ts'

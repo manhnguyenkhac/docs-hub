@@ -17,9 +17,6 @@ export const MAX_DENIED_PER_MINUTE = 3
 /** Anybody can choose the path of a refused request, and the rows stay for months. */
 const MAX_PATH_LENGTH = { denied: 100, other: 500 }
 
-/** A document in a frame was not opened by a person: a page can load frames in a loop, also of another page. */
-const isOpenedInTab = (request: Request) => (request.headers.get('Sec-Fetch-Dest') ?? 'document') === 'document'
-
 /** The log of one isolate: at most one row per page, network, kind and minute. */
 export class AccessLog {
   #minute = 0
@@ -27,7 +24,6 @@ export class AccessLog {
   readonly #written = new Set<string>()
 
   write(visit: Visit, kind: AccessKind): void {
-    if (!isOpenedInTab(visit.request)) return
     runLater(visit, 'access log', async () => {
       const ipHash = await clientIpHash(visit.config.cookieSecret, visit.request)
       if (!this.#mayBeWritten(`${visit.slug} ${kind} ${ipHash}`, kind, visit.now)) return

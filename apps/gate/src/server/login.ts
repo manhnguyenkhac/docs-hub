@@ -6,7 +6,7 @@ import type { PageCache } from './page-cache.ts'
 import { isSameOrigin } from './request.ts'
 import { loginRefused, methodNotAllowed, notFound, passwordForm, redirect, tooManyAttempts } from './responses.ts'
 import { returnAttempts, takeAttempt } from './store.ts'
-import { logAccess, runLater, type Visit } from './visit.ts'
+import { logRefusedAttempt, runLater, type Visit } from './visit.ts'
 
 const MINUTE_MS = 60_000
 /** Tries of one network on one page. */
@@ -64,7 +64,7 @@ export async function handleLogin(visit: Visit, cache: PageCache): Promise<Respo
   if (retryAt !== null) return tooManyAttempts(request, hubOrigin, returnPath, retryAt - now)
 
   if (!rule.password || !(await verifyPassword(password, config.pepper, rule.password))) {
-    logAccess(visit, 'denied')
+    logRefusedAttempt(visit)
     return passwordForm(request, hubOrigin, returnPath, true)
   }
   // People behind one address share its counter; someone who knows the password has nothing left to guess.

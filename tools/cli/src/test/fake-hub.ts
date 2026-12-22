@@ -40,6 +40,8 @@ interface Answer {
 }
 
 const sha1 = (data: string | Uint8Array) => createHash('sha1').update(data).digest('hex')
+const blobSha = (bytes: Uint8Array) => sha1(Buffer.concat([Buffer.from(`blob ${bytes.byteLength}\0`), bytes]))
+const pageJson = (meta: PageMeta) => Buffer.from(JSON.stringify(meta))
 const refuse = (status: number, code: string, more: object = {}): Answer => ({
   status,
   body: { error: { code, message: code, ...more } },
@@ -93,7 +95,7 @@ export class FakeHub {
   seed(slug: string, meta: Partial<PageMeta>, files: Record<string, string | Uint8Array>, message = 'Bản đầu'): string {
     const stored = Object.entries(files).map(([path, content]) => {
       const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
-      return { path, sha: this.#store(bytes), size: bytes.byteLength }
+      return { path, sha: this.store(bytes), size: bytes.byteLength }
     })
     const full = PageMetaSchema.parse({ title: slug, type: 'note', project: 'Dự án A', status: 'active', ...meta })
     return this.#write(slug, full, stored, message)
@@ -110,14 +112,17 @@ export class FakeHub {
     return this.requests.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`)
   }
 
-  #store(bytes: Uint8Array): string {
-    const sha = sha1(Buffer.concat([Buffer.from(`blob ${bytes.byteLength}\0`), bytes]))
+  /** Adds a blob, like an upload, and returns its SHA. */
+  store(content: string | Uint8Array): string {
+    const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
+    const sha = blobSha(bytes)
     this.blobs.set(sha, bytes)
     return sha
   }
 
   #write(slug: string, meta: PageMeta, files: StoredVersion['files'], message: string): string {
     const commit = sha1(`commit ${this.#commits++}`)
+    this.store(pageJson(meta))
     this.pages.set(slug, [...(this.pages.get(slug) ?? []), { commit, message, meta, files }])
     return commit
   }
@@ -127,7 +132,12 @@ export class FakeHub {
       sha: sha1(JSON.stringify([version.meta, version.files])),
       truncated: false,
       tree: [
-        { path: 'page.json', type: 'blob', sha: sha1(JSON.stringify(version.meta)), size: 1 },
+        {
+          path: 'page.json',
+          type: 'blob',
+          sha: blobSha(pageJson(version.meta)),
+          size: pageJson(version.meta).byteLength,
+        },
         { path: 'site', type: 'tree', sha: sha1(JSON.stringify(version.files)) },
         ...version.files.map(({ path, sha, size }) => ({ path: `site/${path}`, type: 'blob', sha, size })),
       ],
@@ -152,7 +162,7 @@ export class FakeHub {
     if (route === 'GET /api/pages') return { status: 200, body: { pages: this.#catalog(searchParams) } }
     if (route === 'POST /api/publish/blobs') {
       const { content } = body() as { content: string }
-      return { status: 200, body: { sha: this.#store(Buffer.from(content, 'base64')) } }
+      return { status: 200, body: { sha: this.store(Buffer.from(content, 'base64')) } }
     }
     if (route === 'POST /api/publish/commit') return this.#commit(body())
     const blob = /^GET \/api\/blobs\/([0-9a-f]{40})$/.exec(route)

@@ -25,13 +25,18 @@ export const vietnamese = { error: z.locales.vi().localeError }
 
 /**
  * The metadata of the new version: a page.json replaces what the hub has as a whole, as a `git push` of it would;
- * without one the current metadata stays. Single overrides win over both.
+ * without one the current metadata stays. Single overrides win over both. Only the customer is not cleared by a page.json
+ * that has none: the hub deletes data of the page when it changes, which must not happen because of a forgotten line.
  */
 export function resolveMeta(current: PageMeta | null, pageJson: unknown, overrides: MetaOverrides): PageMeta {
   if (pageJson !== undefined && (pageJson === null || typeof pageJson !== 'object' || Array.isArray(pageJson))) {
     throw new HubToolError('invalid_metadata', 'page.json phải là một object JSON.')
   }
-  const merged: Record<string, unknown> = { status: current?.status ?? 'active', ...(pageJson ?? current) }
+  const merged: Record<string, unknown> = {
+    status: current?.status ?? 'active',
+    ...(current?.customer === undefined ? {} : { customer: current.customer }),
+    ...(pageJson ?? current),
+  }
   for (const [field, value] of Object.entries(overrides)) {
     if (value === undefined) continue
     if (typeof value === 'string' && value.trim() === '') delete merged[field]

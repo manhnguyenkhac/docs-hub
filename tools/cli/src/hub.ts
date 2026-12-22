@@ -170,6 +170,11 @@ export class HubClient {
     return (await this.#json(`/api/pages${query.size > 0 ? `?${query}` : ''}`, CatalogSchema)).pages
   }
 
+  /** The row of a page in the catalog; undefined when the hub does not list it (yet, or any more). */
+  async listedPage(slug: string): Promise<CatalogPage | undefined> {
+    return (await this.pages()).find((page) => page.slug === slug)
+  }
+
   pageMeta(slug: string): Promise<PageMetaResponse> {
     return this.#json(`/api/pages/${slug}/meta`, MetaSchema)
   }
