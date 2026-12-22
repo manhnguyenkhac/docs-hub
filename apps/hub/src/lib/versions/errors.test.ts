@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
-import { leftRestoreMessage, loadErrorMessage, restoreErrorMessage } from './errors'
+import {
+  failedRestoreMessage,
+  loadErrorMessage,
+  type RestoreAttempt,
+  restoreErrorMessage,
+  unclearAnswer,
+} from './errors'
 
 describe('restoreErrorMessage', () => {
   it('has its own text for every documented error', () => {
@@ -37,21 +43,49 @@ describe('restoreErrorMessage', () => {
   })
 })
 
-it('says what a restore that nobody watched means for the access', () => {
+describe('failedRestoreMessage', () => {
   const current = new ApiError(409, 'already_current')
-  const plain = restoreErrorMessage(current)
-  expect(leftRestoreMessage(current, null, false)).toBe(plain)
-  expect(leftRestoreMessage(current, 'rename', false)).toBe(plain)
-  expect(leftRestoreMessage(current, 'transfer', false)).toBe(
-    `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện. Mở mục Quyền truy cập; nếu trang chưa ở mức Riêng tư, đặt về Riêng tư ngay.`,
-  )
-  expect(leftRestoreMessage(current, 'transfer', true)).toBe(
-    `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện.`,
-  )
   const lost = new TypeError('Failed to fetch')
-  expect(leftRestoreMessage(lost, 'transfer', false)).toBe(
-    `${restoreErrorMessage(lost)} Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.`,
-  )
+  const NOTHING = { sent: null, chosen: null, unclear: null }
+  const TRANSFER = { sent: 'transfer', chosen: 'transfer', unclear: null } as const
+
+  it('says that a transfer was not made when the content was there already', () => {
+    const plain = restoreErrorMessage(current)
+    expect(failedRestoreMessage(current, NOTHING, false)).toBe(plain)
+    expect(failedRestoreMessage(current, { ...TRANSFER, sent: 'rename' }, false)).toBe(plain)
+    expect(failedRestoreMessage(current, TRANSFER, false)).toBe(
+      `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện. Mở mục Quyền truy cập; nếu trang chưa ở mức Riêng tư, đặt về Riêng tư ngay.`,
+    )
+    expect(failedRestoreMessage(current, TRANSFER, true)).toBe(
+      `${plain} Lựa chọn “Giao cho khách khác” chưa được thực hiện.`,
+    )
+  })
+
+  it('does not say so when the hub did it, or may have done it in an earlier attempt', () => {
+    const given = failedRestoreMessage(new ApiError(409, 'already_current', [], null, 'done'), TRANSFER, false)
+    expect(given).toContain('Dù vậy, hub đã làm theo lựa chọn “Giao cho khách khác”')
+    expect(given).not.toContain('chưa được thực hiện')
+    const check = 'Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.'
+    for (const error of [current, lost]) {
+      const text = failedRestoreMessage(error, { ...TRANSFER, unclear: 'transfer' }, false)
+      expect(text).toBe(`${restoreErrorMessage(error)} ${check}`)
+    }
+  })
+})
+
+it('unclearAnswer finds the first answer that the hub may have used for the version', () => {
+  const lost = new TypeError('Failed to fetch')
+  const attempt = (given: Partial<RestoreAttempt>): RestoreAttempt => ({
+    ...{ version: 'a', sent: 'transfer', status: 'error', error: lost },
+    ...given,
+  })
+  expect(unclearAnswer([], 'a')).toBeNull()
+  expect(unclearAnswer([attempt({}), attempt({ sent: 'rename' })], 'a')).toBe('transfer')
+  // Not the ones for another version, without an answer, still running or clearly refused.
+  const others = [{ version: 'b' }, { sent: null }, { status: 'pending' }, { error: new ApiError(409, 'head_moved') }]
+  expect(unclearAnswer(others.map(attempt), 'a')).toBeNull()
+  // A restore that was made ends the question, also one of another version.
+  expect(unclearAnswer([attempt({}), attempt({ version: 'b', status: 'success' })], 'a')).toBeNull()
 })
 
 it('loadErrorMessage names what is missing', () => {

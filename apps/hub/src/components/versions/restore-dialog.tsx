@@ -9,10 +9,11 @@ import { ApiError, pagesQuery } from '@/lib/api'
 import { accessQuery, whenOnline } from '@/lib/api-access'
 import { snapshotsQuery } from '@/lib/api-snapshots'
 import { restoreKey, restoreVersion, versionsQuery } from '@/lib/api-versions'
-import { accessResetText, givenAwayText, notGivenAwayText, unclearChangeText } from '@/lib/customer-outcome'
+import { accessResetText, givenAwayText } from '@/lib/customer-outcome'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
-import { isAlreadyCurrent, restoreErrorMessage, restoreUnclear } from '@/lib/versions/errors'
+import { failedRestoreMessage } from '@/lib/versions/errors'
 import { aboutVersion, versionName } from '@/lib/versions/labels'
+import { useUnclearAnswer } from '@/lib/versions/use-left-restore'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
 
 /**
@@ -40,8 +41,6 @@ export function RestoreDialog({
   const [customer, setCustomer] = useState<CustomerNames | null>(null)
   const { answer, setAnswer, forget } = useCustomerAnswer(customer)
   const [missing, setMissing] = useState(false)
-  /** The answer sent with an attempt whose result is unknown: the hub may have used it. */
-  const [unclear, setUnclear] = useState<CustomerChange | null>(null)
   const choice = useRef<HTMLDivElement>(null)
   const restore = useMutation({
     mutationKey: [...restoreKey(slug), version.commit],
@@ -56,12 +55,10 @@ export function RestoreDialog({
       onRestored(commit, accessReset ? accessResetText(accessReset, gone) : null)
       finish()
     },
-    onError: (error, sent) => {
+    onError: (error) => {
       if (error instanceof ApiError && error.code === 'customer_change_required' && error.customer) {
         setCustomer(error.customer)
       }
-      // The first one: if it went through, the next ones found the content restored already.
-      if (restoreUnclear(error) && sent) setUnclear((first) => first ?? sent)
     },
     // After an error too: most of them mean that the list on the screen is out of date.
     onSettled: () => {
@@ -83,7 +80,6 @@ export function RestoreDialog({
     setCustomer(null)
     // The next time the dialog opens it asks again: an answer is for one attempt, not for the version.
     forget()
-    setUnclear(null)
     setMissing(false)
     onClose()
   }
@@ -101,16 +97,9 @@ export function RestoreDialog({
     restore.mutate(answer)
   }
   const asked = restore.error instanceof ApiError && restore.error.code === 'customer_change_required'
-  // An unclear attempt, or one that finds the content restored already, says which answer the hub may have used.
-  const earlier =
-    unclear && (restoreUnclear(restore.error) || isAlreadyCurrent(restore.error))
-      ? unclearChangeText(unclear, answer, gone, false)
-      : ''
-  // Another device restored it first, maybe as a corrected name: this transfer was not made.
-  const notGiven =
-    restore.variables === 'transfer' && !unclear && isAlreadyCurrent(restore.error) ? notGivenAwayText(gone) : ''
+  const unclear = useUnclearAnswer(slug, version.commit)
   const failure = restore.isError
-    ? [restoreErrorMessage(restore.error), earlier, notGiven].filter(Boolean).join(' ')
+    ? failedRestoreMessage(restore.error, { sent: restore.variables, chosen: answer, unclear }, gone)
     : null
   /** A failure that came after the dialog was closed, shown below the list and focused like a success. */
   const failedLater = open || !failure ? null : aboutVersion(version, failure)

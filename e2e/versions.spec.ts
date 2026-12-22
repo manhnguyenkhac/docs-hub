@@ -131,6 +131,11 @@ const restoreButton = (page: Page, index: number) =>
     .nth(index)
     .getByRole('button', { name: /^Khôi phục/ })
 
+const error409 = (code: string, more: object = {}) => ({
+  status: 409,
+  json: { error: { code, message: 'x', ...more } },
+})
+
 const compareUrl = (from: string, to: string) => `/pages/${SLUG}/compare?from=${from}&to=${to}`
 const files = (page: Page) => page.getByRole('region', { name: /^File khác nhau/ })
 const file = (page: Page, name: string) => files(page).getByRole('button', { name })
@@ -745,6 +750,35 @@ test.describe('restore', () => {
     await expect(alert).toContainText('Lựa chọn “Giao cho khách khác” chưa được thực hiện. Mở mục Quyền truy cập')
   })
 
+  test('remembers a transfer with a lost answer after the dialog was cancelled', async ({ page }) => {
+    await mockApi(page)
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    const asks = error409('customer_change_required', { customer })
+    const answers = [asks, null, asks, error409('already_current')]
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const answer = answers.shift()
+      return answer ? route.fulfill(answer) : route.abort('connectionreset')
+    })
+    await page.goto(`/pages/${SLUG}`)
+    const send = confirm(page).getByRole('button', { name: 'Khôi phục' })
+    const alert = confirm(page).getByRole('alert')
+    const giveAway = async () => {
+      await restoreButton(page, 1).click()
+      await send.click()
+      await confirm(page).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+      await send.click()
+    }
+    await giveAway()
+    await expect(alert).toContainText('chưa rõ kết quả')
+    await confirm(page).getByRole('button', { name: 'Huỷ' }).click()
+    await expect(confirm(page)).toBeHidden()
+    // The first attempt may have given the page away: nothing says that it did not.
+    await giveAway()
+    await expect(alert).toHaveText(
+      'Trang đang có đúng nội dung của phiên bản này, không cần khôi phục. Mở mục Quyền truy cập để kiểm tra trang đã về Riêng tư; nếu chưa, đặt về Riêng tư ngay.',
+    )
+  })
+
   test('sends nothing without a network and says so', async ({ page, context }) => {
     await mockApi(page)
     let called = false
@@ -906,6 +940,39 @@ test.describe('restore', () => {
     await confirm(page).getByRole('button', { name: 'Huỷ' }).click()
     await expect(confirm(page)).toBeHidden()
     await expect(status).toContainText('Hub chưa đặt lại được quyền truy cập')
+  })
+
+  test('keeps the news of a restore for the next visit when the list cannot be loaded', async ({ page }) => {
+    const api = await mockApi(page)
+    let answer: ((response: object) => Promise<void>) | undefined
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      answer = (response) => route.fulfill(response)
+    })
+    const toCatalog = async () => {
+      await page.getByRole('link', { name: 'Danh mục' }).first().click()
+      await expect(page.getByRole('searchbox')).toBeVisible()
+    }
+    await page.clock.install()
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await confirm(page).getByRole('button', { name: 'Đóng' }).click()
+    await expect.poll(() => answer !== undefined).toBe(true)
+    await toCatalog()
+    await answer?.({ json: { commit: V4, accessReset: 'pending' } })
+    // The list that was loaded is forgotten by now, and GitHub does not answer.
+    await page.clock.fastForward('10:00')
+    const broken = /\/api\/pages\/[^/]+\/versions(\?.*)?$/
+    await page.route(broken, (route) => route.fulfill(error(404, 'not_found')))
+    await page.goBack()
+    await expect(history(page).getByRole('alert').filter({ hasText: 'Không tìm thấy' })).toBeVisible()
+    await toCatalog()
+    await page.unroute(broken)
+    const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+    api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
+    await page.clock.fastForward('10:00')
+    await page.goBack()
+    await expect(history(page).getByRole('status')).toContainText('Hub chưa đặt lại được quyền truy cập')
   })
 
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {

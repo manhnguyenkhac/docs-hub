@@ -8,11 +8,11 @@ import { RestoreDialog } from '@/components/versions/restore-dialog'
 import { VersionItem } from '@/components/versions/version-item'
 import { restoreKey } from '@/lib/api-versions'
 import { accessResetText } from '@/lib/customer-outcome'
-import { leftRestoreMessage, loadErrorMessage } from '@/lib/versions/errors'
+import { failedRestoreMessage, loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
 import { aboutVersion, PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useFollowedVersions } from '@/lib/versions/use-followed-versions'
-import { type LeftRestore, useLeftRestore } from '@/lib/versions/use-left-restore'
+import { type LeftRestore, useLeftRestore, useTellRestores } from '@/lib/versions/use-left-restore'
 
 /** The history of a page (T4.3): every version, which one visitors get, and the way to compare and restore. */
 export function VersionsSection({ page }: { page: CatalogPage }) {
@@ -36,7 +36,8 @@ function restoredMessage(source: PageVersion | null, progress: DeployProgress | 
 /** The failure of a restore that has no dialog any more; `source` is null when its version is not on the screen. */
 function leftFailure(left: LeftRestore | null, source: PageVersion | null, gone: boolean): string | null {
   if (left?.status !== 'failed') return null
-  const message = leftRestoreMessage(left.error, left.sent, gone)
+  const { error, sent, unclear } = left
+  const message = failedRestoreMessage(error, { sent, chosen: sent, unclear }, gone)
   return source ? aboutVersion(source, message) : message
 }
 
@@ -55,6 +56,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   const { list, versions, stopped } = useFollowedVersions(slug, (loaded) =>
     unsettledCommits(loaded, Date.now(), gone ? undefined : made?.commit),
   )
+  useTellRestores(slug, versions.length > 0)
   const leftSource = versions.find(({ commit }) => commit === left?.source) ?? null
   const leftNote = left?.status === 'done' && left.accessReset ? accessResetText(left.accessReset, gone) : null
 

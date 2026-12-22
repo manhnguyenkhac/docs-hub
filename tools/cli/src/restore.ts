@@ -84,7 +84,8 @@ export async function executeRestore(
     if (!(error instanceof HubToolError)) throw error
     const lost = error.code === 'timeout' || error.code === 'aborted' || mayHaveCommitted(error)
     if (lost) throw withGivenAway(commitUnknown(plan.slug), error.accessReset)
-    if (error.code !== 'already_current' || customerChange !== 'transfer') throw error
+    const given = error.accessReset === 'done'
+    if (error.code !== 'already_current' || customerChange !== 'transfer' || given) throw error
     // Somebody else restored it after the plan was made, maybe as a corrected name.
     const kept = 'Việc giao cho khách khác chưa được thực hiện: kiểm tra quyền xem của trang trên hub.'
     throw new HubToolError(error.code, `${error.message} ${kept}`)

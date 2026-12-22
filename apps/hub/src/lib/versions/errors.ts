@@ -31,12 +31,48 @@ export const restoreErrorMessage = (error: unknown): string => withGivenAway(res
 /** The page has the content of that version already: another device may have restored it first. */
 export const isAlreadyCurrent = (error: unknown) => error instanceof ApiError && error.code === 'already_current'
 
-/** The whole text of a failed restore whose dialog is gone, with the answer about the customer that was sent. */
-export function leftRestoreMessage(error: unknown, sent: CustomerChange | null, gone: boolean): string {
-  const parts = [restoreErrorMessage(error)]
-  if (sent && restoreUnclear(error)) parts.push(unclearChangeText(sent, null, gone, false))
-  if (sent === 'transfer' && isAlreadyCurrent(error)) parts.push(notGivenAwayText(gone))
-  return parts.filter(Boolean).join(' ')
+/** The answers about the customer that go with a failed restore. */
+export interface SentAnswers {
+  /** The one of this attempt. */
+  sent: CustomerChange | null
+  /** The one that is chosen on the screen now. */
+  chosen: CustomerChange | null
+  /** The one of the first attempt for this version whose result is unknown (unclearAnswer): the hub may have used it. */
+  unclear: CustomerChange | null
+}
+
+/** The whole text of a failed restore: why, and what became of the access as far as that is known. */
+export function failedRestoreMessage(error: unknown, { sent, chosen, unclear }: SentAnswers, gone: boolean): string {
+  const text = restoreErrorMessage(error)
+  if (unclear && (restoreUnclear(error) || isAlreadyCurrent(error))) {
+    return [text, unclearChangeText(unclear, chosen, gone, false)].filter(Boolean).join(' ')
+  }
+  // Another device restored it first, maybe as a corrected name: this transfer was not made.
+  const given = error instanceof ApiError && error.accessReset === 'done'
+  return sent === 'transfer' && isAlreadyCurrent(error) && !given ? `${text} ${notGivenAwayText(gone)}` : text
+}
+
+/** One attempt to restore a version of a page, oldest first in a list. */
+export interface RestoreAttempt {
+  version: unknown
+  sent: CustomerChange | null
+  status: string
+  error: unknown
+}
+
+/**
+ * The answer that the hub may have used although its own answer got lost: of the first such attempt for the version.
+ * If it went through, the next ones found the content restored already. A restore that was made ends the question.
+ */
+export function unclearAnswer(attempts: readonly RestoreAttempt[], version: unknown): CustomerChange | null {
+  let unclear: CustomerChange | null = null
+  for (const attempt of attempts) {
+    if (attempt.status === 'success') unclear = null
+    else if (attempt.status === 'error' && attempt.version === version && restoreUnclear(attempt.error)) {
+      unclear ??= attempt.sent
+    }
+  }
+  return unclear
 }
 
 function restoreFailure(error: unknown): string {
