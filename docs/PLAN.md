@@ -35,7 +35,7 @@
       Xong khi: script kiểm tra tạo được token cài đặt và đọc được HEAD của `docs-hub-content`.
       Đăng nhập (D-47): khai 2 callback URL `https://docs-hub.<acct>.workers.dev/api/auth/callback/github` và `http://localhost:5173/api/auth/callback/github`; không cần quyền Email; giữ bật "Expire user authorization tokens"; điền `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `OWNER_GITHUB_ID`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` vào `.dev.vars`.
       Webhook (D-48): đặt "Where can this GitHub App be installed?" = Only on this account; bật webhook của App, URL `https://docs-hub.<acct>.workers.dev/api/github/webhook`, đăng ký sự kiện `push`, secret ≥ 32 ký tự (`openssl rand -hex 32`); điền `GITHUB_WEBHOOK_SECRET` và `GITHUB_CONTENT_REPO` (`owner/docs-hub-content`) vào `.dev.vars`.
-- [ ] **T1.7** Tạo D1 `docs-hub-db` (`--location apac`) và Pages project `<pages-project>` (production branch `main`, Functions fail closed).
+- [~] **T1.7** Tạo D1 `docs-hub-db` (`--location apac`) và Pages project `<pages-project>` (production branch `main`, Functions fail closed). #59
       Xong khi: `wrangler d1 list` và `wrangler pages project list` hiện đúng; tên project ghi vào `INVENTORY.md`.
 - [ ] **T1.8** (tuỳ chọn, bạn) Nộp đơn eu.org dùng DNS tạm miễn phí, email không phải Gmail.
       Xong khi: đã nộp; ghi ngày nộp vào `INVENTORY.md`.
