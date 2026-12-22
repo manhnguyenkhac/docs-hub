@@ -160,6 +160,7 @@
       Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
       Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
 - [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
+      Đã diễn tập trên máy dev (22/12/2026, gate thật, D1 local, Chromium): P2, P4, P5, P6 chạy đúng; P1 và P7 cần sửa service worker và manifest; P3 và P8 còn gọi API của địa chỉ cũ nên cần bạn chọn cách xử lý. Báo cáo nằm trong repo nội dung. Chưa kiểm: Cloudflare thật, iPhone.
       Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.
 - [ ] **T6.4** Đặt mức truy cập cho từng trang.
       Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.

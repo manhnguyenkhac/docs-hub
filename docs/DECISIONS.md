@@ -696,7 +696,7 @@
   - Lượt bị từ chối (`denied`): trong một isolate, mỗi trang và mạng chỉ ghi 1 hàng mỗi phút.
   - Lượt mở (chủ sở hữu, mật khẩu, link): mỗi trang, mạng và loại chỉ ghi 1 hàng trong 10 phút, tính trên mọi isolate. Một tab tự tải lại mỗi phút tạo 144 hàng một ngày thay vì 1.440.
   - Mọi trang cộng lại tối đa 3 hàng `denied` mỗi phút. Trần này nằm ngay trong câu `INSERT`, vì mỗi trang chạy trong isolate riêng nên đếm trong bộ nhớ không chặn được.
-  - Lượt mở trang chỉ ghi khi `Sec-Fetch-Dest` là `document` hoặc không có: trang nạp `<iframe>` liên tục không tốn lượt ghi. Nhập sai mật khẩu và vé bị từ chối luôn được xét ghi, vì script tự chọn được header này.
+  - Lượt mở trang chỉ ghi khi `Sec-Fetch-Dest` là `document` hoặc không có: trang nạp `<iframe>` liên tục không tốn lượt ghi. `empty` kèm `Sec-Fetch-Mode: navigate` cũng được ghi, vì đó là lượt mở đi qua service worker của trang (22/12/2026). Nhập sai mật khẩu và vé bị từ chối luôn được xét ghi, vì script tự chọn được header này.
   - Một hàng tốn tới 6 lượt ghi (hàng và hai chỉ mục, lúc ghi và lúc cron xoá). Một ngày xấu nhất:
 
     | Việc | Lượt ghi |

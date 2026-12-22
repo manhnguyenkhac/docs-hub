@@ -326,7 +326,7 @@ describe('access log', () => {
   const from = (index: number) => ({ ...NAVIGATION, 'CF-Connecting-IP': `198.51.100.${index}` })
   const kinds = async () => (await accessLog()).map(({ kind }) => kind)
 
-  it.each(['iframe', 'frame', 'embed', 'object', 'fencedframe', 'empty'])(
+  it.each(['iframe', 'frame', 'embed', 'object', 'fencedframe'])(
     'gets nothing for a document that a page loads as %s',
     async (dest) => {
       const headers = { ...NAVIGATION, 'Sec-Fetch-Dest': dest }
@@ -337,6 +337,16 @@ describe('access log', () => {
       expect(await accessLog()).toEqual([])
     },
   )
+
+  it('gets a row for a visit that the page passes on through its service worker, not for a fetch', async () => {
+    const cookie = await cookieFor('owner')
+    const fetched = { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty' }
+    for (const mode of ['cors', 'same-origin'])
+      await send('/', { cookie, headers: { ...fetched, 'Sec-Fetch-Mode': mode } })
+    expect(await accessLog()).toEqual([])
+    await send('/', { cookie, headers: { ...NAVIGATION, 'Sec-Fetch-Dest': 'empty' } })
+    expect(await kinds()).toEqual(['owner'])
+  })
 
   it('gets a row from a browser that sends no Sec-Fetch headers', async () => {
     await send('/', { cookie: await cookieFor('owner'), headers: { Accept: 'text/html' } })

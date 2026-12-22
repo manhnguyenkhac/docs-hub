@@ -11,9 +11,13 @@ export function isNavigation(request: Request): boolean {
   return (request.method === 'GET' || request.method === 'HEAD') && wantsDocument(request)
 }
 
-/** Opened by a person, not in a frame: a page can load frames in a loop, also of another page. */
+/**
+ * Opened by a person, not in a frame: a page can load frames in a loop, also of another page. A page's service worker
+ * that passes a navigation on sends `empty`; so does a fetch by a script, but never in the mode `navigate`.
+ */
 export function isOpenedInTab(request: Request): boolean {
-  return (request.headers.get('Sec-Fetch-Dest') ?? 'document') === 'document'
+  const dest = request.headers.get('Sec-Fetch-Dest') ?? 'document'
+  return dest === 'document' || (dest === 'empty' && request.headers.get('Sec-Fetch-Mode') === 'navigate')
 }
 
 /** A browser loading ahead of the user's click (Chrome, Safari: Sec-Purpose or Purpose; Firefox: X-Moz). */
