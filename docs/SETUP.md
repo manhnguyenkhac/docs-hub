@@ -422,7 +422,7 @@ Muốn thận trọng hơn thì thay `all` bằng địa chỉ của từng tran
 
 ## Giai đoạn 7: Việc sau khi chạy
 
-- **Đo CPU (T3.7).** Làm **trước khi** dùng mức **Mật khẩu** cho trang thật: kiểm tra mật khẩu là thao tác nặng nhất của gate và chưa được đo trên máy chủ thật.
+- **Đo CPU (T3.7).** Làm **trước khi** dùng mức **Mật khẩu** cho trang thật: kiểm tra mật khẩu là thao tác nặng nhất của gate và chưa được đo trên máy chủ thật. Đo cả lần đăng một trang có vài trăm file: trên máy phát triển, thao tác này đã sát giới hạn 10 ms. Gặp lỗi `1102` khi đăng thì xem mục **Phiên bản** trước khi đăng lại, vì bản mới có thể đã được ghi.
 - **File đã bỏ (T3.7).** Đăng lại `trang-thu` với một file phụ, mở địa chỉ của file đó, rồi đăng lại lần nữa sau khi bỏ file. Khi bản mới đã chạy, địa chỉ file phụ phải báo "Không tìm thấy", kể cả trong trình duyệt vừa mở nó.
 - **Sao lưu (T5.4).** Sau 24 giờ, mở repo `docs-hub-backup`: phải có commit của hub. Không có thì mở dashboard → Worker `docs-hub` → **Logs**, tìm dòng `Cron backup` lúc khoảng 03:00: khi chưa có dữ liệu ứng dụng nào, hub chỉ chép một lần mỗi ngày vào giờ đó. `npx wrangler tail` chỉ hiện dòng mới, không xem lại được.
 - **Ghi lại** `<pages-project>`, `<acct>`, `<app-id>`, ngày tạo token vào `INVENTORY.md`.

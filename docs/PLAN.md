@@ -100,6 +100,7 @@
       Đã làm: `POST /api/deploys` (`routes/deploys.test.ts`, D-57); workflow nằm ở draft PR của repo nội dung. Còn lại: T1.5, T1.7 và một lần push thật.
 - [ ] **T3.7** Đo CPU trên production (middleware, đăng nhập mật khẩu, webhook) bằng `wrangler tail`.
       Lưu ý: đo cả callback đăng nhập GitHub của hub (11–19 ms trên máy local, D-47) và `GET /api/me`; nếu callback thường gặp lỗi 1102 thì đề xuất cách xử lý.
+      Lưu ý: đo cả thao tác đăng (60 và 500 file), webhook có nhiều trang đổi cùng lúc và sửa thông tin của trang có 500 file. Trên máy local ngày 22/12/2026, khi máy đang chạy chậm hơn bình thường, trung vị của chúng là 10–12 ms JS mỗi thao tác; lượt đo ít nhiễu nhất cùng ngày là 7–11 ms. Vậy các thao tác này sát giới hạn và chỉ số đo trên production mới kết luận được.
       Lưu ý: kiểm luôn cache của asset server (D-72): mở một file của trang thử, đăng bản không có file đó, file phải trả 404.
       Xong khi: số đo ghi vào DECISIONS; p99 < 10 ms (nếu không, đề xuất điều chỉnh).
 - [x] **T3.8** Review bảo mật M2–M3 bằng subagent `security-auditor`.
