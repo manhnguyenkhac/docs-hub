@@ -1,5 +1,6 @@
 import { mayHaveCommitted } from '@docs-hub/shared'
 import { ApiError } from '../api'
+import { NOT_SENT_TEXT, NotSent } from '../api-access'
 
 // Vietnamese text for failed requests of the version history screens.
 
@@ -20,7 +21,11 @@ export function loadErrorMessage(error: unknown, what: string): string {
   return githubMessage(error) ?? `Không tải được ${what}. Vui lòng thử lại.`
 }
 
+/** Whether a restore may have been made although it failed; one that was never sent was not. */
+export const restoreUnclear = (error: unknown) => !(error instanceof NotSent) && mayHaveCommitted(error)
+
 export function restoreErrorMessage(error: unknown): string {
+  if (error instanceof NotSent) return NOT_SENT_TEXT
   if (mayHaveCommitted(error)) {
     return 'Mất kết nối hoặc GitHub gặp lỗi khi đang khôi phục nên chưa rõ kết quả. Xem lại danh sách phiên bản trước khi thử lại.'
   }

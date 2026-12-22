@@ -1,10 +1,12 @@
 import { type CatalogPage, formatDateTime, type PageVersion, runningCommit } from '@docs-hub/shared'
+import { useIsMutating } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { Section } from '@/components/screen'
 import { Button } from '@/components/ui/button'
 import { RestoreDialog } from '@/components/versions/restore-dialog'
 import { VersionItem } from '@/components/versions/version-item'
+import { restoreKey } from '@/lib/api-versions'
 import { loadErrorMessage } from '@/lib/versions/errors'
 import { deployState, unsettledCommits } from '@/lib/versions/history'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
@@ -36,6 +38,8 @@ function VersionHistory({ page }: { page: CatalogPage }) {
   const [restored, setRestored] = useState<{ source: PageVersion; commit: string; note: string | null } | null>(null)
   // A page that was taken down answers 410 to everyone, whatever was deployed.
   const gone = page.visibility === 'gone'
+  // The dialog of a running restore may be closed: no other one opens before it ends.
+  const restoreRunning = useIsMutating({ mutationKey: restoreKey(slug) }) > 0
   const { list, versions, stopped } = useFollowedVersions(slug, (loaded) =>
     unsettledCommits(loaded, Date.now(), gone ? undefined : restored?.commit),
   )
@@ -95,6 +99,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
             running={version.commit === running}
             previous={versions[index + 1]}
             hasPrevious={index + 1 < versions.length || list.hasNextPage}
+            restoring={restoreRunning ? (restoring?.version.commit === version.commit ? 'this' : 'other') : null}
             onRestore={() => setRestoring({ version, open: true })}
           />
         ))}

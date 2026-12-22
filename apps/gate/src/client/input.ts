@@ -4,6 +4,8 @@
 /** What can lead to a change: scrolling ends in pointercancel, moving the pointer and the wheel change nothing. */
 const INPUT_EVENTS = ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown', 'input', 'drop', 'paste']
 const DIALOGS = ['alert', 'confirm', 'prompt'] as const
+/** A dialog that the browser does not show (while leaving, sandboxed, "no more dialogs") returns at once. */
+const SHOWN_MS = 200
 /** Keys pressed on the way out of the page, or not doing anything alone. */
 const IDLE_KEY = /^(Alt|AltGraph|CapsLock|Control|Meta|Shift|F5)$/
 
@@ -35,10 +37,11 @@ export function watchInput(win: Window, isOurs: (target: EventTarget | null) => 
   for (const name of DIALOGS) {
     const dialog = win[name] as (...args: unknown[]) => unknown
     win[name] = ((...args: unknown[]) => {
+      const opened = win.performance.now()
       try {
         return dialog.apply(win, args)
       } finally {
-        last = now()
+        if (win.performance.now() - opened >= SHOWN_MS) last = now()
       }
     }) as never
   }

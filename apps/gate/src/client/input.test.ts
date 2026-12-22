@@ -3,12 +3,13 @@ import { watchInput } from './input'
 
 const NOTICE = 'a notice of sync.js'
 
-function setup() {
+/** `dialogMs`: how long a dialog of the browser stays open; 0: the browser does not show it. */
+function setup(dialogMs = 30_000) {
   const listeners = new Map<string, (event: Event) => void>()
   /** A dialog of the browser: the owner answers it, which sends no event to the page. */
   const answer = (value: unknown) =>
     function (this: unknown) {
-      t.advance(30_000)
+      t.advance(dialogMs)
       return value
     }
   const win = {
@@ -66,6 +67,19 @@ describe('watchInput', () => {
     expect(t.win.prompt('Tên?')).toBe('tên mới')
     t.win.alert('Đã lưu')
     expect(t.sinceInput()).toBe(0)
+  })
+
+  it('a dialog that the browser does not show returns at once, and counts for nothing', () => {
+    // Called while the page is left, in a sandboxed frame, or after "do not show more dialogs".
+    for (const dialogMs of [0, 199]) {
+      const t = setup(dialogMs)
+      t.fire('click')
+      t.advance(60_000)
+      t.win.confirm('Xoá hết?')
+      t.win.prompt('Tên?')
+      t.win.alert('Đã lưu')
+      expect(t.sinceInput()).toBe(60_000 + 3 * dialogMs)
+    }
   })
 
   it('ignores what a script sends, what happens in a notice of sync.js, and keys that write nothing', () => {

@@ -430,6 +430,21 @@ test('says which answer a save with a lost answer used when another one is chose
   ])
 })
 
+test('sends nothing without a network and says so', async ({ page, context }) => {
+  const state = await mockApi(page)
+  await page.goto('/pages/cai-dat')
+  await editButton(page).click()
+  await page.getByLabel('Tiêu đề').fill('Tên mới')
+  await context.setOffline(true)
+  await saveButton(page).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'chưa gửi' })).toHaveText(
+    'Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.',
+  )
+  await expect(section(page).getByRole('button', { name: 'Tải bản mới nhất, giữ phần đang gõ' })).toHaveCount(0)
+  expect(state.saves).toEqual([])
+  await context.setOffline(false)
+})
+
 test('keeps the text when a change with a lost answer was not saved', async ({ page }) => {
   let offline = false
   const state = await mockApi(page, async (route, count) => {

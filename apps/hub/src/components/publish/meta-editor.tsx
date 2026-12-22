@@ -12,6 +12,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { Button } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
+import { whenOnline } from '@/lib/api-access'
 import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
 import { accessResetText, catalogChange, unclearChangeText } from '@/lib/customer-outcome'
 import { clearDraft, loadDraft, metaDraftKey, saveDraft } from '@/lib/draft-store'
@@ -153,7 +154,9 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     // The answer is the one sent, kept with the attempt: the owner may pick another one before the attempt ends.
     mutationFn: async (sent: CustomerChange | null) => {
       if (!parsed.meta) throw new Error('Invalid metadata')
-      const { commit, accessReset } = await updatePageMeta(slug, parsed.meta, base.tree, sent, sent && names)
+      const meta = parsed.meta
+      // Without a network nothing is sent, so the screen can say so instead of "not known".
+      const { commit, accessReset } = await whenOnline(() => updatePageMeta(slug, meta, base.tree, sent, sent && names))
       return { meta: parsed.meta, change: sent, commit, accessReset }
     },
     onSuccess: ({ meta, change, commit, accessReset }) =>

@@ -29,6 +29,7 @@ export function VersionItem({
   running,
   previous,
   hasPrevious,
+  restoring,
   onRestore,
 }: {
   slug: string
@@ -37,6 +38,8 @@ export function VersionItem({
   /** The version before this one, when it is loaded. */
   previous: PageVersion | undefined
   hasPrevious: boolean
+  /** A restore runs, also after its dialog was closed: `this` when it is this version's. One at a time. */
+  restoring: 'this' | 'other' | null
   onRestore: () => void
 }) {
   const status = version.deployStatus
@@ -84,11 +87,14 @@ export function VersionItem({
               variant="outline"
               className="min-h-11 px-4"
               aria-haspopup="dialog"
-              aria-label={`Khôi phục: ${name}`}
+              aria-label={`${restoring === 'this' ? 'Đang khôi phục' : 'Khôi phục'}: ${name}`}
+              disabled={restoring !== null}
+              // The focus comes back here when the dialog is closed while the restore runs.
+              focusableWhenDisabled
               onClick={onRestore}
             >
               <RotateCcw aria-hidden="true" />
-              Khôi phục
+              {restoring === 'this' ? 'Đang khôi phục…' : 'Khôi phục'}
             </Button>
           )}
         </div>

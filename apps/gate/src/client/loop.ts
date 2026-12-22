@@ -563,7 +563,8 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   /** Goes on from this device's own upload when the latest snapshot contains it and the answer never arrived here. */
   async function catchUp(current: SyncMeta, { latest, history }: SyncState): Promise<void> {
     const own = findUnconfirmed(latest, history, current)
-    if (own) await recordSent(current, own.createdAt, sentAs(own))
+    // Dated at the floor above its base, it may hold an earlier change than one made here since with a clock set back.
+    if (own) await recordSent(current, own.createdAt > current.baseCreatedAt + 1 ? own.createdAt : 0, sentAs(own))
   }
 
   /** The latest snapshot does not replace this device's data: goes on from it when it is the same. */

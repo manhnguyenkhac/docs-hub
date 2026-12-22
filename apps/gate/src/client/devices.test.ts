@@ -47,6 +47,9 @@ const FIRST_CHANGE = 1e12
 /** What the app creates on a device without data. */
 const SEED = 'seed'
 const HALF = 'half-written'
+/** A setting that the owner switches on and off: data that comes back, on any device. */
+const ON = 'on'
+const OFF = 'off'
 /** Checksum of storage without any key or record. */
 const EMPTY = 'nothing'
 const isEdit = (edit: string | undefined) => edit !== undefined && edit !== SEED && edit !== HALF
@@ -531,6 +534,8 @@ class Device {
     // Back to what this device has already sent, or to its base: as if the edit had never been made. What the newest
     // change is then depends on what happened elsewhere in the meantime.
     const isSent = this.isSent(checksumOf(undo))
+    // Back to what the app created by itself, on purpose: like deleting everything.
+    if (undo.edit === SEED && !isSent) world.hasOldData = false
     await this.change(
       { ...undo, epoch: data.epoch },
       `back to ${undo.edit}${isSent ? ', as sent' : ''}`,
@@ -547,14 +552,33 @@ class Device {
     world.hasOldData = false
     world.wentBackTo.add(SEED)
     this.emptied = true
-    await this.change(null, 'everything deleted', this.isSent(EMPTY) ? '?' : SEED, data.epoch)
+    // Sent as it is, or as the app's first data that it creates again on the next load: the same on every device.
+    const isSent = this.isSent(EMPTY) || this.isSent(checksumOf({ edit: SEED, rewrite: 0, epoch: 0 }))
+    await this.change(null, 'everything deleted', isSent ? '?' : SEED, data.epoch)
   }
 
-  /** The same bytes as this device sent last, or as a snapshot from its base on: decide() counts them as sent. */
+  /** The owner switches something on or off: the very same bytes as on any other device that is switched the same way. */
+  async toggle() {
+    const { page, world, data } = this
+    if (!page || !data) return
+    const edit = data.edit === ON ? OFF : ON
+    this.undo = data
+    world.wentBackTo.add(edit)
+    const next = { ...data, edit, rewrite: 0 }
+    await this.change(next, `switches ${edit}`, this.isSent(checksumOf(next)) ? '?' : edit)
+  }
+
+  /**
+   * The same bytes as this device sent last, as its base, or as what it sent since: decide() counts them as sent. Not
+   * the same bytes from another device: this device has not sent its change.
+   */
   private isSent(checksum: string) {
-    const { lastPushed, baseVersion } = this.meta
-    const fromBase = (s: Snapshot) => baseVersion !== null && s.id >= baseVersion && s.checksum === checksum
-    return lastPushed?.checksum === checksum || this.world.gate.snapshots.some(fromBase)
+    const { lastPushed, baseVersion, deviceId } = this.meta
+    const fromHere = (s: Snapshot) =>
+      baseVersion !== null &&
+      s.checksum === checksum &&
+      (s.id === baseVersion || (s.deviceId === deviceId && s.id > baseVersion))
+    return lastPushed?.checksum === checksum || this.world.gate.snapshots.some(fromHere)
   }
 
   private async change(next: Data | null, what: string, newest = what, epoch = next?.epoch ?? 0) {
@@ -657,6 +681,8 @@ class Device {
     if (data && data.edit === world.newest && !world.gate.has(data.edit)) world.newest = '?'
     // Emptied storage is sent as the app's first data, which the gate may hold from long before.
     if (this.emptied && world.newest === SEED) world.newest = '?'
+    // A change not sent yet, back to data that the gate has from before: only the change itself is gone.
+    if (this.meta.changedAt !== null && world.newest === (data?.edit ?? SEED)) world.newest = '?'
     this.emptied = false
     this.data = null
     this.undo = null
@@ -709,7 +735,8 @@ async function run(seed: number) {
       const action = random()
       if (device.page?.asked && world.chance(0.5)) await device.answer(world.chance(0.5))
       else if (!device.page) await (action < 0.04 ? device.evict() : device.open(world.chance(0.8)))
-      else if (action < 0.3) await device.edit()
+      else if (action < 0.27) await device.edit()
+      else if (action < 0.3) await device.toggle()
       else if (action < 0.33) await device.goBack()
       else if (action < 0.36) await device.empty()
       else if (action < 0.58) await (device.page.visible ? device.hide() : device.show())
@@ -785,6 +812,41 @@ describe('several devices', () => {
     await laptop.open(true)
     expect(laptop.data?.edit).toBe(edit)
     expect(world.violations).toEqual([])
+  })
+
+  it('the same data as another device sent earlier is still a change of its own when it is made later', async () => {
+    for (const change of ['toggle', 'empty'] as const) {
+      const { world, pass, gate, phone, laptop } = setup()
+      await laptop.open(true)
+      await laptop.edit()
+      pass(MINUTE)
+      await laptop.close()
+      // The phone switches something on, or deletes everything, then adds something.
+      await phone.open(true)
+      pass(MINUTE)
+      await phone[change]()
+      pass(MINUTE)
+      await phone.close()
+      await phone.open(true)
+      pass(MINUTE)
+      await phone.edit()
+      pass(MINUTE)
+      await phone.close()
+      // Later, without a connection, the laptop does the same as the phone first did.
+      await laptop.open(false)
+      pass(MINUTE)
+      await laptop[change]()
+      pass(MINUTE)
+      await laptop.close()
+      const sameAsPhone = gate.snapshots.find((s) => s.deviceId === phone.meta.deviceId && s.edit === world.newest)
+      expect(sameAsPhone, change).toBeDefined()
+      await laptop.open(true)
+      await laptop.close()
+      expect(gate.inOrder()[0]?.edit, change).toBe(world.newest)
+      await phone.open(true)
+      expect(phone.data?.edit, change).toBe(world.newest)
+      expect(world.violations).toEqual([])
+    }
   })
 
   it('an edit that lost a conflict stays in the history, whatever an app uploads by itself afterwards', async () => {

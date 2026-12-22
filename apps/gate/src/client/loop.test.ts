@@ -1351,6 +1351,18 @@ describe('whose write it is', () => {
     expect(t.meta).toMatchObject({ baseVersion: 10, changedAt: null })
   })
 
+  it('a later change made with the clock set back is not taken for the one sent at the floor above the base', async () => {
+    // The clock was an hour behind, and was corrected while offline. The first change was sent while leaving, dated
+    // above the base (the answer was lost); the second one, still before the correction, has an earlier time than that.
+    const t = setup({ now: T, meta: { ...synced, changedAt: T - 3_000 } })
+    t.neverUsed()
+    t.setContent('second')
+    const first = info({ id: 6, createdAt: T - 999, checksum: 'sum-first', baseVersion: 5 })
+    await t.loop.start({ ...stateOf(first), history: [first, own] })
+    expect(t.uploads).toMatchObject([{ checksum: 'sum-second', edited: true }])
+    expect(t.sentAt).toEqual([T - 998])
+  })
+
   it('a change sent while leaving, whose answer was lost, gives way to the base chosen again later (D-70)', async () => {
     const t = setup({ now: T, meta: { ...synced, changedAt: T - 600 } })
     t.neverUsed()

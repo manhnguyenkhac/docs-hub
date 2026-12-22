@@ -1,5 +1,6 @@
 import { mayHaveCommitted, PublishError, type PublishProgress, siteProblemMessage } from '@docs-hub/shared'
 import { ApiError } from './api'
+import { NOT_SENT_TEXT, NotSent } from './api-access'
 
 // Vietnamese text for everything that can stop a publish or a metadata change (codes in packages/shared publish.ts).
 
@@ -28,11 +29,14 @@ const MESSAGES: Record<string, string> = {
   unauthorized: 'Phiên đăng nhập đã hết hạn. Đăng nhập lại ở tab khác rồi quay lại đây bấm thử lại.',
   commit_unknown:
     'Mất kết nối hoặc GitHub gặp lỗi đúng lúc tạo phiên bản nên chưa rõ đã đăng xong hay chưa. Xem lại danh mục trước khi thử lại.',
+  not_sent: NOT_SENT_TEXT,
 }
 
 /** The API error code of a failed call; `network` when there was no answer. */
 export function errorCode(error: unknown): string {
   if (error instanceof PublishError || error instanceof ApiError) return error.code
+  // The device had no network, so nothing left it.
+  if (error instanceof NotSent) return 'not_sent'
   // The File API rejects when a picked file changed or is gone.
   if (error instanceof DOMException) return 'unreadable_file'
   return error instanceof TypeError ? 'network' : 'unknown'
@@ -56,5 +60,7 @@ export function failureMessage(error: unknown): string {
 
 /** Like errorCode, but an answer lost while the commit was being made leaves the result open. */
 export function publishErrorCode(error: unknown, phase: PublishProgress['phase']): string {
-  return phase === 'commit' && mayHaveCommitted(error) ? 'commit_unknown' : errorCode(error)
+  return phase === 'commit' && !(error instanceof NotSent) && mayHaveCommitted(error)
+    ? 'commit_unknown'
+    : errorCode(error)
 }

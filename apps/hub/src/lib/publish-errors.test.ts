@@ -1,7 +1,9 @@
 import { PublishError } from '@docs-hub/shared'
 import { expect, it } from 'vitest'
 import { ApiError } from './api'
+import { NotSent } from './api-access'
 import { errorCode, errorMessage, failureMessage, publishErrorCode } from './publish-errors'
+import { restoreErrorMessage, restoreUnclear } from './versions/errors'
 
 it('has Vietnamese text for every code of the publish and metadata API', () => {
   // packages/shared: publish.ts, versions.ts and the codes publishPage makes itself.
@@ -43,4 +45,14 @@ it('does not claim that nothing happened when the answer to the commit got lost'
   expect(publishErrorCode(new PublishError('github_error', 502), 'commit')).toBe('commit_unknown')
   expect(publishErrorCode(new PublishError('github_error', 502), 'upload')).toBe('github_error')
   expect(publishErrorCode(new PublishError('head_moved', 409), 'commit')).toBe('head_moved')
+})
+
+it('says that nothing was sent when the device had no network, in every phase', () => {
+  const offline = new NotSent()
+  expect(errorCode(offline)).toBe('not_sent')
+  expect(publishErrorCode(offline, 'commit')).toBe('not_sent')
+  expect(failureMessage(offline)).toBe('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  expect(restoreErrorMessage(offline)).toBe('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  expect(restoreUnclear(offline)).toBe(false)
+  expect(restoreUnclear(new TypeError('Failed to fetch'))).toBe(true)
 })

@@ -714,6 +714,58 @@ test.describe('restore', () => {
     expect(bodies.map((body) => body.customerChange)).toEqual([undefined, 'transfer', 'rename'])
   })
 
+  test('sends nothing without a network and says so', async ({ page, context }) => {
+    await mockApi(page)
+    let called = false
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      called = true
+      return route.fulfill({ json: { commit: V4 } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await context.setOffline(true)
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page).getByRole('alert')).toHaveText(
+      'Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.',
+    )
+    expect(called).toBe(false)
+    await context.setOffline(false)
+  })
+
+  test('closes while the restore runs, which goes on and says how it ended', async ({ page }) => {
+    await mockApi(page)
+    let answer: (() => Promise<void>) | undefined
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      answer = () => route.fulfill({ status: 409, json: { error: { code: 'head_moved', message: 'x' } } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    const close = confirm(page).getByRole('button', { name: 'Đóng' })
+    await expect(close).toBeEnabled()
+    await expect(confirm(page).getByRole('status')).toHaveText(
+      'Đóng hộp thoại không dừng việc đang làm; kết quả sẽ hiện trên màn hình.',
+    )
+    await close.click()
+    await expect(confirm(page)).toBeHidden()
+    // One restore at a time, and the row says which one runs.
+    await expect(
+      rows(page)
+        .nth(1)
+        .getByRole('button', { name: /^Đang khôi phục: / }),
+    ).toBeDisabled()
+    await expect(restoreButton(page, 2)).toBeDisabled()
+
+    await expect.poll(() => answer !== undefined).toBe(true)
+    await answer?.()
+    const failed = history(page).getByRole('alert').filter({ hasText: 'chưa khôi phục' })
+    await expect(failed).toHaveText(
+      'Repo nội dung vừa có thay đổi khác nên chưa khôi phục. Xem lại danh sách phiên bản rồi thử lại.',
+    )
+    await expect(page.locator(':focus')).toContainText('chưa khôi phục')
+    await expect(restoreButton(page, 2)).toBeEnabled()
+  })
+
   test('does nothing when cancelled, and gives the focus back', async ({ page }) => {
     await mockApi(page)
     let called = false

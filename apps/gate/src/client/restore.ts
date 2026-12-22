@@ -18,6 +18,11 @@ export const OPEN_WITHOUT_SYNC = '2'
 /** That has happened. What the owner changed there is in the same storage as the unfinished restore. */
 export const OPENED_WITHOUT_SYNC = '3'
 
+/** After a restore: another tab may have given up on it meanwhile, and that choice stays for the page load it is for. */
+export function clearRestoreFlag(storage: Storage): void {
+  if (storage.getItem(RESTORE_FLAG) === RESTORE_PENDING) storage.removeItem(RESTORE_FLAG)
+}
+
 /**
  * Keeps a snapshot from being read while a restore writes, across tabs. The browser frees the lock when a tab goes
  * away; what a killed restore leaves behind is covered by the pending restore record.

@@ -986,6 +986,49 @@ for (const [name, lose] of [
   })
 }
 
+test('sends nothing without a network and says so, also when it goes away after the files', async ({
+  page,
+  context,
+}) => {
+  const sent = await mockApi(page, {
+    // The device says it lost the network while the file goes up: only what it says matters here.
+    onBlob: async () => {
+      await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }))
+      return false
+    },
+  })
+  await page.goto('/publish')
+  await paste(page, HTML)
+  await fillRequired(page)
+  await context.setOffline(true)
+  await publishButton(page).click()
+  const alert = page.getByRole('alert').filter({ hasText: 'chưa gửi' })
+  await expect(alert).toHaveText('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  expect(sent).toEqual({ blobs: [], commits: [] })
+
+  await context.setOffline(false)
+  await page.getByRole('button', { name: 'Thử lại' }).click()
+  await expect.poll(() => sent.blobs.length).toBe(1)
+  await expect(alert).toHaveText('Không có kết nối mạng, chưa gửi gì. Kiểm tra mạng rồi thử lại.')
+  expect(sent.commits).toEqual([])
+})
+
+test('does not leave the hub to open a new page without a network', async ({ page, context }) => {
+  await mockApi(page)
+  const deploy = await mockDeploy(page)
+  deploy.status = 'live'
+  const result = await publishPasted(page)
+  const open = result.getByRole('link', { name: 'Mở trang' })
+  await expect(open).toBeVisible()
+  await context.setOffline(true)
+  await open.click()
+  await expect(result.getByRole('alert')).toHaveText(
+    'Không có kết nối mạng nên chưa mở được trang: mở trang cần có mạng.',
+  )
+  await expect(page).toHaveURL(/\/publish$/)
+  await context.setOffline(false)
+})
+
 test('stops waiting for a new page that does not reach the catalog', async ({ page }) => {
   await page.clock.install()
   await mockApi(page)

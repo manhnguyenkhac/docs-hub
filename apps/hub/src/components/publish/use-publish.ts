@@ -6,6 +6,7 @@ import {
   publishPage,
 } from '@docs-hub/shared'
 import { useEffect, useRef, useState } from 'react'
+import { isOffline, NotSent, whenOnline } from '@/lib/api-access'
 import { hubFetch } from '@/lib/api-publish'
 import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-errors'
 
@@ -76,20 +77,27 @@ export function usePublish(onDone: (job: PublishJob, commit: string, accessReset
     report(progress)
     let accessReset: AccessReset | undefined
     try {
-      const commit = await publishPage({
-        ...job,
-        hub: hubFetch(signal),
-        signal,
-        onProgress: report,
-        onCommitted: (answer) => {
-          accessReset = answer.accessReset
-        },
-        sleep: async (ms) => {
-          await pause(ms, signal)
-          const { waiting: _, ...rest } = progress
-          report(rest)
-        },
-      })
+      // Without a network nothing is sent, so the screen can say so instead of "not known".
+      const commit = await whenOnline(() =>
+        publishPage({
+          ...job,
+          hub: hubFetch(signal),
+          signal,
+          onProgress: report,
+          // The files went up, then the network went away: the commit is not sent either.
+          beforeCommit: async () => {
+            if (isOffline()) throw new NotSent()
+          },
+          onCommitted: (answer) => {
+            accessReset = answer.accessReset
+          },
+          sleep: async (ms) => {
+            await pause(ms, signal)
+            const { waiting: _, ...rest } = progress
+            report(rest)
+          },
+        }),
+      )
       setState({ status: 'done' })
       onDone(job, commit, accessReset)
     } catch (error) {

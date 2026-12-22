@@ -95,10 +95,14 @@ export function decide(
   // later time than the change's means that the hub made an older upload the latest again.
   const delivered =
     changedAt === null ? undefined : history.find((s) => s.deviceId === deviceId && s.createdAt === changedAt)
-  // Sent: the same bytes from the base on, or dated at the change or later. The same bytes from before the base are an
-  // earlier state that the owner went back to: a change that nobody has yet.
+  // Sent: the base itself, or sent from here since, or dated at the change or later (a change always comes after its
+  // base, also with a clock set back). The same bytes from before the base, or from another device, are an earlier state
+  // that the owner went back to: a change that nobody has yet.
+  const changed = changedAt === null ? null : Math.max(changedAt, baseCreatedAt + 1)
   const isSent = same.some(
-    (s) => (baseVersion !== null && s.id >= baseVersion) || (changedAt !== null && s.createdAt >= changedAt),
+    (s) =>
+      (baseVersion !== null && (s.id === baseVersion || (s.deviceId === deviceId && s.id > baseVersion))) ||
+      (changed !== null && s.createdAt >= changed),
   )
   const unsent = changedAt !== null && !delivered && !isSent
   if (unsent && changedAt > latest.createdAt && !cannotBeat(meta, latest)) return { type: 'push' }
@@ -108,7 +112,8 @@ export function decide(
   if (isOwners && baseVersion !== null && isRewrite(baseCreatedAt, latest.createdAt)) return { type: 'push' }
 
   const nothingToLose = local.disposable || (local.empty && changedAt === null)
-  const archive = same.length === 0 && !nothingToLose
+  // Also when the same bytes are in the history: that row may be the next one pruned.
+  const archive = (unsent || same.length === 0) && !nothingToLose
   // Still what this device last sent or fetched: nobody changed it here, the history has only outgrown it.
   const untouched = local.checksum === lastPushed?.checksum
   const unexplained = archive && !untouched && (baseVersion === null || !local.wroteWhileOpening)

@@ -3,7 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SnapshotPayload } from '../sync-protocol'
 import { MAX_RESTORE_TRIES, newSyncMeta, type PendingRestore, type SyncMeta, UNKNOWN_DATA } from './meta'
 import { preparePayload } from './payload'
-import { finishPendingRestore, withStorageLock } from './restore'
+import {
+  clearRestoreFlag,
+  finishPendingRestore,
+  OPEN_WITHOUT_SYNC,
+  OPENED_WITHOUT_SYNC,
+  RESTORE_FLAG,
+  RESTORE_PENDING,
+  withStorageLock,
+} from './restore'
 
 const payloadOf = (note: string): SnapshotPayload => ({ v: 1, localStorage: [['ghi-chu', note]], indexedDB: [] })
 
@@ -142,6 +150,24 @@ describe('finishPendingRestore', () => {
     const t = await setup({ reset: 9 })
     expect(await finishPendingRestore(t.store, t.storage)).toBe(0)
     expect(t.finished).toEqual([{ ...UNKNOWN_DATA, reset: 9 }])
+  })
+})
+
+describe('clearRestoreFlag', () => {
+  it('removes the flag of a restore, never the choice of another tab to open the page without sync', () => {
+    for (const [value, left] of [
+      [RESTORE_PENDING, null],
+      [OPEN_WITHOUT_SYNC, OPEN_WITHOUT_SYNC],
+      [OPENED_WITHOUT_SYNC, OPENED_WITHOUT_SYNC],
+    ]) {
+      const items = new Map([[RESTORE_FLAG, value]])
+      const storage = {
+        getItem: (key: string) => items.get(key) ?? null,
+        removeItem: (key: string) => items.delete(key),
+      } as unknown as Storage
+      clearRestoreFlag(storage)
+      expect(items.get(RESTORE_FLAG) ?? null).toBe(left)
+    }
   })
 })
 

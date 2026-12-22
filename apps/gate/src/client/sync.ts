@@ -20,6 +20,7 @@ import { createMetaStore, UNKNOWN_DATA } from './meta'
 import { createNotices, isNotice, showRestoreScreen } from './notice'
 import { joinChunks, NOTHING, parsePayload, preparePayload, serializePayload, sha256Hex } from './payload'
 import {
+  clearRestoreFlag,
   dropRestore,
   finishPendingRestore,
   OPEN_WITHOUT_SYNC,
@@ -327,7 +328,7 @@ async function restoreThenReload(win: Window, extraExclude: SyncExclude): Promis
       }),
     )
     if (tries) setMark(win, String(tries))
-    win.localStorage.removeItem(RESTORE_FLAG)
+    clearRestoreFlag(win.localStorage)
     win.location.reload()
   } catch (error) {
     clearTimeout(slow)

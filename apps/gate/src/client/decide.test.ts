@@ -41,8 +41,9 @@ function run(snapshots: SyncSnapshotInfo[], from: Partial<SyncMeta>, local: Part
   const own = findUnconfirmed(latest, history, meta)
   if (own) {
     const { id, checksum, createdAt } = own
+    const covered = createdAt > meta.baseCreatedAt + 1 ? createdAt : 0
     Object.assign(meta, { lastPushed: { checksum, id }, baseVersion: id, baseCreatedAt: createdAt })
-    if ((meta.changedAt ?? 0) <= createdAt) meta.changedAt = null
+    if ((meta.changedAt ?? 0) <= covered) meta.changedAt = null
   }
   return decide(latest, history, meta, {
     checksum: 'sum-local',
@@ -216,11 +217,34 @@ describe('decide when a page opens', () => {
     // what it had added: the same bytes as 1, but newer than 3.
     const history = [snapshot(1, 100, ME, null), snapshot(2, 200, ME, 1), snapshot(3, 300, OTHER, 2)]
     expect(run(history, { ...basedOn(2, 200), changedAt: 400 }, { checksum: 'sum-1' })).toEqual(push)
-    // Older than 3: it loses, and is in the history already, as 1.
-    expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-1' })).toEqual(restore(false, true))
+    // Older than 3: it loses. 1 is in the history, but may be the next one pruned: it is sent again, and kept.
+    expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-1' })).toEqual(restore(true, true))
     // The same as what this device is based on, or as something newer than the change: nothing to send.
     expect(run(history, { ...basedOn(2, 200), changedAt: 400 }, { checksum: 'sum-2' })).toEqual(restore(false, false))
     expect(run(history, { ...basedOn(2, 200), changedAt: 250 }, { checksum: 'sum-3' })).toEqual(push)
+  })
+
+  it('the same data as a snapshot of another device is not sent by this one', () => {
+    // 5: this device's base; 6: the other device deleted everything; 7: and added something. This device, offline,
+    // deleted everything later than 7: the same bytes as 6, which this device never sent.
+    const history = [snapshot(5, 500, ME, null), snapshot(6, 600, OTHER, 5), snapshot(7, 700, OTHER, 6)]
+    for (const empty of [true, false]) {
+      expect(run(history, { ...basedOn(5, 500), changedAt: 800 }, { checksum: 'sum-6', empty })).toEqual(push)
+      expect(run(history, { ...basedOn(5, 500), changedAt: 650 }, { checksum: 'sum-6', empty })).toEqual(
+        restore(true, true),
+      )
+    }
+    // The base itself, or sent from here after it (its answer was lost, and 7 was made without it): nothing new.
+    expect(run(history, { ...basedOn(5, 500), changedAt: 800 }, { checksum: 'sum-5' })).toEqual(restore(false, false))
+    const lost = [snapshot(5, 500, ME, null), snapshot(6, 600, ME, 5), snapshot(7, 700, OTHER, 5)]
+    expect(run(lost, { ...basedOn(5, 500), changedAt: 800 }, { checksum: 'sum-6' })).toEqual(restore(false, false))
+  })
+
+  it('a change made with the clock set back is still later than its base, also when compared with an older twin', () => {
+    // 1 and 2 were sent from here; 3 came from the other device. The clock was set back, and corrected while offline:
+    // the owner went back to the data of 1, dated before 1 itself.
+    const history = [snapshot(1, 100, ME, null), snapshot(2, 200, ME, 1), snapshot(3, 300, OTHER, 2)]
+    expect(run(history, { ...basedOn(2, 200), changedAt: 90 }, { checksum: 'sum-1' })).toEqual(restore(true, true))
   })
 
   describe('a device that began without data', () => {

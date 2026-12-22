@@ -1,23 +1,17 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog'
-import {
-  type CustomerChange,
-  type CustomerNames,
-  formatDateTime,
-  mayHaveCommitted,
-  type PageVersion,
-} from '@docs-hub/shared'
+import { type CustomerChange, type CustomerNames, formatDateTime, type PageVersion } from '@docs-hub/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { CustomerChoice } from '@/components/publish/customer-choice'
 import { Button } from '@/components/ui/button'
 import { ApiError, pagesQuery } from '@/lib/api'
-import { accessQuery } from '@/lib/api-access'
+import { accessQuery, whenOnline } from '@/lib/api-access'
 import { snapshotsQuery } from '@/lib/api-snapshots'
-import { restoreVersion, versionsQuery } from '@/lib/api-versions'
+import { restoreKey, restoreVersion, versionsQuery } from '@/lib/api-versions'
 import { accessResetText, unclearChangeText } from '@/lib/customer-outcome'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
-import { restoreErrorMessage } from '@/lib/versions/errors'
+import { restoreErrorMessage, restoreUnclear } from '@/lib/versions/errors'
 import { versionName } from '@/lib/versions/labels'
 import { useSessionEnd } from '@/lib/versions/use-session-end'
 
@@ -50,8 +44,11 @@ export function RestoreDialog({
   const [unclear, setUnclear] = useState<CustomerChange | null>(null)
   const choice = useRef<HTMLDivElement>(null)
   const restore = useMutation({
+    mutationKey: restoreKey(slug),
     // The answer goes with the names it was given for: the hub asks again when it finds others.
-    mutationFn: (sent: CustomerChange | null) => restoreVersion(slug, version.commit, sent, sent && customer),
+    // Without a network nothing is sent, so the screen can say so instead of "not known".
+    mutationFn: (sent: CustomerChange | null) =>
+      whenOnline(() => restoreVersion(slug, version.commit, sent, sent && customer)),
     // A new version means that no earlier attempt went through: it would have been "already current".
     onSuccess: ({ commit, accessReset }) => {
       onRestored(commit, accessReset ? accessResetText(accessReset, gone) : null)
@@ -62,7 +59,7 @@ export function RestoreDialog({
         setCustomer(error.customer)
       }
       // The first one: if it went through, the next ones found the content restored already.
-      if (mayHaveCommitted(error) && sent) setUnclear((first) => first ?? sent)
+      if (restoreUnclear(error) && sent) setUnclear((first) => first ?? sent)
     },
     // After an error too: most of them mean that the list on the screen is out of date.
     onSettled: () => {
@@ -89,8 +86,8 @@ export function RestoreDialog({
     onClose()
   }
   const close = () => {
-    // The dialog waits for an answer: closing it must not look like the restore was cancelled.
-    if (restore.isPending) return
+    // Closing never stops a restore on its way: its outcome shows next to the list (ConfirmDialog does the same).
+    if (restore.isPending) return onClose()
     finish()
   }
   const submit = () => {
@@ -105,76 +102,88 @@ export function RestoreDialog({
   // An unclear attempt, or one that finds the content restored already, says which answer the hub may have used.
   const earlier =
     unclear &&
-    (mayHaveCommitted(restore.error) || (restore.error instanceof ApiError && restore.error.code === 'already_current'))
+    (restoreUnclear(restore.error) || (restore.error instanceof ApiError && restore.error.code === 'already_current'))
       ? unclearChangeText(unclear, answer, gone, false)
       : ''
+  const failure =
+    restore.isError && !(asked && asking) ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}` : null
+  /** A failure that came after the dialog was closed, shown below the list and focused like a success. */
+  const failedLater = open ? null : failure
+  const failed = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (failedLater) failed.current?.focus()
+  }, [failedLater])
 
   return (
-    <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
-      <AlertDialog.Portal>
-        <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
-        <AlertDialog.Popup className="-translate-y-1/2 fixed inset-x-4 top-1/2 z-50 mx-auto max-h-[85dvh] max-w-md overflow-y-auto rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-lg outline-none">
-          <AlertDialog.Title className="font-semibold text-lg">Khôi phục phiên bản này?</AlertDialog.Title>
-          <p className="mt-2 rounded-lg bg-muted p-3 text-sm [overflow-wrap:anywhere]">
-            <span className="block font-medium">{versionName(slug, version)}</span>
-            <span className="text-muted-foreground">{formatDateTime(version.createdAt)}</span>
-          </p>
-          <AlertDialog.Description
-            render={<div />}
-            className="mt-3 flex flex-col gap-2 text-muted-foreground text-sm leading-relaxed"
-          >
-            <p>
-              Một phiên bản mới được tạo với nội dung của bản này, gồm mọi file và cả thông tin mô tả. Các phiên bản
-              hiện có vẫn còn nguyên trong lịch sử, không mất gì.
+    <>
+      <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
+          <AlertDialog.Popup className="-translate-y-1/2 fixed inset-x-4 top-1/2 z-50 mx-auto max-h-[85dvh] max-w-md overflow-y-auto rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-lg outline-none">
+            <AlertDialog.Title className="font-semibold text-lg">Khôi phục phiên bản này?</AlertDialog.Title>
+            <p className="mt-2 rounded-lg bg-muted p-3 text-sm [overflow-wrap:anywhere]">
+              <span className="block font-medium">{versionName(slug, version)}</span>
+              <span className="text-muted-foreground">{formatDateTime(version.createdAt)}</span>
             </p>
-            {gone ? (
-              <p>
-                Trang đang ở trạng thái Đã gỡ và vẫn như vậy sau khi khôi phục: chưa ai mở được cho tới khi bạn đặt
-                trang trở lại trong mục Quyền truy cập.
-              </p>
-            ) : (
-              <>
-                {!asking && <p>Nếu bản này ghi một khách hàng khác, bạn sẽ được hỏi trước khi khôi phục.</p>}
-                <p>Phiên bản mới được đưa lên mạng sau vài phút. Trong lúc chờ, bản đang chạy vẫn mở được.</p>
-              </>
-            )}
-          </AlertDialog.Description>
-          {customer && (
-            <div className="mt-4">
-              <CustomerChoice
-                ref={choice}
-                names={customer}
-                value={answer}
-                onChange={(change) => {
-                  setAnswer(change)
-                  setMissing(false)
-                }}
-                gone={gone}
-                missing={missing}
-                disabled={restore.isPending}
-              />
-            </div>
-          )}
-          <ErrorAlert
-            message={
-              restore.isError && !(asked && asking)
-                ? `${restoreErrorMessage(restore.error)}${earlier && ` ${earlier}`}`
-                : null
-            }
-            className="mt-3 empty:mt-0"
-          />
-          <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <AlertDialog.Close
-              render={<Button variant="outline" className="min-h-11 px-5" disabled={restore.isPending} />}
+            <AlertDialog.Description
+              render={<div />}
+              className="mt-3 flex flex-col gap-2 text-muted-foreground text-sm leading-relaxed"
             >
-              Huỷ
-            </AlertDialog.Close>
-            <Button className="min-h-11 px-5" disabled={restore.isPending} onClick={submit}>
-              {restore.isPending ? 'Đang khôi phục…' : 'Khôi phục'}
-            </Button>
-          </div>
-        </AlertDialog.Popup>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
+              <p>
+                Một phiên bản mới được tạo với nội dung của bản này, gồm mọi file và cả thông tin mô tả. Các phiên bản
+                hiện có vẫn còn nguyên trong lịch sử, không mất gì.
+              </p>
+              {gone ? (
+                <p>
+                  Trang đang ở trạng thái Đã gỡ và vẫn như vậy sau khi khôi phục: chưa ai mở được cho tới khi bạn đặt
+                  trang trở lại trong mục Quyền truy cập.
+                </p>
+              ) : (
+                <>
+                  {!asking && <p>Nếu bản này ghi một khách hàng khác, bạn sẽ được hỏi trước khi khôi phục.</p>}
+                  <p>Phiên bản mới được đưa lên mạng sau vài phút. Trong lúc chờ, bản đang chạy vẫn mở được.</p>
+                </>
+              )}
+            </AlertDialog.Description>
+            {customer && (
+              <div className="mt-4">
+                <CustomerChoice
+                  ref={choice}
+                  names={customer}
+                  value={answer}
+                  onChange={(change) => {
+                    setAnswer(change)
+                    setMissing(false)
+                  }}
+                  gone={gone}
+                  missing={missing}
+                  disabled={restore.isPending}
+                />
+              </div>
+            )}
+            <ErrorAlert message={failure} className="mt-3 empty:mt-0" />
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <AlertDialog.Close render={<Button variant="outline" className="min-h-11 px-5" />}>
+                {restore.isPending ? 'Đóng' : 'Huỷ'}
+              </AlertDialog.Close>
+              <Button className="min-h-11 px-5" disabled={restore.isPending} onClick={submit}>
+                {restore.isPending ? 'Đang khôi phục…' : 'Khôi phục'}
+              </Button>
+            </div>
+            <p role="status" className="mt-3 text-muted-foreground text-sm empty:sr-only">
+              {restore.isPending && 'Đóng hộp thoại không dừng việc đang làm; kết quả sẽ hiện trên màn hình.'}
+            </p>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+      {/* The dialog was closed before the answer came. */}
+      <div
+        ref={failed}
+        tabIndex={-1}
+        className="rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+      >
+        <ErrorAlert message={failedLater} className="mt-3 empty:mt-0" />
+      </div>
+    </>
   )
 }

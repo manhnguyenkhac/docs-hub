@@ -4,9 +4,11 @@ import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { CircleAlert, CircleCheck, ExternalLink, LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { ErrorAlert } from '@/components/error-alert'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
 import { accessResetText } from '@/lib/customer-outcome'
+import { useOpenGuard } from '@/lib/open-guard'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
 import { type DeployProgress, useDeployProgress } from '@/lib/versions/use-followed-versions'
 import { Notice } from './notice'
@@ -49,6 +51,8 @@ export function PublishResult({
   const gone = pages.data?.pages.find((page) => page.slug === slug)?.visibility === 'gone'
   const progress = useDeployProgress(slug, gone ? null : commit)
   const open = progress === 'live' || progress === 'replaced'
+  // Without a network the link would leave the hub for the browser's error page.
+  const opener = useOpenGuard()
 
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => heading.current?.focus(), [])
@@ -105,12 +109,13 @@ export function PublishResult({
         </Button>
         {/* Last, so that the buttons above do not move under a finger when it appears. */}
         {open && (
-          <a href={`/go/${slug}`} className={cn(buttonVariants(), 'min-h-11 px-5')}>
+          <a href={`/go/${slug}`} className={cn(buttonVariants(), 'min-h-11 px-5')} onClick={opener.guard}>
             <ExternalLink aria-hidden="true" />
             Mở trang
           </a>
         )}
       </div>
+      <ErrorAlert message={opener.message} className="mt-3 empty:mt-0" />
     </section>
   )
 }
