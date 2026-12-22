@@ -53,6 +53,10 @@ interface Hub {
   calls: [method: string, path: string, body: unknown][]
   /** The next change fails with this status and error code. */
   failNext?: { status: number; code: string }
+  /** The next change is made, but its answer is lost on the way. */
+  loseNext?: boolean
+  /** The answer to the next change waits for this. */
+  holdNext?: Promise<void>
 }
 
 const PASSWORD = 'abcd-efgh-2345'
@@ -91,16 +95,24 @@ async function openPage(page: Page, access: Partial<Access> = {}): Promise<Hub> 
   await page.route('**/api/pages', (route) =>
     route.fulfill({ json: { pages: [{ ...ENTRY, visibility: hub.access.visibility }] } }),
   )
-  const answer = (route: Route) => {
+  const answer = async (route: Route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice(base.length)
     if (request.method() === 'GET') return route.fulfill({ json: { slug: ENTRY.slug, ...hub.access } })
     const body = request.postDataJSON() as Record<string, unknown>
     hub.calls.push([request.method(), path, body])
+    const hold = hub.holdNext
+    hub.holdNext = undefined
+    await hold
     const failure = hub.failNext
     hub.failNext = undefined
     if (failure) return route.fulfill({ status: failure.status, json: { error: { code: failure.code } } })
-    return route.fulfill({ json: change(hub, request.method(), path, body) })
+    const result = change(hub, request.method(), path, body)
+    if (hub.loseNext) {
+      hub.loseNext = false
+      return route.abort('connectionreset')
+    }
+    return route.fulfill({ json: result })
   }
   for (const path of ['access', 'access/password', 'links', 'links/*', 'take-down', 'put-back']) {
     await page.route(`**${base}/${path}`, answer)
@@ -129,6 +141,7 @@ async function expectNoSidewaysScroll(page: Page): Promise<void> {
 
 test('shows the current level and changes it', async ({ page }) => {
   const hub = await openPage(page)
+  await expect(page).toHaveTitle('Cài đặt máy chủ · docs-hub')
   await expect(level(page)).toHaveText('Mức truy cập: Riêng tư')
   await expect(section(page).getByText('Chỉ bạn xem được, sau khi đăng nhập docs-hub.').first()).toBeVisible()
 
@@ -152,10 +165,33 @@ test('shows the current level and changes it', async ({ page }) => {
   await expect(section(page).getByRole('heading', { name: 'Link chia sẻ' })).toBeVisible()
   await expect(section(page).getByText('Không có link nào còn hạn.')).toBeVisible()
   expect(hub.calls).toEqual([['PUT', '/access', { visibility: 'link' }]])
+  // The disclosure closed over the pressed button: the focus is on its summary, not lost.
+  await expect(section(page).locator('summary').filter({ hasText: 'Đổi mức truy cập' })).toBeFocused()
 
   // The catalog card carries the new level.
   await page.getByRole('link', { name: 'Danh mục' }).click()
   await expect(page.getByRole('listitem').filter({ hasText: ENTRY.title })).toContainText('Link chia sẻ')
+  await expect(page).toHaveTitle('docs-hub')
+})
+
+test('keeps what was loaded when the catalog cannot be read again, and says so', async ({ page }) => {
+  await openPage(page)
+  // No answer: the page screen goes on with the catalog saved on this device, and says so.
+  await page.route('**/api/pages', (route) => route.abort('internetdisconnected'))
+  await chooseLevel(page, 'Link chia sẻ')
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Đang xem bản đã lưu lúc' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: ENTRY.title })).toBeVisible()
+
+  // The hub fails: the catalog loaded before stays, marked as possibly old.
+  await page.route('**/api/pages', (route) =>
+    route.fulfill({ status: 500, json: { error: { code: 'internal_error' } } }),
+  )
+  await page.getByRole('link', { name: 'Danh mục' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'danh mục' })).toHaveText(
+    'Không làm mới được danh mục. Danh sách dưới đây có thể đã cũ.',
+  )
+  await expect(page.getByRole('listitem').filter({ hasText: ENTRY.title })).toBeVisible()
 })
 
 test('makes a page public only after a confirmation', async ({ page }) => {
@@ -173,7 +209,10 @@ test('makes a page public only after a confirmation', async ({ page }) => {
   await section(page).getByRole('button', { name: 'Áp dụng' }).click()
   hub.failNext = { status: 500, code: 'internal_error' }
   await dialog.getByRole('button', { name: 'Để công khai' }).click()
-  await expect(dialog.getByRole('alert')).toHaveText('Không đổi được mức truy cập. Vui lòng thử lại.')
+  // The hub failed while changing: the level read again is still the old one, but nobody can say it was not changed.
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ mức truy cập đã đổi chưa. Lúc kiểm tra lại, hub chưa có thay đổi này nên bạn có thể thử lại.',
+  )
   await dialog.getByRole('button', { name: 'Để công khai' }).click()
   await expect(dialog).toBeHidden()
   await expect(level(page)).toHaveText('Mức truy cập: Công khai')
@@ -200,6 +239,7 @@ test('generates a password, shows it once and copies it', async ({ page, context
 
   await result.getByRole('button', { name: 'Đã lưu, ẩn đi' }).click()
   await expect(page.getByText(PASSWORD)).toHaveCount(0)
+  await expect(page.locator(':focus')).toContainText('Đổi mật khẩu')
   await page.reload()
   await expect(section(page).getByRole('heading', { name: 'Đổi mật khẩu' })).toBeVisible()
   await expect(page.getByText(PASSWORD)).toHaveCount(0)
@@ -254,6 +294,7 @@ test('creates a share link, shows its address once and opens the share sheet', a
   await result.getByRole('button', { name: 'Đã lưu, ẩn đi' }).click()
   await expect(page.getByText(SHARE_URL)).toHaveCount(0)
   await expect(section(page).getByRole('button', { name: 'Tạo link' })).toBeVisible()
+  await expect(page.locator(':focus')).toContainText('Gửi cho ai (tuỳ chọn)')
 })
 
 test('lists links by state and revokes one after a confirmation', async ({ page }) => {
@@ -288,6 +329,7 @@ test('lists links by state and revokes one after a confirmation', async ({ page 
   await active.getByRole('button', { name: 'Thu hồi Khách A' }).click()
   await dialog.getByRole('button', { name: 'Thu hồi', exact: true }).click()
   await expect(section(page).getByText('Không có link nào còn hạn.')).toBeVisible()
+  await expect(page.locator(':focus')).toHaveText('Không có link nào còn hạn.')
   await expect(ended.getByRole('listitem')).toHaveCount(3)
   await expect(section(page).getByRole('status').filter({ hasText: 'Đã thu hồi Khách A.' })).toHaveCount(1)
   expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['DELETE /links/3'])
@@ -346,9 +388,11 @@ test('takes a page down after explaining the effect, and puts it back', async ({
   await expect(level(page)).toHaveText('Mức truy cập: Đã gỡ')
   await expect(section(page).getByText('Trang đã được gỡ')).toBeVisible()
   await expect(section(page).getByText('Đổi mức truy cập')).toHaveCount(0)
+  await expect(page.locator(':focus')).toContainText('Trang đã được gỡ')
 
   await section(page).getByRole('button', { name: 'Đặt trang trở lại' }).click()
   await expect(level(page)).toHaveText('Mức truy cập: Riêng tư')
+  await expect(page.locator(':focus')).toContainText('Đổi mức truy cập')
   expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['POST /take-down', 'POST /put-back'])
 })
 
@@ -369,7 +413,88 @@ test('explains an error and keeps what the owner typed', async ({ page }) => {
   await expect(section(page).getByText('Phiên đăng nhập đã hết hạn. Tải lại trang để đăng nhập lại.')).toBeVisible()
   await page.route('**/api/pages/cai-dat/links', (route) => route.abort('internetdisconnected'))
   await create.click()
-  await expect(section(page).getByText('Không có kết nối mạng. Kiểm tra mạng rồi thử lại.')).toBeVisible()
+  // No answer: the link may exist. The list read again has none, which is what the hub has now.
+  await expect(section(page).getByRole('alert').filter({ hasText: 'không rõ' })).toHaveText(
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ link đã được tạo chưa. Lúc kiểm tra lại, hub chưa có thay đổi này nên bạn có thể thử lại.',
+  )
+  await expect(label).toHaveValue('Khách A')
+})
+
+test('a change whose answer was lost shows what the hub has now and never claims it failed', async ({ page }) => {
+  const hub = await openPage(page)
+  await chooseLevel(page, 'Link chia sẻ')
+  hub.loseNext = true
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  await expect(level(page)).toHaveText('Mức truy cập: Link chia sẻ')
+  await expect(section(page).getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(0)
+  await expect(section(page).locator('summary').filter({ hasText: 'Đổi mức truy cập' })).toBeFocused()
+
+  hub.loseNext = true
+  await section(page).getByRole('button', { name: 'Gỡ trang' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Gỡ trang' }).click()
+  await expect(level(page)).toHaveText('Mức truy cập: Đã gỡ')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.locator(':focus')).toContainText('Trang đã được gỡ')
+  expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['PUT /access', 'POST /take-down'])
+})
+
+test('a link made while its answer was lost is named, so that it can be revoked', async ({ page }) => {
+  const hub = await openPage(page, { visibility: 'link', links: [link(1, 'Khách cũ')] })
+  await section(page).getByRole('textbox', { name: 'Gửi cho ai (tuỳ chọn)' }).fill('Khách A')
+  hub.loseNext = true
+  await section(page).getByRole('button', { name: 'Tạo link' }).click()
+  const warning = section(page).getByRole('alert').filter({ hasText: 'đã được tạo' })
+  await expect(warning).toHaveText(
+    '“Khách A” đã được tạo nhưng địa chỉ chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có địa chỉ đó: hãy thu hồi link này ở danh sách bên dưới rồi tạo link mới.',
+  )
+  await expect(page.getByText(SHARE_URL)).toHaveCount(0)
+  const active = section(page).getByRole('list', { name: 'Link còn hạn' })
+  await active.getByRole('button', { name: 'Thu hồi Khách A' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Thu hồi', exact: true }).click()
+  await expect(active.getByRole('listitem')).toHaveCount(1)
+  await expect(warning).toHaveCount(0)
+})
+
+test('a password set while its answer was lost has to be set again', async ({ page }) => {
+  const hub = await openPage(page, { visibility: 'password', hasPassword: true })
+  hub.loseNext = true
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'mật khẩu' })).toHaveText(
+    'Mất kết nối hoặc hub gặp lỗi trước khi trả lời nên không rõ trang đã có mật khẩu mới chưa. Nếu đã có, chưa ai biết mật khẩu đó: hãy đặt mật khẩu lại.',
+  )
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  await expect(section(page).getByRole('group', { name: 'Mật khẩu của trang' })).toContainText(PASSWORD)
+  await expect(section(page).getByRole('alert').filter({ hasText: 'mật khẩu' })).toHaveCount(0)
+})
+
+test('closing the dialog while the change runs keeps it: no second request, the outcome shows by the button', async ({
+  page,
+}) => {
+  const hub = await openPage(page, { visibility: 'link' })
+  let release = () => {}
+  hub.holdNext = new Promise((resolve) => {
+    release = resolve
+  })
+  hub.failNext = { status: 503, code: 'gate_not_configured' }
+  const open = section(page).getByRole('button', { name: 'Gỡ trang' })
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: 'Gỡ trang “Cài đặt máy chủ”?' })
+  await dialog.getByRole('button', { name: 'Gỡ trang' }).click()
+  await expect(dialog.getByRole('button', { name: 'Đang gỡ…' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Huỷ' }).click()
+  await expect(dialog).toBeHidden()
+
+  const running = section(page).getByRole('button', { name: 'Đang gỡ…' })
+  await expect(running).toBeFocused()
+  await expect(running).toHaveAttribute('aria-disabled', 'true')
+  await running.click({ force: true })
+  await expect(dialog).toBeHidden()
+  release()
+  await expect(section(page).getByRole('alert').filter({ hasText: 'Máy chủ' })).toHaveText(
+    'Máy chủ chưa được cấu hình phần quyền truy cập.',
+  )
+  await expect(level(page)).toHaveText('Mức truy cập: Link chia sẻ')
+  expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['POST /take-down'])
 })
 
 test('offers a retry when the access rule cannot load', async ({ page }) => {

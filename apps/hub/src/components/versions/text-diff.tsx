@@ -48,7 +48,7 @@ export function TextDiff({ change, kind }: { change: FileChange; kind: SourceKin
         {(!result || result.status === 'failed' || result.status === 'timeout') && (
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={diff.isFetching}
             onClick={() => void diff.refetch()}
           >
@@ -89,7 +89,7 @@ export function TextDiff({ change, kind }: { change: FileChange; kind: SourceKin
           {maxRows < MAX_ROWS && (
             <Button
               variant="outline"
-              className="mt-3 h-11 px-4"
+              className="mt-3 min-h-11 px-4"
               disabled={diff.isFetching}
               onClick={() => setMaxRows(MAX_ROWS)}
             >

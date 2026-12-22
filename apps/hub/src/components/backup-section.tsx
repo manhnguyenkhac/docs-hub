@@ -37,7 +37,7 @@ export function BackupSection() {
           <ErrorAlert message={errorText(backup.error, LOAD_FAILED)} />
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={backup.isFetching}
             onClick={() => void backup.refetch()}
           >
@@ -152,7 +152,7 @@ function DownloadBackup() {
         </span>
       </p>
       <Button
-        className="mt-3 h-11 px-4"
+        className="mt-3 min-h-11 px-4"
         aria-describedby={noteId}
         disabled={build.isPending}
         onClick={() => build.mutate()}
@@ -191,7 +191,7 @@ function DownloadBackup() {
           ref={link}
           href={file.url}
           download={file.name}
-          className={buttonVariants({ variant: 'outline', className: 'mt-2 h-11 px-4' })}
+          className={buttonVariants({ variant: 'outline', className: 'mt-2 min-h-11 px-4' })}
         >
           Lưu file ZIP
         </a>

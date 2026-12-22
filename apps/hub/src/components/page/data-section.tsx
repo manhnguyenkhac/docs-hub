@@ -35,7 +35,7 @@ export function DataSection({ page: { slug } }: { page: CatalogPage }) {
           <ErrorAlert message={errorText(saved.error, failed)} />
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={saved.isFetching}
             onClick={() => void saved.refetch()}
           >
@@ -152,7 +152,8 @@ function SavedCopies({ slug, saved: { sync, snapshots } }: { slug: string; saved
       <ConfirmDialog
         open={asking !== null}
         title="Dùng lại bản này?"
-        confirmLabel={reuse.isPending ? 'Đang chuyển…' : 'Dùng lại'}
+        confirmLabel="Dùng lại"
+        pendingLabel="Đang chuyển…"
         pending={reuse.isPending}
         error={failure}
         onConfirm={() => asking && reuse.mutate(asking)}
@@ -242,7 +243,7 @@ function SavedCopy({
       <div className="mt-2 -mb-1 flex flex-wrap gap-2">
         <Button
           variant="outline"
-          className="h-11 px-4"
+          className="min-h-11 px-4"
           aria-label={download.isPending ? undefined : `Tải về: ${name}`}
           disabled={download.isPending}
           onClick={() => download.mutate()}
@@ -253,10 +254,12 @@ function SavedCopy({
         {!snapshot.current && (
           <Button
             variant="ghost"
-            className="h-11 px-4"
+            className="min-h-11 px-4"
             aria-haspopup="dialog"
             aria-label={`Dùng lại bản này: ${name}`}
             disabled={locked}
+            // The focus comes back here when the dialog is closed while the change runs.
+            focusableWhenDisabled
             onClick={onReuse}
           >
             <RotateCcw aria-hidden="true" />
@@ -269,7 +272,7 @@ function SavedCopy({
         className="mt-3 empty:mt-0"
       />
       {isPruned(download.error) && (
-        <Button variant="outline" className="mt-2 h-11 px-4" onClick={onRefresh}>
+        <Button variant="outline" className="mt-2 min-h-11 px-4" onClick={onRefresh}>
           Cập nhật danh sách
         </Button>
       )}
@@ -281,7 +284,7 @@ function SavedCopy({
           ref={link}
           href={url}
           download={snapshotFileName(slug, snapshot)}
-          className={buttonVariants({ variant: 'outline', className: 'mt-2 h-11 px-4' })}
+          className={buttonVariants({ variant: 'outline', className: 'mt-2 min-h-11 px-4' })}
         >
           Lưu file
         </a>

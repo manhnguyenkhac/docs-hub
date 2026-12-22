@@ -1,13 +1,26 @@
 import { formatDateTime, type PageAccess, SHARE_LINK_DAYS, type ShareLink } from '@docs-hub/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
-import { INPUT_CLASS, SELECT_CLASS } from '@/components/form-styles'
+import { FOCUS_RING, INPUT_CLASS, SELECT_CLASS } from '@/components/form-styles'
 import { SecretOnce } from '@/components/secret-once'
 import { Button } from '@/components/ui/button'
-import { accessQuery, createShareLink, errorText, revokeShareLink, storeAccess } from '@/lib/api-access'
+import {
+  accessQuery,
+  createShareLink,
+  errorText,
+  OutcomeUnknown,
+  readAccess,
+  refreshAccess,
+  revokeShareLink,
+  SecretNotShown,
+  sendChecked,
+  sendSecret,
+  storeAccess,
+} from '@/lib/api-access'
+import { useFocusLater } from '@/lib/use-focus-later'
 
 const nameOf = (link: ShareLink) => link.label || 'Link không đặt tên'
 
@@ -28,9 +41,17 @@ export function ShareLinks({ access }: { access: PageAccess }) {
   const active = access.links.filter(isActive)
   const ended = access.links.filter((link) => !isActive(link))
   const enabled = access.visibility === 'link'
+  const card = useRef<HTMLDivElement>(null)
+  const slot = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const focusLater = useFocusLater()
 
   return (
-    <div className="rounded-2xl border border-border bg-card p-4">
+    <div
+      ref={card}
+      tabIndex={-1}
+      className="rounded-2xl border border-border bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+    >
       <h3 className="font-semibold text-base">Link chia sẻ</h3>
       {!enabled && (
         <p className="mt-1 text-sm">
@@ -38,33 +59,48 @@ export function ShareLinks({ access }: { access: PageAccess }) {
           đó.
         </p>
       )}
-      {enabled && url === null && <CreateLink slug={access.slug} onStart={() => setNotice(null)} onCreated={setUrl} />}
-      {url !== null && (
-        <div className="mt-3">
-          <SecretOnce
-            title="Link đã tạo"
-            secret={url}
-            warning="Link chỉ hiện một lần này, sau đó không xem lại được. Ai có link đều xem được trang tới khi link hết hạn hoặc bị thu hồi."
-            shareable
-            onDone={() => setUrl(null)}
-          />
-        </div>
-      )}
-      {active.length > 0 ? (
-        <ul aria-label="Link còn hạn" className="mt-4 flex flex-col gap-2">
-          {active.map((link) => (
-            <ActiveLink
-              key={link.id}
-              slug={access.slug}
-              link={link}
-              onStart={() => setNotice(null)}
-              onRevoked={() => setNotice({ text: `Đã thu hồi ${nameOf(link)}.`, level: access.visibility })}
+      {/* Where the address shows; the form that takes its place gets the focus when it is put away. */}
+      <div ref={slot} tabIndex={-1} className={`${FOCUS_RING} empty:hidden`}>
+        {url !== null ? (
+          <div className="mt-3">
+            <SecretOnce
+              title="Link đã tạo"
+              secret={url}
+              warning="Link chỉ hiện một lần này, sau đó không xem lại được. Ai có link đều xem được trang tới khi link hết hạn hoặc bị thu hồi."
+              shareable
+              onDone={() => {
+                setUrl(null)
+                focusLater(() => (slot.current?.firstElementChild ? slot.current : card.current))
+              }}
             />
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-4 text-muted-foreground text-sm">Không có link nào còn hạn.</p>
-      )}
+          </div>
+        ) : (
+          enabled && (
+            <CreateLink slug={access.slug} links={access.links} onStart={() => setNotice(null)} onCreated={setUrl} />
+          )
+        )}
+      </div>
+      {/* The revoked row is gone: the focus goes to the list it was in. */}
+      <div ref={list} tabIndex={-1} className={`mt-4 ${FOCUS_RING}`}>
+        {active.length > 0 ? (
+          <ul aria-label="Link còn hạn" className="flex flex-col gap-2">
+            {active.map((link) => (
+              <ActiveLink
+                key={link.id}
+                slug={access.slug}
+                link={link}
+                onStart={() => setNotice(null)}
+                onRevoked={() => {
+                  setNotice({ text: `Đã thu hồi ${nameOf(link)}.`, level: access.visibility })
+                  focusLater(() => list.current)
+                }}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="text-muted-foreground text-sm">Không có link nào còn hạn.</p>
+        )}
+      </div>
       <p role="status" className="sr-only">
         {notice?.level === access.visibility && notice.text}
       </p>
@@ -90,12 +126,25 @@ export function ShareLinks({ access }: { access: PageAccess }) {
   )
 }
 
+/** One press of "Tạo link": the links there were before it, and the label it asks for (the hub trims it). */
+interface Attempt {
+  before: Set<number>
+  label: string
+}
+
+/** The links that one attempt may have made: new since it started, with its label. */
+const madeBy = (attempt: Attempt, links: ShareLink[]) =>
+  links.filter((link) => !attempt.before.has(link.id) && link.label === attempt.label)
+
 function CreateLink({
   slug,
+  links,
   onStart,
   onCreated,
 }: {
   slug: string
+  /** Every link of the page, to tell one made by a request whose answer was lost. */
+  links: ShareLink[]
   onStart: () => void
   onCreated: (url: string) => void
 }) {
@@ -104,7 +153,12 @@ function CreateLink({
   const [label, setLabel] = useState('')
   const [days, setDays] = useState(7)
   const create = useMutation({
-    mutationFn: () => createShareLink(slug, { label, days }),
+    mutationFn: (attempt: Attempt) =>
+      sendSecret(
+        () => createShareLink(slug, { label: attempt.label, days }),
+        () => readAccess(queryClient, slug),
+        (access) => madeBy(attempt, access.links).map((link) => link.id),
+      ),
     onSuccess: ({ url, link }) => {
       onCreated(url)
       queryClient.setQueryData(
@@ -112,11 +166,28 @@ function CreateLink({
         (access) => access && { ...access, links: [link, ...access.links] },
       )
     },
+    onError: () => refreshAccess(queryClient, slug),
+    // The answer holds the address: nothing keeps it once the form is gone.
+    gcTime: 0,
   })
+  const lost = create.error instanceof SecretNotShown || create.error instanceof OutcomeUnknown
+  /**
+   * Made by the request whose answer was lost, and not revoked yet. Checked against the list as it is now, which keeps
+   * coming: a dropped request can still be carried out after the check.
+   */
+  const unknown = lost && create.variables ? madeBy(create.variables, links).filter((link) => !link.revokedAt) : []
+  const error =
+    unknown.length > 0
+      ? `${unknown.map((link) => `“${nameOf(link)}”`).join(', ')} đã được tạo nhưng địa chỉ chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có địa chỉ đó: hãy thu hồi ${unknown.length > 1 ? 'các link này' : 'link này'} ở danh sách bên dưới rồi tạo link mới.`
+      : create.error instanceof SecretNotShown
+        ? null
+        : create.isError
+          ? errorText(create.error, 'Không tạo được link.', 'link đã được tạo chưa', false)
+          : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
     onStart()
-    create.mutate()
+    create.mutate({ before: new Set(links.map((link) => link.id)), label: label.trim() })
   }
 
   return (
@@ -154,13 +225,10 @@ function CreateLink({
           </select>
         </div>
       </div>
-      <Button type="submit" className="mt-3 h-11 px-4" disabled={create.isPending}>
+      <Button type="submit" className="mt-3 min-h-11 px-4" disabled={create.isPending}>
         {create.isPending ? 'Đang tạo…' : 'Tạo link'}
       </Button>
-      <ErrorAlert
-        message={create.isError ? errorText(create.error, 'Không tạo được link.') : null}
-        className="mt-3 empty:mt-0"
-      />
+      <ErrorAlert message={error} className="mt-3 empty:mt-0" />
     </form>
   )
 }
@@ -179,15 +247,22 @@ function ActiveLink({
   const queryClient = useQueryClient()
   const [asking, setAsking] = useState(false)
   const revoke = useMutation({
-    mutationFn: () => revokeShareLink(slug, link.id),
+    mutationFn: () =>
+      sendChecked(
+        () => revokeShareLink(slug, link.id),
+        () => readAccess(queryClient, slug),
+        (access) => (access.links.find((other) => other.id === link.id)?.revokedAt ? access : undefined),
+      ),
     onSuccess: (access) => {
       onRevoked()
       storeAccess(queryClient, access)
     },
+    onError: () => refreshAccess(queryClient, slug),
   })
+  const error = revoke.isError ? errorText(revoke.error, 'Không thu hồi được link.', 'link đã bị thu hồi chưa') : null
 
   return (
-    <li className="flex items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
+    <li className="flex flex-wrap items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
       <div className="min-w-0 flex-1">
         <p className="font-medium text-sm">{nameOf(link)}</p>
         <p className="text-muted-foreground text-sm">
@@ -196,26 +271,31 @@ function ActiveLink({
       </div>
       <Button
         variant="outline"
-        className="h-11 px-3"
-        aria-label={`Thu hồi ${nameOf(link)}`}
+        className="min-h-11 px-3"
+        aria-label={`${revoke.isPending ? 'Đang thu hồi' : 'Thu hồi'} ${nameOf(link)}`}
+        disabled={revoke.isPending}
+        focusableWhenDisabled
         onClick={() => {
           onStart()
           setAsking(true)
         }}
       >
-        Thu hồi
+        {revoke.isPending ? 'Đang thu hồi…' : 'Thu hồi'}
       </Button>
+      {/* The dialog was closed before the answer came. */}
+      <ErrorAlert message={asking ? null : error} className="basis-full empty:sr-only" />
       <ConfirmDialog
         open={asking}
         title={`Thu hồi “${nameOf(link)}”?`}
         confirmLabel="Thu hồi"
+        pendingLabel="Đang thu hồi…"
         destructive
         pending={revoke.isPending}
-        error={revoke.isError ? errorText(revoke.error, 'Không thu hồi được link.') : null}
+        error={error}
         onConfirm={() => revoke.mutate()}
         onClose={() => {
           setAsking(false)
-          revoke.reset()
+          if (!revoke.isPending) revoke.reset()
         }}
       >
         <p>

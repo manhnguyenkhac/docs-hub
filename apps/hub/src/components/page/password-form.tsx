@@ -4,18 +4,33 @@ import { type FormEvent, useId, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { INPUT_CLASS } from '@/components/form-styles'
 import { Button } from '@/components/ui/button'
-import { errorText, setPassword, storeAccess } from '@/lib/api-access'
+import {
+  errorText,
+  OutcomeUnknown,
+  readAccess,
+  refreshAccess,
+  sendChecked,
+  setPassword,
+  storeAccess,
+} from '@/lib/api-access'
 
-/** Generates a page password, or sets the one the owner typed; either way the page is at level `password` after it. */
+/**
+ * Generates a page password, or sets the one the owner typed; either way the page is at level `password` after it.
+ * When the answer is lost nobody can tell whether the page has a new password that nobody knows: `onLost` says so in a
+ * place that outlives this form, which goes away when the page gets its first password.
+ */
 export function PasswordForm({
   slug,
   change = false,
   onCreated,
+  onLost,
 }: {
   slug: string
   /** The page already has a password that people use. */
   change?: boolean
   onCreated: (password: string) => void
+  /** True when the outcome is not known; false when a new try starts. */
+  onLost: (lost: boolean) => void
 }) {
   const id = useId()
   const queryClient = useQueryClient()
@@ -23,15 +38,29 @@ export function PasswordForm({
   const typed = own.trim()
   const tooShort = typed !== '' && typed.length < MIN_PASSWORD_LENGTH
   const save = useMutation({
-    mutationFn: () => setPassword(slug, typed === '' ? {} : { password: typed }),
+    // The access rule read after a lost answer cannot tell an old password from a new one: it only goes on screen.
+    mutationFn: () =>
+      sendChecked(
+        () => setPassword(slug, typed === '' ? {} : { password: typed }),
+        () => readAccess(queryClient, slug),
+        () => undefined,
+      ),
     onSuccess: ({ password, access }) => {
       onCreated(password)
       storeAccess(queryClient, access)
     },
+    onError: (error) => {
+      refreshAccess(queryClient, slug)
+      if (error instanceof OutcomeUnknown) onLost(true)
+    },
+    // The answer holds the password: nothing keeps it once the form is gone.
+    gcTime: 0,
   })
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!tooShort) save.mutate()
+    if (tooShort) return
+    onLost(false)
+    save.mutate()
   }
 
   return (
@@ -58,11 +87,15 @@ export function PasswordForm({
         Ít nhất {MIN_PASSWORD_LENGTH} ký tự.{' '}
         {change ? 'Đổi xong, người đang xem phải nhập mật khẩu mới.' : 'Mật khẩu ngẫu nhiên khó đoán hơn.'}
       </p>
-      <Button type="submit" className="mt-3 h-11 px-4" disabled={save.isPending || tooShort}>
+      <Button type="submit" className="mt-3 min-h-11 px-4" disabled={save.isPending || tooShort}>
         {save.isPending ? 'Đang đặt…' : typed === '' ? 'Tạo mật khẩu ngẫu nhiên' : 'Đặt mật khẩu này'}
       </Button>
       <ErrorAlert
-        message={save.isError ? errorText(save.error, 'Không đặt được mật khẩu.') : null}
+        message={
+          save.isError && !(save.error instanceof OutcomeUnknown)
+            ? errorText(save.error, 'Không đặt được mật khẩu.')
+            : null
+        }
         className="mt-3 empty:mt-0"
       />
     </form>

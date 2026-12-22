@@ -46,11 +46,111 @@ export function storeAccess(queryClient: QueryClient, access: PageAccess): void 
   void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey, exact: true })
 }
 
+/** After a failed change the access rule on screen may be out of date, or changed after all: read it and the catalog again. */
+export function refreshAccess(queryClient: QueryClient, slug: string): void {
+  void queryClient.invalidateQueries({ queryKey: accessQuery(slug).queryKey, exact: true })
+  void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey, exact: true })
+}
+
+/**
+ * Reads a query again from the hub and shows the answer. A read already on its way (a refetch on focus) may have left
+ * before the change: it is cancelled, not joined.
+ */
+async function readNow<T>(queryClient: QueryClient, options: { queryKey: readonly unknown[] } & object): Promise<T> {
+  await queryClient.cancelQueries({ queryKey: options.queryKey, exact: true })
+  return queryClient.fetchQuery({ ...options, staleTime: 0 } as never) as Promise<T>
+}
+
+/** The access rule as the hub has it now; it also goes on screen. */
+export const readAccess = (queryClient: QueryClient, slug: string) =>
+  readNow<PageAccess>(queryClient, accessQuery(slug))
+
+/**
+ * Whether a change may have been made although its request failed: there was no answer, one that could not be read,
+ * or the hub failed while making it. A refusal of the hub (4xx, or the gate not configured) changed nothing.
+ */
+export function answerLost(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true
+  return error.status >= 500 && error.code !== 'gate_not_configured'
+}
+
+/** The answer of a change was lost, and the state read afterwards did not show the change. */
+export class OutcomeUnknown extends Error {
+  /** The state was read again after the loss, so the screen shows what the hub has now. */
+  readonly checked: boolean
+
+  constructor(checked: boolean, cause: unknown) {
+    super('The outcome of the change is not known', { cause })
+    this.name = 'OutcomeUnknown'
+    this.checked = checked
+  }
+}
+
+/**
+ * A password, share link or token was made, but its answer, the only one that carries it, was lost: nobody knows it.
+ * `ids` are the new links or tokens (none for a password).
+ */
+export class SecretNotShown extends Error {
+  readonly ids: readonly number[]
+
+  constructor(ids: readonly number[], cause: unknown) {
+    super('A secret was made but never shown', { cause })
+    this.name = 'SecretNotShown'
+    this.ids = ids
+  }
+}
+
+/**
+ * Sends a change. When its answer is lost, reads the state again: the change counts as made when `made` finds it there
+ * (and returns what the answer would have said); otherwise it fails with OutcomeUnknown.
+ */
+export async function sendChecked<T, S>(
+  send: () => Promise<T>,
+  read: () => Promise<S>,
+  made: (state: S) => T | undefined,
+): Promise<T> {
+  try {
+    return await send()
+  } catch (error) {
+    if (!answerLost(error)) throw error
+    const state = await read().catch(() => undefined)
+    if (state === undefined) throw new OutcomeUnknown(false, error)
+    const result = made(state)
+    if (result === undefined) throw new OutcomeUnknown(true, error)
+    return result
+  }
+}
+
+/**
+ * Sends the request that makes a secret. When its answer is lost, reads the list again: what `madeSince` finds in it
+ * was made by this request, and fails with SecretNotShown; nothing new fails with OutcomeUnknown, and so does a list
+ * that cannot tell (null).
+ */
+export async function sendSecret<T, S>(
+  send: () => Promise<T>,
+  read: () => Promise<S>,
+  madeSince: (state: S) => number[] | null,
+): Promise<T> {
+  try {
+    return await send()
+  } catch (error) {
+    if (!answerLost(error)) throw error
+    const state = await read().catch(() => undefined)
+    if (state === undefined) throw new OutcomeUnknown(false, error)
+    const made = madeSince(state)
+    if (made === null) throw new OutcomeUnknown(false, error)
+    throw made.length > 0 ? new SecretNotShown(made, error) : new OutcomeUnknown(true, error)
+  }
+}
+
 export const tokensQuery = queryOptions({
   queryKey: ['tokens'],
   queryFn: () => request<ApiTokensResponse>('/api/tokens'),
   retry,
 })
+
+/** The API tokens as the hub has them now; they also go on screen. */
+export const readTokens = (queryClient: QueryClient) => readNow<ApiTokensResponse>(queryClient, tokensQuery)
 
 export const createToken = (body: CreateApiToken) => sendJson<ApiTokenCreated>('POST', '/api/tokens', body)
 
@@ -71,8 +171,24 @@ const ERROR_TEXT: Record<string, string> = {
   token_not_found: 'Token này không còn.',
 }
 
-/** Vietnamese text for a failed request; `fallback` says what did not work. */
-export function errorText(error: unknown, fallback: string): string {
+const LOST = 'Mất kết nối hoặc hub gặp lỗi trước khi trả lời'
+
+/**
+ * Vietnamese text for a failed request; `fallback` says what did not work, `question` what is not known when the answer
+ * was lost ("mức truy cập đã đổi chưa"). `retrySafe` is false for a request that makes something: a dropped request can
+ * still be carried out after the check.
+ */
+export function errorText(
+  error: unknown,
+  fallback: string,
+  question = 'thay đổi đã được thực hiện chưa',
+  retrySafe = true,
+): string {
+  if (error instanceof OutcomeUnknown) {
+    return error.checked
+      ? `${LOST} nên không rõ ${question}. Lúc kiểm tra lại, hub chưa có thay đổi này${retrySafe ? ' nên bạn có thể thử lại' : ''}.`
+      : `${LOST} nên không rõ ${question}. Kiểm tra mạng rồi tải lại màn hình để xem hub đang có gì trước khi thử lại.`
+  }
   // fetch rejects with a TypeError when there is no network.
   if (error instanceof TypeError) return 'Không có kết nối mạng. Kiểm tra mạng rồi thử lại.'
   return (error instanceof ApiError && ERROR_TEXT[error.code]) || `${fallback} Vui lòng thử lại.`

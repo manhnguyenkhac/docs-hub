@@ -7,6 +7,7 @@ import { ErrorAlert } from '@/components/error-alert'
 import { Button } from '@/components/ui/button'
 import { meQuery, startGitHubSignIn } from '@/lib/api'
 import { callbackErrorMessage, startErrorMessage } from '@/lib/sign-in-errors'
+import { useDocumentTitle } from '@/lib/use-document-title'
 
 const LoginSearchSchema = z.object({
   error: z
@@ -29,6 +30,7 @@ export const Route = createFileRoute('/login')({
 })
 
 function LoginPage() {
+  useDocumentTitle('Đăng nhập')
   const { error, next } = Route.useSearch()
   const signIn = useMutation({
     mutationFn: () => startGitHubSignIn(next),
@@ -47,7 +49,7 @@ function LoginPage() {
             : 'Đăng nhập bằng tài khoản GitHub của chủ sở hữu để quản lý các trang.'}
         </p>
       </div>
-      <Button size="lg" className="h-11 w-full" disabled={leaving} onClick={() => signIn.mutate()}>
+      <Button size="lg" className="min-h-11 w-full" disabled={leaving} onClick={() => signIn.mutate()}>
         <LogIn aria-hidden="true" />
         {leaving ? 'Đang chuyển sang GitHub…' : 'Đăng nhập bằng GitHub'}
       </Button>

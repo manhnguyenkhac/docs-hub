@@ -58,14 +58,14 @@ export function SecretOnce({
         <span>{warning}</span>
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button className="h-11 px-4" onClick={() => void copySecret()}>
+        <Button className="min-h-11 px-4" onClick={() => void copySecret()}>
           {copy === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           Sao chép
         </Button>
         {canShare && (
           <Button
             variant="outline"
-            className="h-11 px-4"
+            className="min-h-11 px-4"
             // Rejects when the owner closes the share sheet: nothing to report.
             onClick={() => void navigator.share({ url: secret }).catch(() => {})}
           >
@@ -73,7 +73,7 @@ export function SecretOnce({
             Chia sẻ
           </Button>
         )}
-        <Button variant="ghost" className="h-11 px-4" onClick={onDone}>
+        <Button variant="ghost" className="min-h-11 px-4" onClick={onDone}>
           Đã lưu, ẩn đi
         </Button>
       </div>

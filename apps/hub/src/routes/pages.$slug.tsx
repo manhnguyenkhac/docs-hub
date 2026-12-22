@@ -3,11 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, notFound } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { ExternalLink } from 'lucide-react'
+import { Fragment } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { AccessSection } from '@/components/page/access-section'
 import { DataSection } from '@/components/page/data-section'
 import { MetaSection } from '@/components/page/meta-section'
 import { VersionsSection } from '@/components/page/versions-section'
+import { SavedCopyNotice } from '@/components/saved-copy-notice'
 import { Screen, ScreenHeader } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { pagesQuery } from '@/lib/api'
@@ -37,8 +39,10 @@ function PageScreen() {
   const { slug } = Route.useParams()
   const pages = useQuery(pagesQuery)
   const page = pages.data?.pages.find((entry) => entry.slug === slug)
+  const savedAt = pages.data?.savedAt
 
-  if (pages.isPending) {
+  // A page that is not in the catalog yet may be in the one on its way (a page just published).
+  if (pages.isPending || (!page && pages.isFetching)) {
     return (
       <Screen>
         <div aria-busy="true" className="mt-12 h-40 animate-pulse rounded-2xl bg-muted motion-reduce:animate-none">
@@ -54,10 +58,24 @@ function PageScreen() {
         <ErrorAlert message="Không tải được thông tin trang. Vui lòng thử lại." className="mt-4" />
         <Button
           variant="outline"
-          className="mt-3 h-11 px-4"
+          className="mt-3 min-h-11 px-4"
           disabled={pages.isFetching}
           onClick={() => void pages.refetch()}
         >
+          Thử lại
+        </Button>
+      </Screen>
+    )
+  }
+  if (!page && savedAt !== undefined) {
+    return (
+      <Screen>
+        <ScreenHeader title={slug} />
+        <SavedCopyNotice savedAt={savedAt} className="mt-4" />
+        <p className="mt-3 text-muted-foreground">
+          Bản danh mục đã lưu trên máy này không có trang này. Có thể trang được thêm sau lần lưu đó.
+        </p>
+        <Button variant="outline" className="mt-3 min-h-11 px-4" onClick={() => void pages.refetch()}>
           Thử lại
         </Button>
       </Screen>
@@ -73,16 +91,21 @@ function PageScreen() {
         </p>
         {/* A page that was taken down opens for nobody, the owner included. */}
         {page.visibility !== 'gone' && (
-          <a href={`/go/${page.slug}`} className={cn(buttonVariants(), 'mt-4 h-11 px-5')}>
+          <a href={`/go/${page.slug}`} className={cn(buttonVariants(), 'mt-4 min-h-11 px-5')}>
             <ExternalLink aria-hidden="true" />
             Mở trang
           </a>
         )}
       </ScreenHeader>
-      <AccessSection page={page} />
-      <DataSection page={page} />
-      <VersionsSection page={page} />
-      <MetaSection page={page} />
+      {/* Without a network: what the header says comes from the catalog saved on this device. */}
+      <SavedCopyNotice savedAt={savedAt} className="mt-4" />
+      {/* Another page starts from scratch: no password, link or form of the one before stays on screen. */}
+      <Fragment key={page.slug}>
+        <AccessSection page={page} />
+        <DataSection page={page} />
+        <VersionsSection page={page} />
+        <MetaSection page={page} />
+      </Fragment>
     </Screen>
   )
 }

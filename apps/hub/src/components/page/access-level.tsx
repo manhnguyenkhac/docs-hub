@@ -7,14 +7,15 @@ import {
 } from '@docs-hub/shared'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Globe, KeyRound, Link2, Lock, type LucideIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { type Ref, useId, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
 import { CHOICE_CLASS } from '@/components/form-styles'
 import { PasswordForm } from '@/components/page/password-form'
 import { Button } from '@/components/ui/button'
-import { errorText, setVisibility, storeAccess } from '@/lib/api-access'
+import { errorText, readAccess, refreshAccess, sendChecked, setVisibility, storeAccess } from '@/lib/api-access'
+import { useFocusLater } from '@/lib/use-focus-later'
 
 type Level = SetVisibility['visibility']
 
@@ -25,35 +26,55 @@ const LEVELS: Record<Level, { icon: LucideIcon; text: string }> = {
   public: { icon: Globe, text: 'Ai có địa chỉ cũng xem được.' },
 }
 
-/** The current level and the form that changes it. */
+/** The current level and the form that changes it. `ref` is the card, which takes the focus when it replaces another. */
 export function AccessLevel({
+  ref,
   page,
   access,
   onPassword,
+  onPasswordLost,
 }: {
+  ref?: Ref<HTMLDivElement>
   page: CatalogPage
   access: PageAccess
   onPassword: (password: string) => void
+  onPasswordLost: (lost: boolean) => void
 }) {
   const id = useId()
   const queryClient = useQueryClient()
+  const summary = useRef<HTMLElement>(null)
+  const focusLater = useFocusLater()
   const current = access.visibility as Level
   const [open, setOpen] = useState(false)
   const [chosen, setChosen] = useState<Level>(current)
   const [asking, setAsking] = useState(false)
   const change = useMutation({
-    mutationFn: (level: Level) => setVisibility(page.slug, level),
+    mutationFn: (level: Level) =>
+      sendChecked(
+        () => setVisibility(page.slug, level),
+        () => readAccess(queryClient, page.slug),
+        (state) => (state.visibility === level ? state : undefined),
+      ),
     onSuccess: (next) => {
       storeAccess(queryClient, next)
       setOpen(false)
       setAsking(false)
+      // The button that was pressed is hidden in the closed disclosure.
+      focusLater(() => summary.current)
     },
+    onError: () => refreshAccess(queryClient, page.slug),
   })
   const { icon: Icon, text } = LEVELS[current]
-  const error = change.isError ? errorText(change.error, 'Không đổi được mức truy cập.') : null
+  const error = change.isError
+    ? errorText(change.error, 'Không đổi được mức truy cập.', 'mức truy cập đã đổi chưa')
+    : null
 
   return (
-    <div className="rounded-2xl border border-border bg-card p-4">
+    <div
+      ref={ref}
+      tabIndex={-1}
+      className="rounded-2xl border border-border bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+    >
       <p className="flex items-center gap-2 font-medium">
         <Icon aria-hidden="true" className="size-5 shrink-0" />
         {VISIBILITY_LABELS[current]}
@@ -68,11 +89,12 @@ export function AccessLevel({
           // Every visit starts from the level in force.
           if (event.currentTarget.open) {
             setChosen(current)
-            change.reset()
+            // A change on its way keeps its outcome.
+            if (!change.isPending) change.reset()
           }
         }}
       >
-        <DisclosureSummary>Đổi mức truy cập</DisclosureSummary>
+        <DisclosureSummary ref={summary}>Đổi mức truy cập</DisclosureSummary>
         <fieldset className="mt-1 flex flex-col gap-2">
           <legend className="sr-only">Mức truy cập mới</legend>
           {SETTABLE_VISIBILITIES.map((level) => (
@@ -106,6 +128,11 @@ export function AccessLevel({
                 setOpen(false)
                 onPassword(password)
               }}
+              onLost={(lost) => {
+                onPasswordLost(lost)
+                // The page may have its password now: this form is then gone with the focus.
+                if (lost) focusLater(() => summary.current)
+              }}
             />
           </div>
         ) : (
@@ -114,8 +141,9 @@ export function AccessLevel({
               <p className="mt-2 text-sm">Trang dùng lại mật khẩu đã đặt trước đây; bạn có thể đổi ngay sau đó.</p>
             )}
             <Button
-              className="mt-3 h-11 px-4"
+              className="mt-3 min-h-11 px-4"
               disabled={chosen === current || change.isPending}
+              focusableWhenDisabled
               onClick={() => (chosen === 'public' ? setAsking(true) : change.mutate(chosen))}
             >
               {change.isPending ? 'Đang đổi…' : 'Áp dụng'}
@@ -130,12 +158,14 @@ export function AccessLevel({
         open={asking}
         title={`Để “${page.title}” ở mức Công khai?`}
         confirmLabel="Để công khai"
+        pendingLabel="Đang đổi…"
         pending={change.isPending}
         error={asking ? error : null}
         onConfirm={() => change.mutate('public')}
         onClose={() => {
           setAsking(false)
-          change.reset()
+          // Still on its way: its outcome shows below the button.
+          if (!change.isPending) change.reset()
         }}
       >
         <p>

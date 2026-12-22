@@ -6,12 +6,17 @@ import { Button } from '@/components/ui/button'
  * Asks before an action that opens a page to others or cannot be undone. A native modal dialog: the browser traps the
  * focus, closes it on Escape or the back gesture and gives the focus back. The cancel button comes first, so it has
  * the focus when the dialog opens.
+ *
+ * Escape and the back gesture close it even while the action runs, so `onClose` must not drop a running action: keep
+ * it (do not reset the mutation), disable the button that opened the dialog until it ends (focusable, so the focus can
+ * come back to it) and show its outcome next to that button.
  */
 export function ConfirmDialog({
   open,
   title,
   children,
   confirmLabel,
+  pendingLabel,
   destructive = false,
   pending,
   error,
@@ -22,6 +27,8 @@ export function ConfirmDialog({
   title: string
   children: ReactNode
   confirmLabel: string
+  /** The confirm button while the action runs ("Đang gỡ…"). */
+  pendingLabel: string
   destructive?: boolean
   pending: boolean
   error: string | null
@@ -55,16 +62,16 @@ export function ConfirmDialog({
           </div>
           <ErrorAlert message={error} className="mt-4 empty:mt-0" />
           <div className="mt-5 grid grid-cols-2 gap-2">
-            <Button variant="outline" className="h-11" onClick={onClose}>
+            <Button variant="outline" className="min-h-11" onClick={onClose}>
               Huỷ
             </Button>
             <Button
               variant={destructive ? 'destructive' : 'default'}
-              className="h-11"
+              className="min-h-11"
               disabled={pending}
               onClick={onConfirm}
             >
-              {confirmLabel}
+              {pending ? pendingLabel : confirmLabel}
             </Button>
           </div>
         </>

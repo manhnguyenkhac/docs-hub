@@ -51,13 +51,13 @@ export function VersionPicker({
           <p className="text-muted-foreground text-sm">
             “Bản cũ” đang mới hơn “Bản mới”, nên dòng thêm và dòng bớt bị đảo ngược.
           </p>
-          <Button variant="outline" className="mt-2 h-11 px-4" onClick={() => onChange({ from: to, to: from })}>
+          <Button variant="outline" className="mt-2 min-h-11 px-4" onClick={() => onChange({ from: to, to: from })}>
             Đổi chỗ hai bản
           </Button>
         </div>
       )}
       {hasMore && (
-        <Button variant="ghost" className="h-11 self-start px-4" disabled={loadingMore} onClick={onLoadMore}>
+        <Button variant="ghost" className="min-h-11 self-start px-4" disabled={loadingMore} onClick={onLoadMore}>
           {loadingMore ? 'Đang tải…' : 'Tải thêm phiên bản cũ để chọn'}
         </Button>
       )}

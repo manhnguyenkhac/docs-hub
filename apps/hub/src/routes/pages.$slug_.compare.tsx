@@ -98,7 +98,7 @@ function CompareScreen() {
           <ErrorAlert message={loadErrorMessage(list.error, 'danh sách phiên bản')} className="mt-4" />
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={isFetching}
             onClick={() => void (list.isFetchNextPageError ? fetchNextPage() : list.refetch())}
           >

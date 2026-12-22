@@ -13,6 +13,7 @@ import {
 import { type QueryClient, queryOptions } from '@tanstack/react-query'
 import { ApiError, pagesQuery, request, sendJson } from './api'
 import { accessQuery } from './api-access'
+import { snapshotsQuery } from './api-snapshots'
 import { versionsQuery } from './api-versions'
 import { withMeta } from './meta-form'
 
@@ -69,9 +70,10 @@ export function hubFetch(signal: AbortSignal): HubFetch {
 }
 
 /**
- * After a commit: shows the new page.json at once, then loads the catalog, the access rule and the versions again. The
- * hub wrote them before it answered, so this brings the new state (a new page, the access reset of another customer, the
- * new version and its deploy). A request that was already on its way is dropped: it may hold the state before the commit.
+ * After a commit: shows the new page.json at once, then loads the catalog, the access rule, the versions and the saved
+ * app data again. The hub wrote them before it answered, so this brings the new state (a new page, the access reset of
+ * another customer, the new version and its deploy, sync turned on or off). A request that was already on its way is
+ * dropped: it may hold the state before the commit.
  */
 export function showMetaInCatalog(queryClient: QueryClient, slug: string, meta: PageMeta): void {
   queryClient.setQueryData(pagesQuery.queryKey, (catalog: CatalogResponse | undefined) =>
@@ -82,4 +84,5 @@ export function showMetaInCatalog(queryClient: QueryClient, slug: string, meta: 
   void queryClient.invalidateQueries({ queryKey: pagesQuery.queryKey, exact: true })
   void queryClient.invalidateQueries({ queryKey: accessQuery(slug).queryKey })
   void queryClient.invalidateQueries({ queryKey: versionsQuery(slug).queryKey })
+  void queryClient.invalidateQueries({ queryKey: snapshotsQuery(slug).queryKey })
 }

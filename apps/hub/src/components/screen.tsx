@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useDocumentTitle } from '@/lib/use-document-title'
 
 /** Page frame of every signed-in screen: phone width first, inside the safe areas. */
 export function Screen({ children }: { children: ReactNode }) {
@@ -11,8 +12,9 @@ export function Screen({ children }: { children: ReactNode }) {
   )
 }
 
-/** Header of a screen below the catalog: a way back and the title. */
+/** Header of a screen below the catalog: a way back and the title, which also names the browser tab. */
 export function ScreenHeader({ title, children }: { title: string; children?: ReactNode }) {
+  useDocumentTitle(title)
   return (
     <header>
       <Link

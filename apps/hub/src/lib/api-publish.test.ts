@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { pagesQuery } from './api'
 import { accessQuery } from './api-access'
 import { fetchPageMeta, showMetaInCatalog, updatePageMeta } from './api-publish'
+import { snapshotsQuery } from './api-snapshots'
 import { versionsQuery } from './api-versions'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -95,6 +96,16 @@ it('loads the versions of the page again: the one the owner just made is missing
   for (const slug of ['thu', 'khac']) client.setQueryData(versionsQuery(slug).queryKey, { pages: [], pageParams: [] })
   showMetaInCatalog(client, 'thu', META)
   const isStale = (slug: string) => client.getQueryState(versionsQuery(slug).queryKey)?.isInvalidated
+  expect(isStale('thu')).toBe(true)
+  expect(isStale('khac')).toBe(false)
+  client.clear()
+})
+
+it('loads the saved app data of the page again: page.json may have turned sync on or off', () => {
+  const client = new QueryClient()
+  for (const slug of ['thu', 'khac']) client.setQueryData(snapshotsQuery(slug).queryKey, { sync: false, snapshots: [] })
+  showMetaInCatalog(client, 'thu', { ...META, sync: true })
+  const isStale = (slug: string) => client.getQueryState(snapshotsQuery(slug).queryKey)?.isInvalidated
   expect(isStale('thu')).toBe(true)
   expect(isStale('khac')).toBe(false)
   client.clear()

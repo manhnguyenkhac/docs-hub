@@ -1,14 +1,25 @@
 import { type ApiTokenInfo, formatDateTime, type TokenScope } from '@docs-hub/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
-import { CHOICE_CLASS, INPUT_CLASS } from '@/components/form-styles'
+import { CHOICE_CLASS, FOCUS_RING, INPUT_CLASS } from '@/components/form-styles'
 import { Section } from '@/components/screen'
 import { SecretOnce } from '@/components/secret-once'
 import { Button } from '@/components/ui/button'
-import { createToken, errorText, revokeToken, tokensQuery } from '@/lib/api-access'
+import {
+  createToken,
+  errorText,
+  OutcomeUnknown,
+  readTokens,
+  revokeToken,
+  SecretNotShown,
+  sendChecked,
+  sendSecret,
+  tokensQuery,
+} from '@/lib/api-access'
+import { useFocusLater } from '@/lib/use-focus-later'
 
 const SCOPE_NAMES: Record<TokenScope, string> = {
   'pages:write': 'Đăng và sửa trang',
@@ -42,6 +53,9 @@ export function TokensSection() {
   const [notice, setNotice] = useState('')
   const active = tokens.data?.tokens.filter((token) => token.revokedAt === null) ?? []
   const revoked = tokens.data?.tokens.filter((token) => token.revokedAt !== null) ?? []
+  const slot = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const focusLater = useFocusLater()
 
   return (
     <Section id="tokens-heading" title="Token API">
@@ -49,15 +63,19 @@ export function TokensSection() {
         Token cho phép một chương trình dùng docs-hub thay bạn. Token không mở được trang cho người khác xem và không
         tạo được token khác.
       </p>
-      <div className="mt-4">
+      {/* Where the token shows; the form that takes its place gets the focus when it is put away. */}
+      <div ref={slot} tabIndex={-1} className={`mt-4 ${FOCUS_RING}`}>
         {created === null ? (
-          <CreateToken onCreated={setCreated} />
+          <CreateToken tokens={tokens.data?.tokens} onCreated={setCreated} />
         ) : (
           <SecretOnce
             title="Token đã tạo"
             secret={created}
             warning="Token chỉ hiện một lần này, sau đó không xem lại được. Ai có token đều dùng được các quyền của nó tới khi bạn thu hồi."
-            onDone={() => setCreated(null)}
+            onDone={() => {
+              setCreated(null)
+              focusLater(() => slot.current)
+            }}
           />
         )}
       </div>
@@ -71,21 +89,33 @@ export function TokensSection() {
           <ErrorAlert message={errorText(tokens.error, 'Không tải được danh sách token.')} />
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={tokens.isFetching}
             onClick={() => void tokens.refetch()}
           >
             Thử lại
           </Button>
         </div>
-      ) : active.length === 0 ? (
-        <p className="mt-4 text-muted-foreground text-sm">Không có token nào đang dùng được.</p>
       ) : (
-        <ul aria-label="Token đang dùng được" className="mt-4 flex flex-col gap-2">
-          {active.map((token) => (
-            <ActiveToken key={token.id} token={token} onRevoked={() => setNotice(`Đã thu hồi ${token.name}.`)} />
-          ))}
-        </ul>
+        // The revoked row is gone: the focus goes to the list it was in.
+        <div ref={list} tabIndex={-1} className={`mt-4 ${FOCUS_RING}`}>
+          {active.length === 0 ? (
+            <p className="text-muted-foreground text-sm">Không có token nào đang dùng được.</p>
+          ) : (
+            <ul aria-label="Token đang dùng được" className="flex flex-col gap-2">
+              {active.map((token) => (
+                <ActiveToken
+                  key={token.id}
+                  token={token}
+                  onRevoked={() => {
+                    setNotice(`Đã thu hồi ${token.name}.`)
+                    focusLater(() => list.current)
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       <p role="status" className="sr-only">
         {notice}
@@ -109,21 +139,62 @@ export function TokensSection() {
   )
 }
 
-function CreateToken({ onCreated }: { onCreated: (token: string) => void }) {
+/** One press of "Tạo token": the tokens there were before it (null when not loaded), and the name it asks for. */
+interface Attempt {
+  before: Set<number> | null
+  name: string
+}
+
+/** The tokens that one attempt may have made: new since it started, with its name. */
+const madeBy = (attempt: Attempt, tokens: ApiTokenInfo[]) =>
+  tokens.filter((token) => attempt.before !== null && !attempt.before.has(token.id) && token.name === attempt.name)
+
+function CreateToken({
+  tokens,
+  onCreated,
+}: {
+  /** Every token, to tell one made by a request whose answer was lost; undefined while the list is not loaded. */
+  tokens: ApiTokenInfo[] | undefined
+  onCreated: (token: string) => void
+}) {
   const id = useId()
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [scopes, setScopes] = useState<TokenScope[]>([])
   const create = useMutation({
-    mutationFn: () => createToken({ name: name.trim(), scopes }),
+    mutationFn: (attempt: Attempt) =>
+      sendSecret(
+        () => createToken({ name: attempt.name, scopes }),
+        () => readTokens(queryClient),
+        // Without the list from before, a new token cannot be told apart.
+        ({ tokens: now }) => (attempt.before ? madeBy(attempt, now).map((token) => token.id) : null),
+      ),
     onSuccess: ({ token, info }) => {
       onCreated(token)
       queryClient.setQueryData(tokensQuery.queryKey, (data) => data && { tokens: [info, ...data.tokens] })
     },
+    onError: () => void queryClient.invalidateQueries({ queryKey: tokensQuery.queryKey }),
+    // The answer holds the token: nothing keeps it once the form is gone.
+    gcTime: 0,
   })
+  const lost = create.error instanceof SecretNotShown || create.error instanceof OutcomeUnknown
+  /**
+   * Made by the request whose answer was lost, and not revoked yet. Checked against the list as it is now, which keeps
+   * coming: a dropped request can still be carried out after the check.
+   */
+  const unknown =
+    lost && create.variables && tokens ? madeBy(create.variables, tokens).filter((token) => !token.revokedAt) : []
+  const error =
+    unknown.length > 0
+      ? `Token ${unknown.map((token) => `“${token.name}”`).join(', ')} đã được tạo nhưng chưa hiện ra vì mất kết nối hoặc hub gặp lỗi trước khi trả lời. Không ai có token đó: hãy thu hồi ${unknown.length > 1 ? 'các token này' : 'nó'} ở danh sách bên dưới rồi tạo token mới.`
+      : create.error instanceof SecretNotShown
+        ? null
+        : create.isError
+          ? errorText(create.error, 'Không tạo được token.', 'token đã được tạo chưa', false)
+          : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    create.mutate()
+    create.mutate({ before: tokens ? new Set(tokens.map((token) => token.id)) : null, name: name.trim() })
   }
 
   return (
@@ -169,15 +240,12 @@ function CreateToken({ onCreated }: { onCreated: (token: string) => void }) {
       </fieldset>
       <Button
         type="submit"
-        className="mt-3 h-11 px-4"
+        className="mt-3 min-h-11 px-4"
         disabled={create.isPending || name.trim() === '' || scopes.length === 0}
       >
         {create.isPending ? 'Đang tạo…' : 'Tạo token'}
       </Button>
-      <ErrorAlert
-        message={create.isError ? errorText(create.error, 'Không tạo được token.') : null}
-        className="mt-3 empty:mt-0"
-      />
+      <ErrorAlert message={error} className="mt-3 empty:mt-0" />
     </form>
   )
 }
@@ -186,15 +254,22 @@ function ActiveToken({ token, onRevoked }: { token: ApiTokenInfo; onRevoked: () 
   const queryClient = useQueryClient()
   const [asking, setAsking] = useState(false)
   const revoke = useMutation({
-    mutationFn: () => revokeToken(token.id),
+    mutationFn: () =>
+      sendChecked(
+        () => revokeToken(token.id),
+        () => readTokens(queryClient),
+        (data) => (data.tokens.find((other) => other.id === token.id)?.revokedAt ? data : undefined),
+      ),
     onSuccess: (data) => {
       onRevoked()
       queryClient.setQueryData(tokensQuery.queryKey, data)
     },
+    onError: () => void queryClient.invalidateQueries({ queryKey: tokensQuery.queryKey }),
   })
+  const error = revoke.isError ? errorText(revoke.error, 'Không thu hồi được token.', 'token đã bị thu hồi chưa') : null
 
   return (
-    <li className="flex items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
+    <li className="flex flex-wrap items-center gap-3 rounded-xl border border-border py-2 pr-2 pl-3 [overflow-wrap:anywhere]">
       <div className="min-w-0 flex-1">
         <p className="font-medium text-sm">{token.name}</p>
         <p className="text-muted-foreground text-sm">
@@ -204,23 +279,28 @@ function ActiveToken({ token, onRevoked }: { token: ApiTokenInfo; onRevoked: () 
       </div>
       <Button
         variant="outline"
-        className="h-11 px-3"
-        aria-label={`Thu hồi ${token.name}`}
+        className="min-h-11 px-3"
+        aria-label={`${revoke.isPending ? 'Đang thu hồi' : 'Thu hồi'} ${token.name}`}
+        disabled={revoke.isPending}
+        focusableWhenDisabled
         onClick={() => setAsking(true)}
       >
-        Thu hồi
+        {revoke.isPending ? 'Đang thu hồi…' : 'Thu hồi'}
       </Button>
+      {/* The dialog was closed before the answer came. */}
+      <ErrorAlert message={asking ? null : error} className="basis-full empty:sr-only" />
       <ConfirmDialog
         open={asking}
         title={`Thu hồi token “${token.name}”?`}
         confirmLabel="Thu hồi"
+        pendingLabel="Đang thu hồi…"
         destructive
         pending={revoke.isPending}
-        error={revoke.isError ? errorText(revoke.error, 'Không thu hồi được token.') : null}
+        error={error}
         onConfirm={() => revoke.mutate()}
         onClose={() => {
           setAsking(false)
-          revoke.reset()
+          if (!revoke.isPending) revoke.reset()
         }}
       >
         <p>Chương trình đang dùng token này bị từ chối ngay. Không khôi phục lại được; khi cần thì tạo token mới.</p>

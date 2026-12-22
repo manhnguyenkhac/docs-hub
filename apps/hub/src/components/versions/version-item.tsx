@@ -73,7 +73,7 @@ export function VersionItem({
               params={{ slug }}
               search={{ from: previous?.commit, to: version.commit }}
               aria-label={`So sánh với bản trước: ${name}`}
-              className={cn(buttonVariants({ variant: 'outline' }), 'h-11 px-4')}
+              className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 px-4')}
             >
               <GitCompareArrows aria-hidden="true" />
               So sánh
@@ -82,7 +82,7 @@ export function VersionItem({
           {!version.current && (
             <Button
               variant="outline"
-              className="h-11 px-4"
+              className="min-h-11 px-4"
               aria-haspopup="dialog"
               aria-label={`Khôi phục: ${name}`}
               onClick={onRestore}

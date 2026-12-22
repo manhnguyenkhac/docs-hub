@@ -1,7 +1,6 @@
 import {
   type CatalogPage,
   type CatalogSearch,
-  formatDateTime,
   isStale,
   matchesSearch,
   PAGE_STATUSES,
@@ -13,15 +12,17 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { CloudOff, LogOut, Search, Settings, Upload } from 'lucide-react'
+import { LogOut, Search, Settings, Upload } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { PageCard } from '@/components/page-card'
+import { SavedCopyNotice } from '@/components/saved-copy-notice'
 import { Screen } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ApiError, meQuery, pagesQuery, signOut } from '@/lib/api'
 import { label } from '@/lib/catalog-labels'
 import { ensureOwner } from '@/lib/guard'
+import { useDocumentTitle } from '@/lib/use-document-title'
 
 export const Route = createFileRoute('/')({
   validateSearch: (search: Record<string, unknown>): CatalogSearch => parseCatalogSearch(search),
@@ -44,6 +45,7 @@ function filterPages(pages: CatalogPage[], search: CatalogSearch, query: string)
 }
 
 function CatalogScreen() {
+  useDocumentTitle()
   const search = Route.useSearch()
   const navigate = useNavigate({ from: '/' })
   const queryClient = useQueryClient()
@@ -93,6 +95,8 @@ function CatalogScreen() {
   }
   const sessionEnded = pages.error instanceof ApiError && pages.error.status === 401
   const offline = pages.error instanceof TypeError || (pages.isError && !navigator.onLine)
+  /** A refresh failed: the list loaded before stays, marked as possibly old. */
+  const refreshFailed = pages.isError && pages.data !== undefined && !sessionEnded
 
   return (
     <Screen>
@@ -136,10 +140,37 @@ function CatalogScreen() {
             {all ? (filtered ? `${visible.length} / ${all.length} trang` : `${all.length} trang`) : ''}
           </p>
         </div>
-        <SavedCopyNotice savedAt={pages.data?.savedAt} />
+        <SavedCopyNotice savedAt={pages.data?.savedAt} className="mt-1" />
+        {/* A refresh failed: the list loaded before stays, marked as possibly old. */}
+        <ErrorAlert
+          message={
+            !refreshFailed
+              ? null
+              : offline
+                ? 'Không có kết nối mạng nên danh mục chưa được làm mới. Danh sách dưới đây có thể đã cũ.'
+                : 'Không làm mới được danh mục. Danh sách dưới đây có thể đã cũ.'
+          }
+          className="mt-1 empty:mt-0"
+        />
+        {refreshFailed && (
+          <Button
+            variant="outline"
+            className="mt-2 min-h-11 px-4"
+            disabled={pages.isFetching}
+            onClick={() => void pages.refetch()}
+          >
+            Thử lại
+          </Button>
+        )}
         <CatalogBody
           state={
-            pages.isPending || sessionEnded ? 'loading' : pages.isError ? (offline ? 'offline' : 'error') : 'ready'
+            pages.isPending || sessionEnded
+              ? 'loading'
+              : pages.isError && !pages.data
+                ? offline
+                  ? 'offline'
+                  : 'error'
+                : 'ready'
           }
           onRetry={() => void pages.refetch()}
           retrying={pages.isFetching}
@@ -158,21 +189,6 @@ function CatalogScreen() {
         </CatalogBody>
       </section>
     </Screen>
-  )
-}
-
-/** Says that the list is the copy saved on this device; the live region stays so that it is announced when it appears. */
-function SavedCopyNotice({ savedAt }: { savedAt: number | undefined }) {
-  const [date, time] = savedAt === undefined ? [] : formatDateTime(savedAt).split(' ')
-  return (
-    <div role="status">
-      {savedAt !== undefined && (
-        <p className="mt-1 flex gap-2 rounded-lg bg-muted p-3 text-sm">
-          <CloudOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          Đang xem bản đã lưu lúc {time} {date}.
-        </p>
-      )}
-    </div>
   )
 }
 
@@ -196,7 +212,7 @@ function CatalogHeader() {
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <h1 className="whitespace-nowrap font-semibold text-xl sm:text-2xl">docs-hub</h1>
         <nav aria-label="Chính" className="flex items-center sm:gap-1">
-          <Link to="/publish" className={cn(buttonVariants(), 'h-11 px-3 sm:px-4')}>
+          <Link to="/publish" className={cn(buttonVariants(), 'min-h-11 px-3 sm:px-4')}>
             <Upload aria-hidden="true" />
             Đăng trang
           </Link>
@@ -328,7 +344,7 @@ function CatalogBody({
               : 'Không tải được danh mục. Vui lòng thử lại.'
           }
         />
-        <Button variant="outline" className="mt-3 h-11 px-4" disabled={retrying} onClick={onRetry}>
+        <Button variant="outline" className="mt-3 min-h-11 px-4" disabled={retrying} onClick={onRetry}>
           Thử lại
         </Button>
       </div>
@@ -348,7 +364,7 @@ function CatalogBody({
     return (
       <div className="mt-3 rounded-2xl border border-border border-dashed p-6 text-center">
         <p className="font-medium">Không có trang nào khớp.</p>
-        <Button variant="outline" className="mt-3 h-11 px-4" onClick={onClear}>
+        <Button variant="outline" className="mt-3 min-h-11 px-4" onClick={onClear}>
           Xoá bộ lọc
         </Button>
       </div>
@@ -359,7 +375,7 @@ function CatalogBody({
       {children}
       {filtered && (
         <div className="mt-4 flex justify-center">
-          <Button variant="ghost" className="h-11 px-4" onClick={onClear}>
+          <Button variant="ghost" className="min-h-11 px-4" onClick={onClear}>
             Xoá bộ lọc
           </Button>
         </div>

@@ -55,7 +55,7 @@ function MetaPanel({ page }: { page: CatalogPage }) {
             <Link
               to="/publish"
               search={{ slug: page.slug }}
-              className={cn(buttonVariants({ variant: 'secondary' }), 'h-11 px-4')}
+              className={cn(buttonVariants({ variant: 'secondary' }), 'min-h-11 px-4')}
             >
               <Upload aria-hidden="true" />
               Đăng phiên bản mới
@@ -63,7 +63,7 @@ function MetaPanel({ page }: { page: CatalogPage }) {
             <Button
               ref={editButton}
               variant="outline"
-              className="h-11 px-4"
+              className="min-h-11 px-4"
               onClick={() => {
                 setSaved(null)
                 setEditing(true)
@@ -149,9 +149,12 @@ function ArchiveButton({
     onSuccess: (meta) => {
       showMetaInCatalog(queryClient, page.slug, meta)
       onSaved(
-        meta.status === 'archived'
-          ? 'Đã lưu trữ. Trang vẫn mở được như cũ, danh mục ghi là Lưu trữ.'
-          : 'Đã bỏ lưu trữ. Trang trở lại trạng thái Đang dùng.',
+        meta.status !== 'archived'
+          ? 'Đã bỏ lưu trữ. Trang trở lại trạng thái Đang dùng.'
+          : // Archiving does not change who may open the page; a page taken down stays down.
+            page.visibility === 'gone'
+            ? 'Đã lưu trữ. Trang vẫn đang gỡ, không ai mở được; danh mục ghi là Lưu trữ.'
+            : 'Đã lưu trữ. Trang vẫn mở được như cũ, danh mục ghi là Lưu trữ.',
       )
     },
     onError: (error) => {
@@ -171,7 +174,7 @@ function ArchiveButton({
   const settled = code === 'commit_unknown' && page.status === change.variables
   return (
     <>
-      <Button variant="outline" className="h-11 px-4" disabled={change.isPending} onClick={start}>
+      <Button variant="outline" className="min-h-11 px-4" disabled={change.isPending} onClick={start}>
         <Icon aria-hidden="true" />
         {name}
       </Button>
@@ -180,7 +183,7 @@ function ArchiveButton({
         className="basis-full empty:sr-only"
       />
       {changed && (
-        <Button variant="outline" className="h-11 px-4" onClick={start}>
+        <Button variant="outline" className="min-h-11 px-4" onClick={start}>
           Tải phiên bản mới nhất rồi {name.toLocaleLowerCase('vi')}
         </Button>
       )}

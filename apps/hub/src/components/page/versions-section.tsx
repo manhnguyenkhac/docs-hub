@@ -54,7 +54,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
         <ErrorAlert message={loadErrorMessage(list.error, 'danh sách phiên bản')} />
         <Button
           variant="outline"
-          className="mt-3 h-11 px-4"
+          className="mt-3 min-h-11 px-4"
           disabled={list.isFetching}
           onClick={() => void list.refetch()}
         >
@@ -107,7 +107,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
       {list.hasNextPage && (
         <Button
           variant="outline"
-          className="mt-3 h-11 w-full px-4"
+          className="mt-3 min-h-11 w-full px-4"
           disabled={list.isFetchingNextPage}
           onClick={() => void list.fetchNextPage()}
         >

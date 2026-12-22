@@ -346,6 +346,14 @@ test('does not say that archiving failed when the hub cannot tell', async ({ pag
   expect(state.saves).toHaveLength(2)
 })
 
+test('does not say that a page taken down opens after archiving', async ({ page }) => {
+  await mockApi(page, undefined, { ...ENTRY, visibility: 'gone' })
+  await page.goto('/pages/cai-dat')
+  await section(page).getByRole('button', { name: 'Lưu trữ trang' }).click()
+  await expect(outcome(page)).toContainText('Đã lưu trữ. Trang vẫn đang gỡ, không ai mở được')
+  await expect(outcome(page)).not.toContainText('mở được như cũ')
+})
+
 test('archives and brings back without touching the other fields', async ({ page }) => {
   const state = await mockApi(page)
   await page.goto('/pages/cai-dat')

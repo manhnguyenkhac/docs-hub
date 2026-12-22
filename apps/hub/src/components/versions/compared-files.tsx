@@ -46,7 +46,7 @@ export function ComparedFiles({ slug, from, to }: { slug: string; from: string; 
           <ErrorAlert message={loadErrorMessage(error, 'danh sách file của hai phiên bản')} className="mt-3" />
           <Button
             variant="outline"
-            className="mt-3 h-11 px-4"
+            className="mt-3 min-h-11 px-4"
             disabled={before.isFetching || after.isFetching}
             onClick={() => {
               if (before.isError) void before.refetch()

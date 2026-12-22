@@ -74,14 +74,14 @@ function NewVersion({ slug }: { slug: string }) {
           <div className="mt-3 flex flex-wrap gap-2">
             <Button
               variant="outline"
-              className="h-11 px-4"
+              className="min-h-11 px-4"
               disabled={meta.isFetching}
               onClick={() => void meta.refetch()}
             >
               Thử lại
             </Button>
             {code === 'page_not_found' && (
-              <Link to="/publish" search={{}} className={cn(buttonVariants({ variant: 'ghost' }), 'h-11 px-4')}>
+              <Link to="/publish" search={{}} className={cn(buttonVariants({ variant: 'ghost' }), 'min-h-11 px-4')}>
                 Đăng thành trang mới
               </Link>
             )}
