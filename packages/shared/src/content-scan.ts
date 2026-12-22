@@ -13,18 +13,18 @@ const PRIVATE_KEY = /-----BEGIN (?:[A-Z]+ ){0,2}PRIVATE KEY(?: BLOCK)?-----|PuTT
 /** The first line of a PEM file in base64, as in a kubeconfig; a certificate starts with the same characters. */
 const BASE64_PEM = /LS0tLS1CRUdJTi[A-Za-z0-9+/]{38}/g
 // No match inside a longer run of base64 (inlined images). Every repeat has an end: V8 throws when it follows an
-// open-ended one over some 16 million characters.
+// open-ended one over some 16 million characters. A token of a fixed length must end there; one of a variable length
+// may go on past the end of its repeat, so nothing is checked after it.
+const FIXED_TOKENS = ['dhp_[A-Za-z0-9_-]{43}', 'AKIA[0-9A-Z]{16}', 'AIza[0-9A-Za-z_-]{35}']
+const VARIABLE_TOKENS = [
+  'gh[pousr]_[A-Za-z0-9]{36,255}',
+  'github_pat_[A-Za-z0-9_]{50,255}',
+  'xox[abprs]-[0-9A-Za-z-]{20,255}',
+  'sk-[A-Za-z0-9_-]{32,255}',
+  'glpat-[0-9A-Za-z_-]{20,255}',
+]
 const TOKEN = new RegExp(
-  `(?<![A-Za-z0-9+/_-])(?:${[
-    'dhp_[A-Za-z0-9_-]{43}',
-    'gh[pousr]_[A-Za-z0-9]{36,255}',
-    'github_pat_[A-Za-z0-9_]{50,255}',
-    'AKIA[0-9A-Z]{16}',
-    'AIza[0-9A-Za-z_-]{35}',
-    'xox[abprs]-[0-9A-Za-z-]{20,255}',
-    'sk-[A-Za-z0-9_-]{32,255}',
-    'glpat-[0-9A-Za-z_-]{20,255}',
-  ].join('|')})(?![A-Za-z0-9+/])`,
+  `(?<![A-Za-z0-9+/_-])(?:(?:${FIXED_TOKENS.join('|')})(?![A-Za-z0-9+/])|${VARIABLE_TOKENS.join('|')})`,
 )
 // A dot behind an address ends the sentence unless a digit follows.
 const ADDRESS = /(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\d)/g
@@ -36,21 +36,49 @@ const MEDIA = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp[34]|we
 /** Files with text that is not readable as it is. Others of that sort are noticed by their content. */
 const PACKED = /\.(?:pdf|zip|gz|7z|rar|docx?|xlsx?|pptx?|wasm)$/i
 
+/** How much of a file with the name of an image, font or media file is read to tell whether it is text. */
+const PEEK_BYTES = 1024
+
 /**
- * Looks into one file; `read` is not called when its name says that there is no use. Never rejects: what could not be
- * looked into is a finding too. `isText`: the content was given as text, whatever the name says.
+ * Looks into one file. `read(bytes)` may return just the first `bytes` bytes; it is not called when the name says that
+ * there is no use. Never rejects: what could not be looked into is a finding too, except for a real image, font or
+ * media file, which is never mentioned. `isText`: the content was given as text, whatever the name says.
  */
-export async function scanFile(path: string, read: () => Promise<Uint8Array>, isText = false): Promise<ScanFinding[]> {
+export async function scanFile(
+  path: string,
+  read: (bytes?: number) => Promise<Uint8Array>,
+  isText = false,
+): Promise<ScanFinding[]> {
   const notScanned: ScanFinding = { kind: 'not_scanned', path, samples: [] }
-  if (!isText && MEDIA.test(path)) return []
   if (!isText && PACKED.test(path)) return [notScanned]
+  const media = !isText && MEDIA.test(path)
   try {
-    const bytes = await read()
+    let bytes: Uint8Array
+    if (media) {
+      // A key renamed to look like a picture is text; real pictures are not.
+      const start = await read(PEEK_BYTES)
+      if (!isUtf8Text(start.subarray(0, PEEK_BYTES))) return []
+      bytes = start.byteLength === PEEK_BYTES ? await read() : start
+    } else {
+      bytes = await read()
+    }
     const text = new TextDecoder(encodingOf(bytes)).decode(bytes)
     const findings = scanText(path, text)
     return text.includes('\0') ? [...findings, notScanned] : findings
   } catch {
-    return [notScanned]
+    return media ? [] : [notScanned]
+  }
+}
+
+/** Images, fonts and media have NUL bytes or bytes that are no UTF-8 near their start. */
+function isUtf8Text(start: Uint8Array): boolean {
+  if (start.includes(0)) return false
+  try {
+    // `stream`: the last character may be cut off.
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(start, { stream: true })
+    return true
+  } catch {
+    return false
   }
 }
 

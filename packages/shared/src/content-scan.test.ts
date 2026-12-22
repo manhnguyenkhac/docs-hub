@@ -26,6 +26,12 @@ describe('scanText', () => {
     expect(kinds(`DOCS_HUB_TOKEN=${token.slice(0, -1)}\n`)).toEqual([])
   })
 
+  it('finds a token longer than the longest length it looks at', () => {
+    for (const prefix of [`ghp${'_'}`, `github${'_'}pat_`, 'sk-', 'xoxb-', 'glpat-']) {
+      expect(kinds(`TOKEN=${prefix}${'a1B2'.repeat(80)}\n`)).toEqual(['token'])
+    }
+  })
+
   it('finds PGP and PuTTY keys, and a PEM key in base64, but no certificate', () => {
     const pem = (name: string) => [['-----BEGIN', name].join(' '), 'MIIB'.repeat(8), ''].join('-----\n')
     expect(kinds(pem(['PGP', 'PRIVATE KEY BLOCK'].join(' ')))).toEqual(['private_key'])
@@ -130,15 +136,44 @@ describe('scanFile', () => {
     expect(await scan('a.html', utf8(`${token}\0`))).toEqual([found, notScanned('a.html')])
   })
 
-  it('says so about archives, Office files and PDF without reading them, and nothing about images and fonts', async () => {
-    const refuse = () => Promise.reject(new Error('read'))
+  it('says so about archives, Office files and PDF without reading them', async () => {
     for (const path of ['a.zip', 'A.PDF', 'b.docx', 'c.xls', 'd.gz', 'e.wasm']) {
       expect(await scan(path, utf8('%PDF-1.7'))).toEqual([notScanned(path)])
     }
-    for (const path of ['a.png', 'font.WOFF2', 'a.mp4']) expect(await scanFile(path, refuse)).toEqual([])
     for (const path of ['index.html', 'logo.svg', 'LICENSE']) {
       expect(await scan(path, utf8(token))).toEqual([{ ...found, path }])
     }
+  })
+
+  it('looks into text with the name of an image, and says nothing about real images, fonts and media', async () => {
+    const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52)
+    const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46)
+    const gif = Uint8Array.of(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x2c, 0x01, 0x2c, 0x01, 0xf7, 0x7f, 0x01)
+    const woff2 = Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0, 1, 0, 0)
+    for (const [path, bytes] of [
+      ['a.png', png],
+      ['b.JPG', jpeg],
+      ['c.gif', gif],
+      ['font.WOFF2', woff2],
+    ] as const) {
+      expect(await scan(path, bytes)).toEqual([])
+    }
+    // A key renamed to look like a picture; a tiny file that is text says nothing either.
+    expect(await scan('khoa.png', utf8(token))).toEqual([{ ...found, path: 'khoa.png' }])
+    expect(await scan('a.png', utf8('x'))).toEqual([])
+    expect(await scanFile('a.png', () => Promise.reject(new Error('gone')))).toEqual([])
+  })
+
+  it('reads only the start of a media file that is no text', async () => {
+    const video = new Uint8Array(1_000_000).fill(1)
+    video[2] = 0
+    const asked: (number | undefined)[] = []
+    const read = async (bytes?: number) => {
+      asked.push(bytes)
+      return video.subarray(0, bytes)
+    }
+    expect(await scanFile('a.mp4', read)).toEqual([])
+    expect(asked).toEqual([1024])
   })
 
   it('looks into text whatever its name is', async () => {

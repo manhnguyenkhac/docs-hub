@@ -35,6 +35,7 @@ npx --no -- docs-hub push ./dist --slug demo --note "Sửa mục 3"             
 npx --no -- docs-hub list --search "cai dat"
 npx --no -- docs-hub versions demo
 npx --no -- docs-hub restore demo <commit>
+npx --no -- docs-hub push ./dist --slug demo --customer "Khách B" --customer-change rename           # sửa tên khách
 ```
 
 Từ thư mục khác, gọi thẳng file:
@@ -51,7 +52,7 @@ node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
 - Biến môi trường đặt cho cả tài khoản (`setx`, `~/.bashrc`…) thì mọi chương trình đều đọc được, kể cả shell của trợ lý AI. Hãy đặt theo từng phiên như trên, trong terminal không chạy trợ lý. Trợ lý dùng một token riêng (xem [MCP server](../mcp/README.md#an-toàn)) để thu hồi được từng cái.
 - CLI chỉ đọc token từ biến môi trường, từ chối token gõ trên dòng lệnh, không in token ra và không đi theo chuyển hướng.
 - Xem dòng "Quyền xem" trước khi đăng hay khôi phục: trang không ở mức Riêng tư thì người khác thấy nội dung mới ngay sau khi deploy. Trong lúc gửi file mà trang chuyển sang một mức chia sẻ khác mức đã in ra thì lệnh dừng trước khi ghi phiên bản.
-- Đọc mục "Cần xem lại nội dung": CLI tìm khoá riêng, token có tiền tố quen thuộc (kể cả token của hub) và địa chỉ IP nội bộ, nhưng chỉ cảnh báo, không chặn. File nén, Office, PDF và file không đọc được như văn bản được báo là chưa kiểm tra; ảnh, phông chữ, âm thanh và video thì không quét và không báo. Không có cảnh báo không có nghĩa là không có bí mật.
+- Đọc mục "Cần xem lại nội dung": CLI tìm khoá riêng, token có tiền tố quen thuộc (kể cả token của hub) và địa chỉ IP nội bộ, nhưng chỉ cảnh báo, không chặn. File nén, Office, PDF và file không đọc được như văn bản được báo là chưa kiểm tra. File mang đuôi ảnh, phông chữ, âm thanh hay video chỉ được quét khi phần đầu của nó là văn bản (ví dụ một khoá bị đổi tên thành `.png`); ảnh thật thì không báo gì. Không có cảnh báo không có nghĩa là không có bí mật.
 - Dừng lệnh (Ctrl+C), mất mạng hoặc hub lỗi đúng lúc đang ghi (mã `commit_unknown`) vẫn có thể để lại phiên bản mới. Chạy `versions <slug>` để biết chắc.
 
 ## Cách `push` hoạt động
@@ -59,6 +60,9 @@ node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
 - Thư mục là chính các file của trang, hoặc thư mục có `page.json` cạnh `site/` như `pages/<slug>/` trong repo nội dung (khi đó chỉ `site/` được đăng).
 - Nội dung thư mục thay toàn bộ phiên bản cũ; file đã có trên hub không phải gửi lại, file không còn trong thư mục sẽ bị bỏ. Không có gì đổi thì không tạo phiên bản.
 - Trang đã có giữ nguyên thông tin mô tả. `page.json` (nếu có) thay toàn bộ thông tin, tham số như `--title` thay từng mục. Riêng khách hàng: `page.json` không ghi `customer` thì giữ khách hàng hiện tại và báo lại; muốn xoá, dùng `--customer ""`.
+- Khách hàng đổi (kể cả thêm hoặc xoá) thì phải nói đó là trường hợp nào, nếu không lệnh dừng trước khi gửi và nêu cả hai tên. CLI so với cả danh mục của hub lẫn `page.json` hiện tại, vì sau một `git push` hai nơi có thể khác nhau vài phút:
+  - `--customer-change rename`: chỉ sửa tên của cùng một khách. Quyền xem, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu giữ nguyên.
+  - `--customer-change transfer`: giao trang cho khách khác. Hub đưa trang về Riêng tư (trang đã gỡ thì vẫn ở mức Đã gỡ), xoá mật khẩu, thu hồi mọi link chia sẻ và xoá dữ liệu ứng dụng đã lưu của trang. Không hoàn tác được, kể cả bằng `restore`.
 - Bị từ chối trước khi gửi: thư mục có `.git` ở gốc (đó là cả dự án, không phải trang), symlink và junction, file bí mật (`.env`, khoá SSH, `*.pem`, `*.key`, `*.ppk`, `*.pfx`, `*.p12`…), tên bắt đầu bằng dấu chấm (trừ `.well-known` và `.nojekyll`), tên dành riêng, file quá 25 MiB, quá 500 file.
 - `.git` ở thư mục con, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX` được bỏ qua và có thông báo.
 - File đổi nội dung giữa lúc kiểm tra và lúc gửi thì lệnh dừng: thứ được gửi đúng là thứ đã kiểm tra.
@@ -67,3 +71,5 @@ node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
 
 - File và `page.json` của bản cũ trở thành phiên bản mới nhất; bản hiện tại vẫn nằm trong lịch sử. File mà bản cũ không có sẽ bị bỏ khỏi trang.
 - Trước khi khôi phục, CLI in các file thêm, đổi, bỏ, thông tin đổi, quyền xem và cảnh báo nội dung của những file mà bản hiện tại không có. Bản khác hơn 500 file phải khôi phục trên hub.
+- Bản cũ có khách hàng khác bản hiện tại thì cần `--customer-change rename` hoặc `transfer`, như khi `push`.
+- CLI so với phiên bản mới nhất trong repo nội dung, kể cả khi danh mục của hub chưa có trang (vừa `git push`, hoặc `page.json` hiện tại hỏng); khi đó quyền xem là "chưa rõ". Ngay trước khi ghi, CLI đọc lại phiên bản mới nhất: có bản mới hơn bản đã so thì dừng (`page_changed`) và không khôi phục gì.

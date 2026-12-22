@@ -3,6 +3,8 @@ import {
   type CatalogQuery,
   type CatalogResponse,
   type CommitResponse,
+  type CustomerChange,
+  customerNamesOf,
   type GitTree,
   GitTreeSchema,
   type HubFetch,
@@ -11,6 +13,7 @@ import {
   PAGE_TYPES,
   type PageMetaResponse,
   PageMetaSchema,
+  type Restore,
   type VersionsResponse,
 } from '@docs-hub/shared'
 import { z } from 'zod'
@@ -193,12 +196,10 @@ export class HubClient {
     return new Uint8Array(await response.arrayBuffer())
   }
 
-  async restore(slug: string, commit: string): Promise<string> {
-    const init = {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commit }),
-    }
+  /** `customerChange`: the answer when the customer of the restored version differs from the page's (D-67). */
+  async restore(slug: string, commit: string, customerChange?: CustomerChange): Promise<string> {
+    const request: Restore = { commit, ...(customerChange ? { customerChange } : {}) }
+    const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }
     return (await this.#json(`/api/pages/${slug}/restore`, CommitSchema, init)).commit
   }
 }
@@ -213,6 +214,8 @@ function networkError(error: unknown): HubToolError {
 }
 
 async function responseError(response: HubResponse): Promise<HubToolError> {
-  const body = ErrorSchema.safeParse(await response.json().catch(() => null))
-  return hubError(body.success ? body.data.error.code : `http_${response.status}`, response.status)
+  const json: unknown = await response.json().catch(() => null)
+  const body = ErrorSchema.safeParse(json)
+  const code = body.success ? body.data.error.code : `http_${response.status}`
+  return hubError(code, response.status, [], customerNamesOf(json))
 }

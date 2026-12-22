@@ -1,5 +1,6 @@
 import {
   COMMIT_SHA_PATTERN,
+  type CustomerChange,
   checkSiteFiles,
   gitBlobSha,
   isHiddenSiteName,
@@ -21,7 +22,15 @@ import {
 import { fileChanged, HubToolError, hubError, UsageError } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { changedFields, type MetaOverrides, resolveMeta } from './page-meta.ts'
-import { commitUnknown, compareFiles, mostSeriousFirst, stopWhenShared, type VersionPlan } from './version-plan.ts'
+import {
+  commitUnknown,
+  compareFiles,
+  customerChangeAnswer,
+  customerChangeOf,
+  mostSeriousFirst,
+  stopWhenShared,
+  type VersionPlan,
+} from './version-plan.ts'
 import { visibilityOf } from './visibility.ts'
 
 export const MAX_NOTE_LENGTH = 200
@@ -96,6 +105,7 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
     changes,
     warnings,
     metaChanges,
+    customerChange: base && !upToDate ? customerChangeOf(listed, base.meta, meta) : null,
     customerKept:
       meta.customer !== undefined &&
       input.meta?.customer === undefined &&
@@ -164,13 +174,18 @@ async function inspectFiles(
 
 /**
  * Sends the plan and returns the new commit. The caller has shown the plan; when the owner shares the page during the
- * upload it stops.
+ * upload it stops. `customerChange` is the owner's answer when the plan has another customer.
  */
 export async function executePublish(
   hub: HubClient,
   plan: PublishPlan,
-  options: { onProgress?: (progress: PublishProgress) => void; signal?: AbortSignal } = {},
+  options: {
+    onProgress?: (progress: PublishProgress) => void
+    signal?: AbortSignal
+    customerChange?: CustomerChange | undefined
+  } = {},
 ): Promise<string> {
+  const customerChange = customerChangeAnswer(plan, options.customerChange)
   let committing = false
   let commit: string
   try {
@@ -182,6 +197,7 @@ export async function executePublish(
       base: plan.base,
       ...(plan.note === undefined ? {} : { note: plan.note }),
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(customerChange ? { customerChange } : {}),
       beforeCommit: () => stopWhenShared(hub, plan),
       onProgress(progress) {
         committing ||= progress.phase === 'commit'
@@ -191,7 +207,7 @@ export async function executePublish(
   } catch (error) {
     if (!(error instanceof PublishError)) throw error
     if (committing && mayHaveCommitted(error)) throw commitUnknown(plan.slug)
-    throw hubError(error.code, error.status, error.problems)
+    throw hubError(error.code, error.status, error.problems, error.customer)
   }
   if (!COMMIT_SHA_PATTERN.test(commit)) throw commitUnknown(plan.slug)
   return commit

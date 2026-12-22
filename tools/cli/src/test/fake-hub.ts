@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import {
   type CatalogPage,
   type CatalogVisibility,
+  type CustomerChange,
   checkSiteFiles,
   type PageMeta,
   PageMetaSchema,
@@ -60,6 +61,12 @@ export class FakeHub {
   readonly overrides = new Map<string, Answer>()
   /** Runs when `METHOD /path` was answered: what the owner does meanwhile. */
   readonly meanwhile = new Map<string, () => void>()
+  /** Pages the catalog does not list yet, as after a `git push` that the hub has not seen: no version is current. */
+  readonly uncatalogued = new Set<string>()
+  /** The catalog's customer of a page when it is not yet the one in page.json, as after a `git push`. */
+  readonly catalogCustomer = new Map<string, string | null>()
+  /** `customerChange` of every commit and restore request that got that far, in order. */
+  readonly customerAnswers: (CustomerChange | undefined)[] = []
   #commits = 0
   readonly #server = createServer((request, response) => {
     this.#answer(request).then(
@@ -190,7 +197,7 @@ export class FakeHub {
           createdAt: '2026-11-05T02:30:00.000Z',
           source: 'hub',
           deployStatus: 'live',
-          current: version === current,
+          current: version === current && !this.uncatalogued.has(slug),
         }),
       )
       return { status: 200, body: { versions, nextPage: null } }
@@ -200,6 +207,8 @@ export class FakeHub {
     const version = stored.find(({ commit }) => commit === (listing?.[1] ?? restored))
     if (!version) return refuse(404, 'version_not_found')
     if (restored === undefined) return { status: 200, body: this.#tree(version) }
+    const refused = this.#customerChange(slug, version.meta, RestoreSchema.parse(body()).customerChange)
+    if (refused) return refused
     return { status: 200, body: { commit: this.#write(slug, version.meta, version.files, 'Khôi phục') } }
   }
 
@@ -214,11 +223,31 @@ export class FakeHub {
     if (baseTree !== null && !current) return refuse(404, 'page_not_found')
     if (baseTree !== null && current && this.#tree(current).sha !== baseTree) return refuse(409, 'page_changed')
     if (files.some((file) => !this.blobs.has(file.sha))) return refuse(422, 'unknown_blob')
+    const refused = current ? this.#customerChange(slug, meta, request.data.customerChange) : null
+    if (refused) return refused
     return { status: 200, body: { commit: this.#write(slug, meta, files, note ?? 'Cập nhật') } }
+  }
+
+  /** The hub's rule (D-67): another customer than the catalog's needs an answer; `transfer` makes the page private. */
+  #customerChange(slug: string, meta: PageMeta, answer: CustomerChange | undefined): Answer | null {
+    this.customerAnswers.push(answer)
+    const from = this.#customerOf(slug)
+    const to = meta.customer ?? null
+    if (from === to) return null
+    if (!answer) return refuse(409, 'customer_change_required', { customer: { from, to } })
+    this.catalogCustomer.delete(slug)
+    if (answer === 'transfer' && this.visibility.get(slug) !== 'gone') this.visibility.delete(slug)
+    return null
+  }
+
+  #customerOf(slug: string): string | null {
+    const known = this.catalogCustomer.get(slug)
+    return known === undefined ? (this.pages.get(slug)?.at(-1)?.meta.customer ?? null) : known
   }
 
   #catalog(query: URLSearchParams): CatalogPage[] {
     return [...this.pages]
+      .filter(([slug]) => !this.uncatalogued.has(slug))
       .map(([slug, stored]): CatalogPage => {
         const { meta } = stored.at(-1) as StoredVersion
         return {
@@ -226,7 +255,7 @@ export class FakeHub {
           title: meta.title,
           type: meta.type,
           project: meta.project,
-          customer: meta.customer ?? null,
+          customer: this.#customerOf(slug),
           status: meta.status,
           summary: meta.summary ?? null,
           tags: meta.tags,

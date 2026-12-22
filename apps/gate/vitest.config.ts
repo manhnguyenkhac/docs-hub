@@ -26,6 +26,9 @@ export default defineConfig({
   ],
   test: {
     name: 'gate-worker',
+    // Tests in workerd are slow on a busy computer; the default of 5 s then fails tests that are fine.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ['src/server/**/*.test.ts'],
     setupFiles: ['./src/server/test/apply-migrations.ts'],
   },

@@ -17,7 +17,9 @@ export function visibilityOf(listed: CatalogPage | undefined, newPage: boolean):
   return listed?.visibility ?? (newPage ? 'private' : null)
 }
 
-export function visibilityLine(visibility: CatalogVisibility | null): string {
+/** `reset`: the new version makes the page private, so its readers will not see it. */
+export function visibilityLine(visibility: CatalogVisibility | null, reset = false): string {
   const level = visibility === null ? 'chưa rõ (trang chưa có trong danh mục của hub)' : VISIBILITY_LABELS[visibility]
-  return `Quyền xem: ${level}${isShared(visibility) ? '. Người khác có thể thấy nội dung mới ngay sau khi deploy' : ''}`
+  const seen = isShared(visibility) && !reset
+  return `Quyền xem: ${level}${seen ? '. Người khác có thể thấy nội dung mới ngay sau khi deploy' : ''}`
 }

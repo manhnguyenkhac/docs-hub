@@ -1,5 +1,11 @@
 // What the MCP server shares with the command line.
-export { describePlan, describeRestore, itemLines } from './describe.ts'
+export {
+  customerChangeEffect,
+  customerChangeResult,
+  describePlan,
+  describeRestore,
+  itemLines,
+} from './describe.ts'
 export { HubToolError, UsageError } from './errors.ts'
 export { formatBytes, plain, safeJson } from './format.ts'
 export { HubClient, type HubConfig, hubConfigFrom, tokenHider } from './hub.ts'

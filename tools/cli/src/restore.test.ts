@@ -10,6 +10,7 @@ const plan: RestorePlan = {
   slug: 'demo',
   newPage: false,
   restoredFrom: 'a'.repeat(40),
+  comparedWith: 'b'.repeat(40),
   meta: PageMetaSchema.parse({ title: 'T', type: 'note', project: 'P', status: 'active' }),
   files: [],
   bytes: 0,
@@ -18,9 +19,14 @@ const plan: RestorePlan = {
   changes: null,
   warnings: [],
   metaChanges: [],
+  customerChange: null,
 }
 const failing = (code: string) => {
-  const hub = { listedPage: async () => undefined, restore: () => Promise.reject(hubError(code)) }
+  const hub = {
+    listedPage: async () => undefined,
+    versions: async () => ({ versions: [{ commit: plan.comparedWith }], nextPage: null }),
+    restore: () => Promise.reject(hubError(code)),
+  }
   return executeRestore(hub as unknown as HubClient, plan)
 }
 

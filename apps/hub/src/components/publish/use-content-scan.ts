@@ -21,7 +21,9 @@ export function useContentScan(files: readonly ChosenFile[]): { findings: ScanFi
       for (const { path, blob } of files.length > PUBLISH_MAX_FILES ? [] : files) {
         if (stale) return
         if (blob.size > SITE_MAX_FILE_BYTES) continue
-        findings.push(...(await scanFile(path, async () => new Uint8Array(await blob.arrayBuffer()))))
+        findings.push(
+          ...(await scanFile(path, async (bytes) => new Uint8Array(await blob.slice(0, bytes).arrayBuffer()))),
+        )
       }
       if (!stale) setResult({ files, findings })
     }, DELAY_MS)

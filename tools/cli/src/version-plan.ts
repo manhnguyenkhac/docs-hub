@@ -1,5 +1,12 @@
-import type { CatalogVisibility, PageMeta, ScanFinding } from '@docs-hub/shared'
-import { HubToolError } from './errors.ts'
+import type {
+  CatalogPage,
+  CatalogVisibility,
+  CustomerChange,
+  CustomerNames,
+  PageMeta,
+  ScanFinding,
+} from '@docs-hub/shared'
+import { customerChangeText, HubToolError } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { isShared, visibilityLine, visibilityOf } from './visibility.ts'
 
@@ -31,6 +38,8 @@ export interface VersionPlan {
   warnings: ScanFinding[]
   /** Metadata fields that differ from the current version. */
   metaChanges: string[]
+  /** The customer changes, which needs an answer: `rename` or `transfer` (CustomerChange). */
+  customerChange: CustomerNames | null
 }
 
 /** Compares two lists of files, path to SHA; null stands for a list that is not complete. */
@@ -54,6 +63,35 @@ const WARNING_ORDER: readonly ScanFinding['kind'][] = ['private_key', 'token', '
 
 export function mostSeriousFirst(warnings: readonly ScanFinding[]): ScanFinding[] {
   return warnings.toSorted((a, b) => WARNING_ORDER.indexOf(a.kind) - WARNING_ORDER.indexOf(b.kind))
+}
+
+/**
+ * The hub compares the customer of a new version with its catalog. page.json can be ahead of that for a few minutes after
+ * a `git push`, so a difference from either counts, the catalog's first. `current` is null when there is no page or its
+ * page.json is broken. A new page has nothing to change.
+ */
+export function customerChangeOf(
+  listed: CatalogPage | undefined,
+  current: PageMeta | null,
+  next: PageMeta,
+): CustomerNames | null {
+  const to = next.customer ?? null
+  const known = [...(listed ? [listed.customer] : []), ...(current ? [current.customer ?? null] : [])]
+  const from = known.find((customer) => customer !== to)
+  return from === undefined ? null : { from, to }
+}
+
+/**
+ * The answer to send: none when the customer stays, so that a stray one never counts. Refuses before anything is sent
+ * when the customer changes and there is no answer; the hub would refuse too, after the uploads.
+ */
+export function customerChangeAnswer(
+  plan: Pick<VersionPlan, 'customerChange'>,
+  answer: CustomerChange | undefined,
+): CustomerChange | undefined {
+  if (!plan.customerChange) return undefined
+  if (answer) return answer
+  throw new HubToolError('customer_change_required', `Chưa ghi gì: ${customerChangeText(plan.customerChange)}`)
 }
 
 /**

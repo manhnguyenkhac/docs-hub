@@ -94,7 +94,7 @@ describe('docs-hub push', () => {
     hub.seed('demo', { title: 'Cũ', customer: 'Khách A', spa: true, tags: ['x'] }, { 'index.html': 'a' })
     write('trang', { 'index.html': 'a' })
     const args = ['push', 'trang', '--slug', 'demo', '--title', 'Mới', '--customer', '', '--tag', '', '--no-spa']
-    const result = await cli(args)
+    const result = await cli([...args, '--customer-change', 'rename'])
     expect(result.stderr).toContain('Thông tin đổi: customer, spa, tags, title')
     const meta = hub.pages.get('demo')?.at(-1)?.meta
     expect(meta).toMatchObject({ title: 'Mới', type: 'note', spa: false, tags: [] })
@@ -124,9 +124,109 @@ describe('docs-hub push', () => {
     expect(kept.stderr).toContain('page.json không ghi khách hàng nên giữ khách hàng hiện tại: Khách A')
     expect(kept.json()).toMatchObject({ customerKept: true, metaChanges: [] })
     expect(hub.pages.get('demo')?.at(-1)?.meta.customer).toBe('Khách A')
-    const removed = await cli(['push', 'demo', '--slug', 'demo', '--customer', '', '--json'])
-    expect(removed.json()).toMatchObject({ customerKept: false, metaChanges: ['customer'] })
+    const removed = await cli([
+      'push',
+      'demo',
+      '--slug',
+      'demo',
+      '--customer',
+      '',
+      '--customer-change',
+      'rename',
+      '--json',
+    ])
+    expect(removed.json()).toMatchObject({
+      customerKept: false,
+      metaChanges: ['customer'],
+      customerChange: { from: 'Khách A', to: null, as: 'rename' },
+    })
     expect(hub.pages.get('demo')?.at(-1)?.meta).not.toHaveProperty('customer')
+  })
+
+  it('asks what another customer means before it sends anything, and names both answers', async () => {
+    hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.visibility.set('demo', 'link')
+    write('trang', { 'index.html': 'b' })
+    const args = ['push', 'trang', '--slug', 'demo', '--customer', 'Khách B']
+    const refused = await cli(args)
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(
+      [
+        'Khách hàng đổi từ "Khách A" thành "Khách B". Cần chọn một trong hai:',
+        '  ? Chỉ sửa tên khách (rename): quyền xem, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu của trang giữ nguyên.',
+        '  ? Giao cho khách khác (transfer): hub đưa trang về Riêng tư, xoá mật khẩu, thu hồi mọi link chia sẻ và xoá dữ liệu ứng dụng đã lưu của trang; không hoàn tác được.',
+      ].join('\n'),
+    )
+    expect(refused.stderr).toMatch(
+      /\nChưa ghi gì: khách hàng của trang đổi từ "Khách A" thành "Khách B", .+ Chạy lại với --customer-change rename hoặc --customer-change transfer\.\n$/,
+    )
+    expect((await cli([...args, '--json'])).json().error.code).toBe('customer_change_required')
+    expect((await cli([...args, '--customer-change', 'maybe'])).code).toBe(2)
+    const dry = await cli([...args, '--dry-run'])
+    expect(dry).toMatchObject({ code: 0, stderr: '' })
+    expect(dry.stdout).toContain('Cần chọn một trong hai:')
+    expect(hub.writes).toEqual([])
+
+    const renamed = await cli([...args, '--customer-change', 'rename', '--json'])
+    expect(renamed.json()).toMatchObject({ customerChange: { from: 'Khách A', to: 'Khách B', as: 'rename' } })
+    expect(hub.customerAnswers).toEqual(['rename'])
+    expect(hub.visibility.get('demo')).toBe('link')
+  })
+
+  it('says what a transfer did, and sends no answer when the customer stays', async () => {
+    hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    hub.visibility.set('demo', 'password')
+    write('trang', { 'index.html': 'b' })
+    const args = ['push', 'trang', '--slug', 'demo', '--customer-change', 'transfer']
+    const result = await cli([...args, '--customer', 'Khách B'])
+    expect(result.code).toBe(0)
+    // Its readers lose access, so they do not see the new content.
+    expect(result.stderr).toContain('Quyền xem: Mật khẩu\n')
+    expect(result.stderr).toContain(
+      'Khách hàng đổi từ "Khách A" thành "Khách B". Giao cho khách khác (transfer): hub đưa trang về Riêng tư,',
+    )
+    expect(result.stdout).toMatch(/\nGiao cho khách khác: hub đưa trang về Riêng tư, xoá mật khẩu, .+\n$/)
+    expect(hub.visibility.get('demo')).toBeUndefined()
+
+    write('trang', { 'index.html': 'c' })
+    const same = await cli([...args, '--json'])
+    expect(same.json()).toMatchObject({ customerChange: null })
+    expect(same.stderr).not.toContain('Khách hàng đổi')
+    expect(hub.customerAnswers).toEqual(['transfer', undefined])
+  })
+
+  it('compares the customer with the catalog too, which a git push can leave behind', async () => {
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'a' })
+    hub.catalogCustomer.set('demo', 'Khách A')
+    write('trang', { 'index.html': 'b' })
+    const result = await cli(['push', 'trang', '--slug', 'demo', '--json'])
+    expect(result.json().error).toMatchObject({ code: 'customer_change_required' })
+    expect(result.json().error.message).toContain('đổi từ "Khách A" thành "Khách B"')
+    // Nothing to publish: nothing to answer either.
+    write('cung', { 'index.html': 'a' })
+    const same = await cli(['push', 'cung', '--slug', 'demo', '--json'])
+    expect(same.json()).toMatchObject({ commit: null, customerChange: null })
+    expect(same.stderr).not.toContain('Khách hàng đổi')
+    expect(hub.writes).toEqual([])
+  })
+
+  it('names both customers when the hub asks for an answer itself', async () => {
+    const old = hub.seed('demo', {}, { 'index.html': 'a' })
+    hub.seed('demo', {}, { 'index.html': 'b' })
+    write('trang', { 'index.html': 'c' })
+    const asked = (customer: object) => ({
+      status: 409,
+      body: { error: { code: 'customer_change_required', message: 'x', customer } },
+    })
+    hub.overrides.set('POST /api/publish/commit', asked({ from: 'Khách A', to: null }))
+    const published = await cli(['push', 'trang', '--slug', 'demo'])
+    expect(published.stderr).toMatch(
+      /\nChưa ghi gì: khách hàng của trang đổi từ "Khách A" thành \(không có\), .+ Chạy lại kiểm tra và chọn một trong hai\.\n$/,
+    )
+    hub.overrides.set('POST /api/pages/demo/restore', asked({ from: null, to: 'Khách C' }))
+    const restored = await cli(['restore', 'demo', old, '--json'])
+    expect(restored.json().error).toMatchObject({ code: 'customer_change_required' })
+    expect(restored.json().error.message).toContain('đổi từ (không có) thành "Khách C"')
   })
 
   it('does not send a file that changed after it was checked', async () => {
@@ -360,6 +460,8 @@ describe('docs-hub push', () => {
       [
         'Cần xem lại nội dung trước khi đăng:',
         '  ! "z.txt" có khoá riêng (private key).',
+        // Text, whatever the name says.
+        '  ! "anh.png" có chuỗi giống token hoặc khoá API.',
         '  ! "index.html" có chuỗi giống token hoặc khoá API.',
         '  ! "lon.json" có chuỗi giống token hoặc khoá API.',
         `  ! "a.html" có địa chỉ IP nội bộ: ${PRIVATE_ADDRESS}.`,
@@ -368,6 +470,7 @@ describe('docs-hub push', () => {
     )
     expect(result.json().warnings).toEqual([
       { kind: 'private_key', path: 'z.txt', samples: [] },
+      { kind: 'token', path: 'anh.png', samples: [] },
       { kind: 'token', path: 'index.html', samples: [] },
       { kind: 'token', path: 'lon.json', samples: [] },
       { kind: 'private_ip', path: 'a.html', samples: [PRIVATE_ADDRESS] },
@@ -485,6 +588,82 @@ describe('docs-hub list, versions, restore', () => {
     const listed = await cli(['versions', 'demo', '--page', '2'])
     expect(listed.stdout).toContain('Đã từng chạy')
     expect(listed.stdout).not.toContain('Đang chạy')
+  })
+
+  it('calls no version of a page that is taken down the running one', async () => {
+    hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.visibility.set('demo', 'gone')
+    const listed = await cli(['versions', 'demo'])
+    expect(listed.stdout).toContain('Đã từng chạy')
+    expect(listed.stdout).not.toContain('Đang chạy')
+  })
+
+  it('asks what another customer means before a restore, and sends the answer', async () => {
+    const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'hai' })
+    hub.visibility.set('demo', 'gone')
+    const refused = await cli(['restore', 'demo', old])
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(
+      'Bản cũ thuộc khách hàng khác: bản cũ ghi "Khách A", trang hiện ghi "Khách B". Cần chọn một trong hai:',
+    )
+    // A page that is taken down stays so.
+    expect(refused.stderr).toContain(
+      '  ? Giao cho khách khác (transfer): hub xoá mật khẩu, thu hồi mọi link chia sẻ và xoá dữ liệu ứng dụng đã lưu của trang; không hoàn tác được.',
+    )
+    expect(refused.stderr).toContain('Chạy lại với --customer-change rename hoặc --customer-change transfer.')
+    expect((await cli(['restore', 'demo', old, '--customer-change', 'maybe'])).code).toBe(2)
+    expect(hub.writes).toEqual([])
+
+    const restored = await cli(['restore', 'demo', old, '--customer-change', 'transfer', '--json'])
+    expect(restored.json()).toMatchObject({ customerChange: { from: 'Khách B', to: 'Khách A', as: 'transfer' } })
+    expect(hub.customerAnswers).toEqual(['transfer'])
+    expect(hub.content('demo')).toEqual({ 'index.html': 'một' })
+  })
+
+  it('looks into a file that comes back into the site from elsewhere in the page folder', async () => {
+    const old = hub.seed('demo', {}, { 'index.html': 'một', 'config.txt': FAKE_SECRET })
+    const current = hub.seed('demo', {}, { 'index.html': 'hai' })
+    // The current version keeps the same content next to site/, where it is not part of the page.
+    const meta = { title: 'demo', type: 'note', project: 'Dự án A', status: 'active' }
+    const tree = [
+      { path: 'page.json', type: 'blob', sha: hub.store(JSON.stringify(meta)) },
+      { path: 'config.txt', type: 'blob', sha: hub.store(FAKE_SECRET) },
+      { path: 'site/index.html', type: 'blob', sha: hub.store('hai') },
+    ]
+    const body = { sha: current, truncated: false, tree }
+    hub.overrides.set(`GET /api/pages/demo/versions/${current}/files`, { status: 200, body })
+    const restored = await cli(['restore', 'demo', old])
+    expect(restored.stderr).toContain('  ! "config.txt" có chuỗi giống token hoặc khoá API.')
+  })
+
+  it('compares with the newest version also when the catalog does not list the page yet', async () => {
+    const old = hub.seed('demo', {}, { 'index.html': 'một' })
+    const newest = hub.seed('demo', {}, { 'index.html': 'hai', 'them.html': 'a' })
+    hub.uncatalogued.add('demo')
+    expect((await cli(['restore', 'demo', newest, '--json'])).json().error.code).toBe('already_current')
+    const restored = await cli(['restore', 'demo', old, '--json'])
+    expect(restored.json()).toMatchObject({ visibility: null, files: { removed: ['them.html'] } })
+    expect(restored.stderr).toContain('Quyền xem: chưa rõ')
+  })
+
+  it('stops when a new version arrives between the comparison and the restore', async () => {
+    const old = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai' })
+    hub.meanwhile.set(`GET /api/pages/demo/versions/${old}/files`, () => {
+      hub.seed('demo', {}, { 'index.html': 'ba' })
+    })
+    const result = await cli(['restore', 'demo', old, '--json'])
+    expect(result.json().error).toMatchObject({ code: 'page_changed' })
+    expect(hub.writes).toEqual([])
+  })
+
+  it('explains a commit that GitHub refuses', async () => {
+    const old = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai' })
+    hub.overrides.set('POST /api/pages/demo/restore', { status: 409, body: { error: { code: 'commit_refused' } } })
+    const result = await cli(['restore', 'demo', old])
+    expect(result.stderr).toContain('GitHub không cho hub ghi vào nhánh main của repo nội dung nên chưa ghi gì.')
   })
 
   it('shows what a restore changes before it restores', async () => {

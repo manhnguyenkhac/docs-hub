@@ -3,6 +3,8 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import {
   checkSlug,
+  customerChangeEffect,
+  customerChangeResult,
   describePlan,
   describeRestore,
   executePublish,
@@ -26,6 +28,10 @@ import {
 } from '@docs-hub/cli'
 import {
   type CatalogPage,
+  CUSTOMER_CHANGE_LABELS,
+  CUSTOMER_CHANGES,
+  CustomerChangeSchema,
+  CustomerNamesSchema,
   matchesSearch,
   PAGE_STATUSES,
   PAGE_TYPES,
@@ -95,8 +101,23 @@ const CONSENT = {
     .describe(
       'Who besides the owner can open the page now, so who will see the new version; "unknown" when the hub does not list the page yet. Only after the user agreed to change what they see.',
     ),
+  changeCustomer: z
+    .strictObject({ from: z.string().nullable(), to: z.string().nullable(), as: CustomerChangeSchema })
+    .optional()
+    .describe(
+      'Needed when the customer of the page changes, also when one is added or removed: both names exactly as check_publish returns them (null for none) and the user\'s answer. "rename": the same client under a corrected name; access, password, share links and saved app data stay. "transfer": another client; the page becomes private (a page taken down stays so), its password is removed, its share links are revoked and its saved app data is deleted, which cannot be undone. Never choose for the user.',
+    ),
 }
 type Consent = z.output<z.ZodObject<typeof CONSENT>>
+
+/** What check_publish says is needed: the same, except that only the user can give the answer to another customer. */
+const NEEDS = {
+  ...CONSENT,
+  changeCustomer: CustomerNamesSchema.optional().describe(
+    'The customer changes: ask the user whether it is the same client under a corrected name or another client, then pass changeCustomer with these names and `as`: "rename" or "transfer".',
+  ),
+}
+type Needs = z.output<z.ZodObject<typeof NEEDS>>
 
 /** The site to publish, the same for check_publish and publish_page. */
 const SITE_INPUT = {
@@ -123,7 +144,10 @@ const SITE_INPUT = {
   title: z.string().optional(),
   type: z.enum(PAGE_TYPES).optional(),
   project: z.string().optional().describe('Project or group of pages, used as a filter.'),
-  customer: z.string().optional().describe('Empty string removes it; the same for summary.'),
+  customer: z
+    .string()
+    .optional()
+    .describe('Empty string removes it; the same for summary. Another customer than now needs changeCustomer.'),
   status: z.enum(PAGE_STATUSES).optional().describe('Default for a new page: active.'),
   summary: z.string().optional(),
   tags: z.array(z.string()).optional().describe('Replaces all tags.'),
@@ -137,6 +161,9 @@ const VERSION_OUTPUT = {
   url: z.string(),
   visibility: Visibility,
   metaChanges: z.array(z.string()),
+  customerChange: CustomerNamesSchema.nullable().describe(
+    'The customer the page has now and the one of the new version, when they differ: needs changeCustomer.',
+  ),
   warnings: z
     .array(
       z.object({
@@ -313,14 +340,14 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
         ...PLAN_OUTPUT,
         upToDate: z.boolean().describe('True when publishing would change nothing.'),
         needs: z
-          .object(CONSENT)
+          .object(NEEDS)
           .describe('Arguments publish_page also requires for this site. Ask the user about each before passing it.'),
       }),
       async run(args, { signal }) {
         const hub = connect(signal)
         const { plan, folder } = await preparePublish(hub, args)
         const agreements = plan.upToDate ? [] : agreementsFor(plan, sourceOf(folder))
-        const needs = Object.fromEntries(agreements.map(({ flag, value }) => [flag, value])) as Consent
+        const needs = Object.fromEntries(agreements.map(({ flag, value }) => [flag, value])) as Needs
         const result = plan.upToDate
           ? 'Không có gì thay đổi so với phiên bản hiện tại.'
           : agreements.length > 0
@@ -336,7 +363,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
     defineTool({
       name: 'publish_page',
       title: 'Đăng trang',
-      description: `Publish to the owner's real hub: add a page or a new version of one, which is deployed within minutes. Call check_publish with the same arguments first. Give the whole site either as \`directory\` (absolute path on this computer; a folder with page.json and site/ works too) or as \`files\` (text only). It replaces all files of the current version. A new page is private until the owner shares it and needs title, type and project. Three arguments say that the user agreed to a consequence: sharedPage when other people can open the page; allowRemovingFiles when \`files\` leaves out a current file, when a folder would drop an HTML file or more than half of the files, or when the page has too many files to compare; allowSecrets when a file looks like it holds a private key or token or could not be checked. Pass exactly what check_publish returns in needs. Omitted metadata keeps its current value. Older versions stay available through restore_version.`,
+      description: `Publish to the owner's real hub: add a page or a new version of one, which is deployed within minutes. Call check_publish with the same arguments first. Give the whole site either as \`directory\` (absolute path on this computer; a folder with page.json and site/ works too) or as \`files\` (text only). It replaces all files of the current version. A new page is private until the owner shares it and needs title, type and project. Four arguments say that the user agreed to a consequence: sharedPage when other people can open the page; allowRemovingFiles when \`files\` leaves out a current file, when a folder would drop an HTML file or more than half of the files, or when the page has too many files to compare; allowSecrets when a file looks like it holds a private key or token or could not be checked; changeCustomer when the customer changes, with the user's answer. Pass exactly what check_publish returns in needs, adding \`as\` to changeCustomer. Omitted metadata keeps its current value. Older versions stay available through restore_version.`,
       annotations: CHANGES_HUB,
       input: z.strictObject({
         ...SITE_INPUT,
@@ -354,7 +381,7 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
       name: 'restore_version',
       title: 'Khôi phục phiên bản',
       description:
-        "Bring an older version of a page back on the owner's real hub: its files and metadata become a new version, which is deployed within minutes. Files that the older version does not have disappear from the page, and the metadata changes since then are undone; the current version stays in the history. When the user has to agree to a consequence, nothing is restored and the refusal names the arguments to pass. A version made for another customer also resets who can open the page and deletes its saved app data, which no restore brings back. Get `commit` from the versions of get_page.",
+        "Bring an older version of a page back on the owner's real hub: its files and metadata become a new version, which is deployed within minutes. Files that the older version does not have disappear from the page, and the metadata changes since then are undone; the current version stays in the history. When the user has to agree to a consequence, nothing is restored and the refusal names the arguments to pass. A version with another customer needs changeCustomer with the user's answer, as for publish_page: a transfer resets who can open the page and deletes its saved app data, which no restore brings back. Get `commit` from the versions of get_page.",
       annotations: CHANGES_HUB,
       input: z.strictObject({
         slug: Slug,
@@ -366,10 +393,14 @@ export function createTools(connect: (signal: AbortSignal) => HubClient): Tool[]
         const hub = connect(signal)
         const plan = await planRestore(hub, slug, restoredFrom)
         requireConsent(agreementsFor(plan, 'version'), given)
-        const commit = await executeRestore(hub, plan)
-        const result = `Đã khôi phục "${slug}" về nội dung của ${restoredFrom}, ghi thành phiên bản ${commit}.`
+        const answer = given.changeCustomer?.as
+        const commit = await executeRestore(hub, plan, answer)
+        const result = [
+          `Đã khôi phục "${slug}" về nội dung của ${restoredFrom}, ghi thành phiên bản ${commit}.`,
+          customerChangeResult(plan, answer),
+        ]
         return {
-          text: [...describeRestore(plan, MAX_LISTED_FILES), '', result].join('\n'),
+          text: [...describeRestore(plan, MAX_LISTED_FILES, answer), '', ...result.filter(Boolean)].join('\n'),
           structured: { ...versionOutput(hub, plan), commit, restoredFrom },
         }
       },
@@ -440,9 +471,14 @@ async function getPage(
   const { slug } = args
   checkSlug(slug)
   const { meta, commit: tip } = await hub.pageMeta(slug)
-  const [history, tree] = await Promise.all([hub.versions(slug), hub.files(slug, args.commit ?? tip)])
+  const [history, tree, listed] = await Promise.all([
+    hub.versions(slug),
+    hub.files(slug, args.commit ?? tip),
+    hub.listedPage(slug),
+  ])
   const versions = history.versions.map((version) => ({ ...version, message: shortMessage(version.message) }))
-  const running = runningCommit(versions)
+  // A page that is taken down runs no version.
+  const running = listed?.visibility === 'gone' ? null : runningCommit(versions)
   const files = siteFilesOf(tree)
   const lines = [
     `${slug}: ${plain(meta.title)} (${TYPE_LABELS[meta.type]}, ${STATUS_LABELS[meta.status]}), ${files.length} file`,
@@ -546,9 +582,11 @@ async function preparePublish(hub: HubClient, args: SiteArgs & { note?: string |
 /** One consequence the user has to agree to: the argument that says so, and why it is asked. */
 interface Agreement {
   flag: keyof Consent
-  value: NonNullable<Consent[keyof Consent]>
+  value: NonNullable<Needs[keyof Needs]>
   reason: string
   details?: string[]
+  /** How to pass it, when that is not `value` as it is. */
+  argument?: string
 }
 
 /** Where the new version comes from: inline files, a folder (its path), or an older version. */
@@ -556,7 +594,8 @@ type Source = 'files' | 'version' | { folder: string }
 const sourceOf = (folder: SiteFolder | null): Source => (folder ? { folder: folder.dir } : 'files')
 
 /** As it has to be passed; hidden characters are written out. */
-const argumentOf = ({ flag, value }: Agreement) => `${flag}: ${safeJson(value)}`.normalize('NFC')
+const argumentOf = ({ flag, value, argument }: Agreement) =>
+  (argument ?? `${flag}: ${safeJson(value)}`).normalize('NFC')
 
 function agreementsFor(plan: VersionPlan, source: Source): Agreement[] {
   const agreements: Agreement[] = []
@@ -576,6 +615,19 @@ function agreementsFor(plan: VersionPlan, source: Source): Agreement[] {
       flag: 'sharedPage',
       value: plan.visibility ?? 'unknown',
       reason: `Trang không ở mức riêng tư. ${visibilityLine(plan.visibility)}.`,
+    })
+  }
+  const names = plan.customerChange
+  if (names) {
+    const answers = CUSTOMER_CHANGES.map((as) => safeJson({ ...names, as }))
+    agreements.push({
+      flag: 'changeCustomer',
+      value: names,
+      argument: `changeCustomer: ${answers.join(' hoặc ')}`,
+      reason: `${source === 'version' ? 'Bản cũ thuộc khách hàng khác' : 'Khách hàng của trang đổi'}. Hỏi người dùng là trường hợp nào, không chọn thay họ:`,
+      details: CUSTOMER_CHANGES.map(
+        (as) => `"${as}": ${CUSTOMER_CHANGE_LABELS[as]}, ${customerChangeEffect(as, plan.visibility)}`,
+      ),
     })
   }
   return agreements
@@ -614,24 +666,49 @@ function removalAgreement(plan: VersionPlan, source: Source): Agreement | null {
   }
 }
 
-/** Refuses with everything that is still open, so that the user is asked once. */
+/** Refuses with everything that is still open or was not asked for, so that the user is asked once. */
 function requireConsent(agreements: Agreement[], given: Consent): void {
-  // A path or name may come back in the other Unicode form of its accents.
-  const same = (a: unknown, b: unknown) => safeJson(a).normalize('NFC') === safeJson(b).normalize('NFC')
-  const open = agreements.filter(({ flag, value }) => {
-    const agreed = given[flag]
-    if (!Array.isArray(value)) return agreed === undefined || !same(agreed, value)
-    return !value.every((name) => Array.isArray(agreed) && agreed.some((other) => same(other, name)))
-  })
-  if (open.length === 0) return
+  const open = agreements.filter((agreement) => !isAgreed(agreement, given[agreement.flag]))
+  const asked = new Set(agreements.map(({ flag }) => flag))
+  // A flag that nothing asks for may be meant for another page or another state of this one.
+  const extra = (Object.keys(CONSENT) as (keyof Consent)[]).filter(
+    (flag) => given[flag] !== undefined && !asked.has(flag),
+  )
+  if (open.length === 0 && extra.length === 0) return
   throw new ToolFailure(
     [
-      'Chưa làm gì. Hỏi người dùng từng điểm dưới đây; họ đồng ý thì gọi lại với đúng giá trị ghi ở đầu dòng:',
+      open.length > 0
+        ? 'Chưa làm gì. Hỏi người dùng từng điểm dưới đây; họ đồng ý thì gọi lại với đúng giá trị ghi ở đầu dòng:'
+        : 'Chưa làm gì. Gọi lại không có tham số dưới đây:',
       ...open.flatMap((agreement) => [
         plain(`${argumentOf(agreement)}. ${agreement.reason}`),
         ...itemLines(agreement.details ?? [], '- ', MAX_LISTED_FILES),
       ]),
+      ...extra.map((flag) => `Bỏ ${flag}: lần này không có gì cần đồng ý ở điểm này.`),
     ].join('\n'),
+  )
+}
+
+/** A name may come back in the other Unicode form of its accents. */
+const nfc = (value: unknown) => safeJson(value).normalize('NFC')
+
+function isAgreed({ value }: Agreement, agreed: unknown): boolean {
+  if (Array.isArray(value)) return Array.isArray(agreed) && sameNames(value, agreed)
+  // The answer that only the user can give is checked by the schema; the facts must be the ones of the page.
+  if (typeof value === 'object') {
+    const parts = typeof agreed === 'object' && agreed !== null ? (agreed as Record<string, unknown>) : {}
+    return Object.entries(value).every(([key, part]) => key in parts && nfc(parts[key]) === nfc(part))
+  }
+  return agreed !== undefined && nfc(agreed) === nfc(value)
+}
+
+/** The same set of paths. One in the other Unicode form counts only when a single flagged path has that form. */
+function sameNames(flagged: readonly string[], agreed: readonly unknown[]): boolean {
+  const single = (name: string) => flagged.filter((other) => nfc(other) === nfc(name)).length === 1
+  const matches = (name: string, other: unknown) => other === name || (single(name) && nfc(other) === nfc(name))
+  return (
+    flagged.every((name) => agreed.some((other) => matches(name, other))) &&
+    agreed.every((other) => flagged.some((name) => matches(name, other)))
   )
 }
 
@@ -642,6 +719,7 @@ function versionOutput(hub: HubClient, plan: VersionPlan) {
     url: hub.pageUrl(plan.slug),
     visibility: plan.visibility,
     metaChanges: plan.metaChanges,
+    customerChange: plan.customerChange,
     warnings: plan.warnings.slice(0, MAX_LISTED_FILES),
     compared: plan.changes !== null,
     files: {
@@ -671,13 +749,15 @@ async function publish(
   args: SiteArgs & Consent & { note?: string | undefined },
   { signal, progress }: ToolContext,
 ) {
-  const { sharedPage, allowRemovingFiles, allowSecrets, ...site } = args
+  const { sharedPage, allowRemovingFiles, allowSecrets, changeCustomer, ...site } = args
   const { plan, folder } = await preparePublish(hub, site)
   if (!plan.upToDate) requireConsent(agreementsFor(plan, sourceOf(folder)), args)
+  const answer = changeCustomer?.as
   const commit = plan.upToDate
     ? null
     : await executePublish(hub, plan, {
         signal,
+        customerChange: answer,
         onProgress: ({ filesDone, filesTotal }) =>
           progress(filesDone, filesTotal, `Đã gửi ${filesDone}/${filesTotal} file`),
       })
@@ -685,8 +765,11 @@ async function publish(
     commit === null
       ? 'Không có gì thay đổi so với phiên bản hiện tại nên không đăng.'
       : `Đã ghi phiên bản ${commit}. Trang được deploy sau ít phút: ${hub.pageUrl(plan.slug)}`
+  const customer = commit === null ? null : customerChangeResult(plan, answer)
   return {
-    text: [...describePlan(plan, folder, MAX_LISTED_FILES), '', result].join('\n'),
+    text: [...describePlan(plan, folder, MAX_LISTED_FILES, answer), '', result, ...(customer ? [customer] : [])].join(
+      '\n',
+    ),
     structured: { ...planOutput(hub, plan, folder), commit },
   }
 }

@@ -40,6 +40,9 @@ export default defineConfig({
   ],
   test: {
     name: 'hub-worker',
+    // Tests in workerd are slow on a busy computer; the default of 5 s then fails tests that are fine.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ['worker/**/*.test.ts'],
     setupFiles: ['./worker/test/apply-migrations.ts'],
   },

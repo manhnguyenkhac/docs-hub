@@ -1,5 +1,5 @@
 // What sync.js relies on in the gate's /__hub/sync/* endpoints (apps/gate/src/sync-protocol.ts), over plain HTTP.
-// They keep the test double (e2e/sync/server.ts) honest; e2e/gate-sync.spec.ts covers the real gate.
+// They keep the test double (e2e/sync/server.ts) honest; e2e/gate.spec.ts covers the real gate.
 import { randomUUID } from 'node:crypto'
 import { type APIRequestContext, expect, test } from '@playwright/test'
 import {

@@ -1,4 +1,5 @@
-import { type SiteProblem, siteProblemMessage } from '@docs-hub/shared'
+import { type CustomerNames, type SiteProblem, siteProblemMessage } from '@docs-hub/shared'
+import { safeJson } from './format.ts'
 
 /** A refusal the user can act on. `message` and `details` are Vietnamese and never carry a secret or page content. */
 export class HubToolError extends Error {
@@ -27,10 +28,28 @@ export const fileChanged = (path: string) =>
   new HubToolError('file_changed', `"${path}" thay đổi trong lúc đăng nên đã dừng. Chạy lại lệnh.`)
 
 /** Vietnamese text for an error answer of the hub or an error code of `publishPage`. */
-export function hubError(code: string, status = 0, problems: readonly SiteProblem[] = []): HubToolError {
+export function hubError(
+  code: string,
+  status = 0,
+  problems: readonly SiteProblem[] = [],
+  customer: CustomerNames | null = null,
+): HubToolError {
+  if (code === 'customer_change_required' && customer) {
+    return new HubToolError(
+      code,
+      `Chưa ghi gì: ${customerChangeText(customer)} Chạy lại kiểm tra và chọn một trong hai.`,
+    )
+  }
   // Without a text for a problem that a newer hub knows and this copy does not.
   return new HubToolError(code, hubErrorMessage(code, status), problems.map(siteProblemMessage).filter(Boolean))
 }
+
+/** Names a customer exactly, hidden characters written out; no customer is said in words. */
+export const customerName = (customer: string | null) => (customer === null ? '(không có)' : safeJson(customer))
+
+/** The question that another customer asks (D-67), in one sentence. */
+export const customerChangeText = ({ from, to }: CustomerNames) =>
+  `khách hàng của trang đổi từ ${customerName(from)} thành ${customerName(to)}, nên cần biết đây là sửa tên cùng một khách hay giao trang cho khách khác.`
 
 function hubErrorMessage(code: string, status: number): string {
   if (status === 401) {
@@ -65,6 +84,10 @@ function hubErrorMessage(code: string, status: number): string {
       return 'Phiên bản này đang là bản hiện tại nên không có gì để khôi phục.'
     case 'invalid_meta':
       return 'page.json của trang trên hub không hợp lệ. Sửa trong repo nội dung rồi chạy lại.'
+    case 'commit_refused':
+      return 'GitHub không cho hub ghi vào nhánh main của repo nội dung nên chưa ghi gì. Kiểm tra quy tắc bảo vệ nhánh của repo trên GitHub rồi chạy lại.'
+    case 'customer_change_required':
+      return 'Chưa ghi gì: khách hàng của trang đổi. Chạy lại kiểm tra và chọn sửa tên cùng một khách hay giao trang cho khách khác.'
     case 'head_moved':
       return 'Repo nội dung đang có thay đổi liên tục nên chưa ghi được. Chạy lại sau ít phút.'
     case 'github_busy':

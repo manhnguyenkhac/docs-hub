@@ -1,4 +1,5 @@
 import {
+  type CustomerChange,
   type GitTree,
   mayHaveCommitted,
   type PageMeta,
@@ -12,18 +13,29 @@ import { HubToolError, hubError } from './errors.ts'
 import type { HubClient } from './hub.ts'
 import { changedFields } from './page-meta.ts'
 import { checkSlug } from './publish.ts'
-import { commitUnknown, compareFiles, mostSeriousFirst, stopWhenShared, type VersionPlan } from './version-plan.ts'
+import {
+  commitUnknown,
+  compareFiles,
+  customerChangeAnswer,
+  customerChangeOf,
+  mostSeriousFirst,
+  stopWhenShared,
+  type VersionPlan,
+} from './version-plan.ts'
 import { visibilityOf } from './visibility.ts'
 
 export interface RestorePlan extends VersionPlan {
   /** The older version whose files and page.json come back. */
   restoredFrom: string
+  /** The newest commit of the page when it was compared; null when the page has none. */
+  comparedWith: string | null
 }
 
 /** Compares an older version with the current one and looks into the files that would come back. Reads only. */
 export async function planRestore(hub: HubClient, slug: string, commit: string): Promise<RestorePlan> {
   checkSlug(slug)
-  const newest = (await hub.versions(slug)).versions.find((version) => version.current)
+  // The newest commit, whether or not the catalog lists the page yet: the hub replaces what is in the folder now.
+  const [newest] = (await hub.versions(slug)).versions
   const [listed, old, current] = await Promise.all([
     hub.listedPage(slug),
     hub.files(slug, commit),
@@ -38,6 +50,7 @@ export async function planRestore(hub: HubClient, slug: string, commit: string):
     slug,
     newPage: current === null,
     restoredFrom: commit,
+    comparedWith: newest?.commit ?? null,
     meta,
     files,
     bytes: files.reduce((sum, file) => sum + file.size, 0),
@@ -46,14 +59,26 @@ export async function planRestore(hub: HubClient, slug: string, commit: string):
     changes: compareFiles(current ? shasOf(current) : new Map(), shasOf(old)),
     warnings: mostSeriousFirst(await scanReturning(hub, files, current)),
     metaChanges: currentMeta ? changedFields(currentMeta, meta) : [],
+    customerChange: current ? customerChangeOf(listed, currentMeta, meta) : null,
   }
 }
 
-/** Makes the older version the newest one again and returns the new commit. */
-export async function executeRestore(hub: HubClient, plan: RestorePlan): Promise<string> {
+/**
+ * Makes the older version the newest one again and returns the new commit. `customerChange` is the owner's answer when
+ * the older version has another customer.
+ */
+export async function executeRestore(
+  hub: HubClient,
+  plan: RestorePlan,
+  customerChange?: CustomerChange,
+): Promise<string> {
+  const answer = customerChangeAnswer(plan, customerChange)
   await stopWhenShared(hub, plan)
+  // The request has no base to check against: what was compared must still be the newest version.
+  const [newest] = (await hub.versions(plan.slug)).versions
+  if ((newest?.commit ?? null) !== plan.comparedWith) throw hubError('page_changed')
   try {
-    return await hub.restore(plan.slug, plan.restoredFrom)
+    return await hub.restore(plan.slug, plan.restoredFrom, answer)
   } catch (error) {
     const lost = error instanceof HubToolError && (error.code === 'timeout' || error.code === 'aborted')
     throw lost || mayHaveCommitted(error) ? commitUnknown(plan.slug) : error
@@ -89,7 +114,8 @@ async function scanReturning(
   files: ReturnType<typeof siteFilesOf>,
   current: GitTree | null,
 ): Promise<ScanFinding[]> {
-  const known = new Set(current?.tree.map((entry) => entry.sha))
+  // Only files of the site: the same content elsewhere in the page folder is not part of the page.
+  const known = new Set(current ? siteFilesOf(current).map((file) => file.sha) : [])
   const returning = files.filter((file) => !known.has(file.sha))
   if (returning.length > PUBLISH_MAX_FILES) {
     throw new HubToolError(

@@ -361,14 +361,17 @@ describe('access log', () => {
     expect(await kinds()).toEqual(['owner', 'denied', 'owner', 'denied', 'owner'])
   })
 
-  it.each(['password', 'link'] as const)('gets one row per minute from a visitor with a %s cookie', async (kind) => {
-    await setRule(kind)
-    await addShareLink({ id: 1, tokenHash: 'a'.repeat(64) })
-    const gate = createGate()
-    const cookie = await cookieFor(kind)
-    for (let index = 0; index < 3; index++) expect((await send('/', { gate, cookie })).status).toBe(200)
-    expect(await kinds()).toEqual([kind])
-  })
+  it.each(['password', 'link'] as const)(
+    'gets one row in ten minutes from a visitor with a %s cookie',
+    async (kind) => {
+      await setRule(kind)
+      await addShareLink({ id: 1, tokenHash: 'a'.repeat(64) })
+      const gate = createGate()
+      const cookie = await cookieFor(kind)
+      for (let index = 0; index < 3; index++) expect((await send('/', { gate, cookie })).status).toBe(200)
+      expect(await kinds()).toEqual([kind])
+    },
+  )
 
   describe('of refusals', () => {
     beforeEach(() => {

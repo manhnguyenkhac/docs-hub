@@ -554,6 +554,116 @@ describe('the tools', { timeout: 30_000 }, () => {
     expect(hub.pages.get('demo')?.at(-1)?.meta).toMatchObject({ title: 'Từ file', customer: 'Khách A' })
   })
 
+  it('asks what another customer means and takes only the names of the page, with an answer', async () => {
+    hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'cũ' })
+    const update = { slug: 'demo', mode: 'update', files: [{ path: 'index.html', text: 'mới' }], customer: 'Khách B' }
+    const names = { from: 'Khách A', to: 'Khách B' }
+    const checked = await client.call('check_publish', update)
+    expect(checked.structuredContent).toMatchObject({ customerChange: names, needs: { changeCustomer: names } })
+    expect(textOf(checked)).toContain('Khách hàng đổi từ "Khách A" thành "Khách B". Cần chọn một trong hai:')
+    expect(textOf(checked)).toMatch(/\nChưa gửi gì lên hub\. Cần hỏi người dùng trước khi đăng với changeCustomer: /)
+    const refused = await client.call('publish_page', update)
+    expect(textOf(refused).split('\n').slice(1)).toEqual([
+      'changeCustomer: {"from":"Khách A","to":"Khách B","as":"rename"} hoặc {"from":"Khách A","to":"Khách B","as":"transfer"}. Khách hàng của trang đổi. Hỏi người dùng là trường hợp nào, không chọn thay họ:',
+      '- "rename": Chỉ sửa tên khách, quyền xem, mật khẩu, link chia sẻ và dữ liệu ứng dụng đã lưu của trang giữ nguyên.',
+      '- "transfer": Giao cho khách khác, hub đưa trang về Riêng tư, xoá mật khẩu, thu hồi mọi link chia sẻ và xoá dữ liệu ứng dụng đã lưu của trang; không hoàn tác được.',
+    ])
+    // Other names than the page's are not what the user was asked about; without an answer the call is malformed.
+    for (const changeCustomer of [
+      { from: 'Khách A', to: 'Khách C', as: 'rename' },
+      { from: null, to: 'Khách B', as: 'rename' },
+      { to: 'Khách B', as: 'rename' },
+      names,
+    ]) {
+      const wrong = await client.call('publish_page', { ...update, changeCustomer })
+      expect(wrong.isError).toBe(true)
+    }
+    expect(hub.writes).toEqual([])
+    const renamed = await client.call('publish_page', { ...update, changeCustomer: { ...names, as: 'rename' } })
+    expect(renamed.structuredContent).toMatchObject({ customerChange: names })
+    expect(textOf(renamed)).toMatch(/\nChỉ sửa tên khách: quyền xem, .+ giữ nguyên\.$/)
+    // Once the customer stays, an answer is for a question that nobody asks.
+    const again = { ...update, files: [{ path: 'index.html', text: 'ba' }] }
+    const stray = await client.call('publish_page', { ...again, changeCustomer: { ...names, as: 'transfer' } })
+    expect(textOf(stray)).toMatch(/\nBỏ changeCustomer: /)
+    expect((await client.call('publish_page', again)).structuredContent).toMatchObject({ customerChange: null })
+    expect(hub.customerAnswers).toEqual(['rename', undefined])
+  })
+
+  it('asks what another customer means before a restore, and says what a transfer did', async () => {
+    const first = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'hai' })
+    hub.visibility.set('demo', 'link')
+    const args = { slug: 'demo', commit: first, sharedPage: 'link' }
+    const refused = await client.call('restore_version', args)
+    expect(textOf(refused)).toContain(
+      '\nchangeCustomer: {"from":"Khách B","to":null,"as":"rename"} hoặc {"from":"Khách B","to":null,"as":"transfer"}. ',
+    )
+    expect(hub.writes).toEqual([])
+    const changeCustomer = { from: 'Khách B', to: null, as: 'transfer' }
+    const restored = await client.call('restore_version', { ...args, changeCustomer })
+    expect(restored.structuredContent).toMatchObject({ customerChange: { from: 'Khách B', to: null } })
+    expect(textOf(restored)).toMatch(/\nGiao cho khách khác: hub đưa trang về Riêng tư, .+; không hoàn tác được\.$/)
+    expect(hub.customerAnswers).toEqual(['transfer'])
+    expect(hub.visibility.get('demo')).toBeUndefined()
+  })
+
+  it('compares a restore with the newest version also when the catalog does not list the page', async () => {
+    const first = hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.seed('demo', {}, { 'index.html': 'hai', 'them.html': 'a' })
+    hub.uncatalogued.add('demo')
+    const refused = await client.call('restore_version', { slug: 'demo', commit: first })
+    expect(textOf(refused)).toMatch(/\nallowRemovingFiles: 1\. /)
+    expect(textOf(refused)).toMatch(/\nsharedPage: "unknown"\. /)
+    expect(hub.writes).toEqual([])
+  })
+
+  it('takes exactly the flagged paths, and no flag that nothing asks for', async () => {
+    hub.seed('demo', {}, { 'index.html': 'cũ' })
+    const files = [
+      { path: 'index.html', text: 'mới' },
+      { path: 'a.txt', text: FAKE_SECRET },
+      { path: 'b.txt', text: FAKE_SECRET },
+    ]
+    const update = { slug: 'demo', mode: 'update', files }
+    for (const allowSecrets of [['a.txt'], ['a.txt', 'b.txt', 'c.txt']]) {
+      const refused = await client.call('publish_page', { ...update, allowSecrets })
+      expect(textOf(refused)).toMatch(/\nallowSecrets: \["a\.txt","b\.txt"\]\. /)
+    }
+    const agreed = { allowSecrets: ['b.txt', 'a.txt'] }
+    for (const extra of [
+      { sharedPage: 'link' },
+      { allowRemovingFiles: 2 },
+      { changeCustomer: { from: null, to: 'Khách B', as: 'rename' } },
+    ]) {
+      const refused = await client.call('publish_page', { ...update, ...agreed, ...extra })
+      expect(textOf(refused).split('\n').slice(1)).toEqual([expect.stringMatching(`^Bỏ ${Object.keys(extra)[0]}: `)])
+    }
+    expect(hub.writes).toEqual([])
+    expect((await client.call('publish_page', { ...update, ...agreed })).isError).toBe(false)
+  })
+
+  it('takes one agreed path for one flagged path only, whatever its Unicode form', async () => {
+    const name = 'tài-liệu.txt'
+    const files = [
+      { path: 'index.html', text: 'a' },
+      { path: name, text: FAKE_SECRET },
+      { path: name.normalize('NFD'), text: FAKE_SECRET },
+    ]
+    const create = { slug: 'moi', mode: 'create', title: 'Mới', type: 'note', project: 'Dự án A', files }
+    expect((await client.call('publish_page', { ...create, allowSecrets: [name] })).isError).toBe(true)
+    expect(hub.writes).toEqual([])
+    const both = await client.call('publish_page', { ...create, allowSecrets: [name.normalize('NFD'), name] })
+    expect(both.isError).toBe(false)
+  })
+
+  it('calls no version of a page that is taken down the running one', async () => {
+    hub.seed('demo', {}, { 'index.html': 'một' })
+    hub.visibility.set('demo', 'gone')
+    const page = await client.call('get_page', { slug: 'demo' })
+    expect(textOf(page)).toMatch(/^- [0-9a-f]{40} \(hiện tại\), Đã từng chạy: Bản đầu$/m)
+  })
+
   it('stops before the commit when the page gets shared during the upload', async () => {
     hub.seed('demo', {}, { 'index.html': 'cũ' })
     hub.meanwhile.set('POST /api/publish/blobs', () => hub.visibility.set('demo', 'link'))

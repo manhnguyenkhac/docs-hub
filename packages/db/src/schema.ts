@@ -108,13 +108,13 @@ export const pages = sqliteTable('pages', {
   entry: text('entry').notNull().default('index.html'),
   spa: integer('spa', { mode: 'boolean' }).notNull().default(false),
   sync: integer('sync', { mode: 'boolean' }).notNull().default(false),
-  /** `page_versions.id` of the deploy being served (no foreign key, D-41). */
+  /** `page_versions.id` of the newest commit seen on `main` (no foreign key, D-41). */
   currentVersionId: integer('current_version_id'),
   updatedAt: updatedAt(),
 })
 
 /**
- * Access rule of a page (D-20). Never exported to Git.
+ * Access rule of a page (D-20). The daily access.json of the backup has the level, never hashes or tokens (D-68).
  * A page without a row here is private: readers must fail closed and never treat a missing row as open (D-41).
  */
 export const pageAccess = sqliteTable('page_access', {
@@ -258,7 +258,7 @@ export const syncChunks = sqliteTable(
 
 // --- Hub internals ---
 
-/** GitHub webhook deliveries already seen (`X-GitHub-Delivery`), so a redelivery is not processed twice. */
+/** GitHub webhook deliveries already seen, by the signature of their body (D-48): a redelivery is not processed twice. */
 export const webhookDeliveries = sqliteTable('webhook_deliveries', {
   deliveryId: text('delivery_id').primaryKey(),
   event: text('event').notNull(),

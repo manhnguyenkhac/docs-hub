@@ -514,6 +514,7 @@
 
 ### D-51 · Cron 15 phút (T2.5, 13/12/2026)
 
+- **Trạng thái:** lịch chạy và danh sách bước được thay thế bởi D-68 (hai lịch, `CRON_STEPS`). Thời hạn giữ hàng `denied` ở D-64, việc dọn lượt đồng bộ dở dang ở D-65.
 - **Bối cảnh:** GitHub không gửi lại webhook lỗi; D1 có các bảng chỉ tăng (`webhook_deliveries`, `used_grants`, `rate_limits`, `access_log`, `kv_cache`).
 - **Lựa chọn:**
   - `triggers.crons: ["*/15 * * * *"]`. Worker xuất `{ fetch, scheduled }`; `scheduled` gọi `runCron` (`worker/cron/index.ts`), chạy lần lượt danh sách `STEPS`. Bước lỗi không chặn bước sau; cuối lượt ném lỗi nêu tên bước hỏng để Cloudflare đánh dấu lượt đó.
@@ -543,14 +544,14 @@
 
 - **Bối cảnh:** đăng trang, sửa `page.json` và khôi phục đều phải thành commit trên `main` của repo nội dung, trong 10 ms CPU và 50 subrequest, trong khi máy khác có thể push cùng lúc.
 - **Lựa chọn:**
-  - **Một đường ghi duy nhất** `commitPage` (`worker/content/commit-page.ts`): đọc HEAD → kiểm điều kiện trên HEAD đó → tạo tree → tạo commit → đẩy `main` không `force`. `main` vừa đổi thì làm lại trên HEAD mới, tối đa 3 vòng, sau đó 409 `head_moved`. `main` từ chối mà HEAD không đổi (luật bảo vệ nhánh) là 502, vì thử lại vô ích.
+  - **Một đường ghi duy nhất** `commitPage` (`worker/content/commit-page.ts`): đọc HEAD → kiểm điều kiện trên HEAD đó → tạo tree → tạo commit → đẩy `main` không `force`. `main` vừa đổi thì làm lại trên HEAD mới, tối đa 3 vòng, sau đó 409 `head_moved`. `main` từ chối mà HEAD không đổi (luật bảo vệ nhánh) là 409 `commit_refused`: chưa có gì được ghi và thử lại vô ích.
   - Điều kiện `baseTree` so tree của riêng thư mục trang, nên push vào trang khác không làm hỏng lượt đăng. `site/` được thay nguyên cây. Nội dung không đổi thì không tạo commit rỗng.
   - Blob đi thẳng qua Worker (`FixedLengthStream`), mỗi file một request, ≤ 25 MiB; tải về luôn là `application/octet-stream` + `attachment` + `nosniff`, nên không chạy được trong origin của hub.
   - Mất câu trả lời của GitHub đúng lúc đẩy `main` (lỗi mạng, 5xx): hub đọc lại `main`, thấy commit của mình thì coi là xong, để người đăng không thử lại và gặp "địa chỉ đã được dùng".
   - Đối soát đọc danh mục **trước** khi đọc HEAD: trang hub vừa đăng xen giữa hai lần đọc không bị coi là trang đã xoá.
   - Danh mục được ghi ngay sau khi `main` đổi (`recordHubCommit`); ghi hỏng chỉ log, vì commit đã có thật và webhook, cron sẽ ghi bù. Con trỏ `catalog:content-head` bị xoá để lượt đối soát kế tiếp so lại toàn bộ.
   - Commit của hub có trailer `Docs-Hub-Source: hub`; đối soát đọc trailer để ghi `source`. Lời nhắn bị ép về một dòng và `[skip ci]` được đổi thành `(skip ci)` (nếu không Actions bỏ qua deploy).
-  - Đổi `customer`, hoặc tạo trang mới trên slug còn hàng cũ, đặt quyền về `private` ngay lúc ghi (cùng luật với D-41, D-48).
+  - Đổi `customer`, hoặc tạo trang mới trên slug còn hàng cũ, đặt quyền về `private` ngay lúc ghi (cùng luật với D-41, D-48). Riêng việc đổi `customer`: từ D-67 hub hỏi trước.
   - Danh sách phiên bản lấy từ lịch sử commit trên GitHub, D1 chỉ bổ sung trạng thái deploy. Khôi phục chỉ nhận commit là tổ tiên của `main`, và trỏ `pages/<slug>` về tree SHA cũ.
   - **Tối đa 500 file mỗi lần đăng** từ hub, CLI hoặc MCP (`PUBLISH_MAX_FILES`): kiểm danh sách 1.000 file đã tốn khoảng 2,3 ms CPU, và GitHub giới hạn khoảng 80 lượt tạo nội dung mỗi phút, 500 mỗi giờ. Trang lớn hơn dùng `git push`.
 - **Lý do:** một chỗ duy nhất giữ luật chống ghi đè và đặt lại quyền; Worker không giữ file trong bộ nhớ.
@@ -622,7 +623,7 @@
 ### D-59 · Slug tối đa 28 ký tự (13/12/2026)
 
 - **Bối cảnh:** địa chỉ trang là branch alias `<slug>.<pages-project>.pages.dev`. Cloudflare Pages cắt tên nhánh còn 28 ký tự khi tạo alias; tài liệu chính thức không nêu, nhưng nhiều dự án độc lập đã đo được. Slug tới 40 ký tự sẽ khiến hub dẫn tới địa chỉ không tồn tại, và hai slug dài giống nhau 28 ký tự đầu tranh nhau một địa chỉ.
-- **Lựa chọn:** `SLUG_PATTERN` tối đa 28 ký tự (`MAX_SLUG_LENGTH`), ở cả hub, CLI, MCP, `prepare-site` và kiểm tra của repo nội dung.
+- **Lựa chọn:** `SLUG_PATTERN` tối đa 28 ký tự (`MAX_SLUG_LENGTH`), ở cả hub, CLI, MCP, `prepare-site` và kiểm tra của repo nội dung (ở đó có hiệu lực khi nhánh `feat/deploy-pages` được merge).
 - **Lý do:** đổi lúc này không ảnh hưởng trang nào (slug dài nhất đang dùng có 19 ký tự) và không cần bảng ánh xạ slug → alias.
 - **Đã loại:** lưu riêng alias thật sau mỗi lần deploy (thêm cột và trạng thái cho một nhu cầu chưa có); giữ 40 ký tự và chờ đo ở T3.7 (lỗi chỉ lộ ra sau khi đã đăng trang thật).
 - **Theo dõi:** kiểm lại bằng một nhánh thử dài đúng 28 ký tự khi có Pages project (T1.7).
@@ -752,7 +753,7 @@
   - Chỉ chép bản mới nhất của từng trang, hai lần bắt đầu cách nhau ít nhất 6 giờ. Trang có lần chép bắt đầu lâu nhất được chép trước. Bản đang chép dở được làm tới xong dù đã có bản mới hơn.
   - Không qua được cùng một hàng sau 12 lượt thì bỏ, nhường trang khác.
   - Mỗi lượt có việc đều hỏi GitHub repo có private không. Không private thì không ghi gì và lượt cron báo lỗi. `GITHUB_BACKUP_REPO` trùng repo nội dung thì bị từ chối.
-  - `access.json` mỗi ngày một lần (lượt 03:00 giờ VN): mức truy cập, có mật khẩu hay không, nhãn và hạn của link còn hiệu lực. Không có hash, salt, token hay `cred_version`.
+  - `access.json` mỗi ngày một lần (lượt 03:00 giờ VN): mức truy cập, có mật khẩu hay không, nhãn và hạn của các link chưa bị thu hồi (kể cả link đã hết hạn). Không có hash, salt, token hay `cred_version`.
   - Nút "Tải bản sao lưu" ở Cài đặt: trình duyệt tải từng hàng, kiểm SHA-256 rồi nén. Thiếu dữ liệu của trang nào thì màn hình nêu tên trang đó, tên file có đuôi `-chua-day-du` và trong zip có `CHUA-DAY-DU.txt`.
 - **Sức chứa:** 287 hàng một ngày, khoảng 71 MB. Một bản 20 MB cần tối đa 6 giờ 45 phút; thay đổi đến ngay sau khi bắt đầu chép bản trước vào repo sau tối đa 13 giờ 35 phút. Nhiều trang cùng 20 MB và cùng đổi trong ngày thì vượt 24 giờ.
 - **Đã loại:** lấy lần sao lưu cuối từ `sync_snapshots` (gate chỉ giữ 30 bản nên mất mốc, trang đó chiếm hết lượt); bỏ bản đang chép khi có bản mới (trang dùng liên tục không bao giờ xong); chép lại ngay mỗi khi có thay đổi (tới 287 commit một ngày cho một trang nhỏ).
@@ -763,22 +764,25 @@
 - **Bối cảnh:** kiểm tra bảo mật D-62: cờ `sharedPage: true` chỉ nói "đồng ý" mà không nói đồng ý điều gì, nên trợ lý AI có thể truyền nó sẵn. Khôi phục bản cũ không được kiểm tra gì, và phần quét nội dung bỏ sót nhiều dạng khoá.
 - **Lựa chọn:** thay toàn bộ "Lựa chọn" của D-62.
   - Giữ: `check_publish` là công cụ chỉ đọc riêng; CLI và MCP từ chối thư mục có `.git` ở gốc và tên bắt đầu bằng dấu chấm (trừ `.well-known`, `.nojekyll`); MCP từ chối thư mục đi qua symlink, junction hoặc ổ đĩa ánh xạ; gọi CLI bằng `npx --no -- docs-hub …`. File bí mật theo tên có thêm `*.ppk`.
-  - Ba cờ của MCP mang giá trị cụ thể:
+  - Bốn cờ của MCP mang giá trị cụ thể:
 
     | Cờ | Giá trị | Cần khi |
     | --- | --- | --- |
     | `sharedPage` | `"password"`, `"link"`, `"public"`, `"unknown"` | Trang không ở mức Riêng tư hay Đã gỡ |
     | `allowRemovingFiles` | Số file sẽ mất, hoặc `"unknown"` | `files` thiếu file của bản hiện tại; thư mục hoặc bản cũ làm mất một file HTML hay hơn nửa số file |
-    | `allowSecrets` | Danh sách đường dẫn | File có khoá riêng, token, hoặc chưa kiểm tra được |
+    | `allowSecrets` | Đúng danh sách đường dẫn bị nêu | File có khoá riêng, token, hoặc chưa kiểm tra được |
+    | `changeCustomer` | `{from, to, as}`: hai tên khách (`null` là không có) và `"rename"` hoặc `"transfer"` | Khách hàng của bản mới khác bản hiện tại, kể cả thêm hay xoá (D-67) |
 
-  - Giá trị khác với trang lúc đó thì từ chối khi chưa ghi gì, nêu giá trị đúng và mọi điểm còn thiếu. Mức truy cập được đọc lại ngay trước khi ghi.
+  - Giá trị thiếu, thừa hoặc khác với trang lúc đó thì từ chối khi chưa ghi gì, nêu giá trị đúng và mọi điểm còn thiếu. Cờ truyền vào khi không có gì cần hỏi cũng bị từ chối. Mức truy cập được đọc lại ngay trước khi ghi.
+  - Đổi khách hàng: `check_publish` trả hai tên khách nhưng không có `as`, vì chỉ người dùng trả lời được. CLI dùng `--customer-change rename|transfer` cho `push` và `restore`; thiếu thì dừng trước khi gửi file. Client so trước để báo rõ, hub mới là nơi quyết định (409 `customer_change_required`).
   - Quét nội dung (`packages/shared/src/content-scan.ts`, dùng chung cho hub, CLI, MCP) tìm thêm token của chính hub, khoá PGP, khoá PuTTY và khoá PEM nằm trong base64; đọc UTF-16; quét tới 25 MiB. File nén, Office, PDF và file đọc lỗi được báo là "chưa kiểm tra được" thay vì im lặng.
-  - Khôi phục được kiểm tra như đăng: so hai bản, quét file mà bản hiện tại không có, cùng ba cờ.
+  - File mang đuôi ảnh, phông chữ hay media mà 1024 byte đầu là văn bản cũng được quét, để khoá đổi tên thành `.png` không lọt.
+  - Khôi phục được kiểm tra như đăng: so với commit mới nhất của trang (không theo danh mục), quét file mà site hiện tại không có, cùng bốn cờ, và đọc lại commit mới nhất ngay trước khi gửi.
   - File đổi nội dung giữa lúc kiểm tra và lúc gửi thì dừng.
   - `page.json` của thư mục không ghi `customer` trong khi trang có: giữ khách hàng hiện tại và nói rõ. Đây là ngoại lệ duy nhất của quy tắc "`page.json` thay toàn bộ thông tin".
 - **Đánh đổi:** trang có PDF hay file nén phải nêu các file đó ở mỗi lần đăng qua trợ lý. Site nhỏ build bằng Vite bị hỏi về file mất ở mỗi bản build, vì tên file đổi.
 - **Đã loại:** cờ boolean (không cho người duyệt biết hậu quả); chặn hẳn file có khoá (có trang cần mẫu cấu hình).
-- **Theo dõi:** giữa lần đọc lại mức truy cập và lúc commit còn vài giây, chỉ hub mới bịt được. `POST /restore` không nhận `baseTree`.
+- **Theo dõi:** giữa lần đọc lại mức truy cập và lúc commit còn vài giây, chỉ hub mới bịt được. `POST /restore` không nhận `baseTree`: khe hở khi khôi phục còn khoảng một request.
 
 ### D-70 · Xem lại và dùng lại dữ liệu cũ của trang (T5.3, 14/12/2026)
 
@@ -787,7 +791,7 @@
   - Mục "Dữ liệu đã lưu" ở màn hình trang, hiện khi trang bật đồng bộ hoặc còn bản đã lưu.
   - "Dùng lại" là đổi thứ tự, không chép dữ liệu: `created_at = max(giờ của hub, bản đang dùng + 1)`, `backed_up_at = NULL`. Gate, `sync.js` và cron sao lưu đều chọn bản mới nhất theo `created_at` rồi `id`, nên cùng thấy bản này.
   - Dùng lại được coi như một lần sửa vào lúc đó: thiết bị sửa sau lúc đó vẫn thắng.
-  - Chỉ phiên của chủ sở hữu, không có trong `TOKEN_ROUTES`. Hub chỉ nhận 8 ký tự đầu của `deviceId`.
+  - Chỉ phiên của chủ sở hữu, không có trong `TOKEN_ROUTES`. Danh sách ở màn hình trang chỉ nhận 8 ký tự đầu của `deviceId`; bản sao lưu có đủ.
   - File tải về là dữ liệu nguyên gốc, đã kiểm SHA-256, kiểu `application/octet-stream` để trình duyệt không mở nó trên origin của hub.
 - **Đã loại:** chép bản cũ thành snapshot mới (tốn ngân sách 60 MB của trang, không chép nổi 20 MB trong 10 ms CPU); thêm cột đánh dấu bản đang dùng (gate, `sync.js`, cron đều phải đổi theo).
 - **Chấp nhận:** sau khi dùng lại, giờ sửa gốc của bản đó không còn.

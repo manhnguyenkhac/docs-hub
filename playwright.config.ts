@@ -40,7 +40,7 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      // Builds sync.js, then serves the sample app and the gate sync test double (until T5.2).
+      // Builds sync.js, then serves the sample app and the gate sync test double.
       command: `npm run build -w @docs-hub/gate && node --disable-warning=ExperimentalWarning e2e/sync/server.ts ${SYNC_E2E_PORT}`,
       url: `${SYNC_E2E_ORIGIN}/__test/health`,
       reuseExistingServer: !isCI,
