@@ -13,13 +13,13 @@
   "triggers": {
     "crons": ["*/15 * * * *", "*/5 * * * *"]
   },
-  // D1 database (docs/ARCHITECTURE.md §5). database_id is a placeholder until task T1.7 creates the real database;
-  // local commands (`npm run db:migrate:local`, `npm run dev`, tests) do not need the real id.
+  // D1 database (docs/ARCHITECTURE.md §5). The id is no secret: it is of no use without the owner's Cloudflare account.
+  // Local commands (`npm run db:migrate:local`, `npm run dev`, tests) never reach it.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "docs-hub-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "de88208a-2da2-45c5-a6bd-290d1e335f40",
       "migrations_dir": "../../packages/db/migrations"
     }
   ],
