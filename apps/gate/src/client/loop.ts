@@ -2,12 +2,13 @@
 // (docs/ARCHITECTURE.md §4.6, D-45).
 import {
   SYNC_DISABLED_STATUSES,
+  SYNC_EXCLUDE_CHANGED_STATUS,
   type SyncEventDetail,
   type SyncPushReason,
   type SyncSnapshotInfo,
 } from '../sync-protocol'
 import { PayloadTooLargeError } from './codec'
-import { cannotBeat, decide, findUnconfirmed, isRewrite } from './decide'
+import { cannotBeat, decide, findUnconfirmed, isRewrite, isWiped } from './decide'
 import { MAX_RESTORE_TRIES, type PendingRestore, type SyncMeta, UNKNOWN_DATA } from './meta'
 import type { NoticeKind } from './notice'
 import type { PreparedSnapshot } from './payload'
@@ -62,8 +63,10 @@ export interface SyncLoopDeps {
    * metadata, which an app that deletes every database takes with it.
    */
   restoreTries: number
-  /** The app had no data at all when this page started to load. */
+  /** The app had no data at all when this page started to load, also none that the page's list keeps on the device. */
   startedEmpty(): Promise<boolean>
+  /** Something is here that only the page's list keeps on the device: no snapshot shows it. */
+  hasExcluded(): Promise<boolean>
   /** Milliseconds since the owner last did something in this page; Infinity: nothing since it loaded. */
   sinceInput(): number
   /** Milliseconds since the page started to load. */
@@ -91,8 +94,11 @@ export interface SyncLoop {
   giveWay(): Promise<void>
   /** The owner said whether to keep the data from before the page was reset (notice `reset`). */
   answerReset(keep: boolean): Promise<void>
-  /** Sync is not available in this session. Resolves with whether the owner's changes still have to be dated. */
-  disable(): Promise<boolean>
+  /**
+   * Sync is not available in this session; `status`: what the gate answered. Resolves with whether the owner's changes
+   * still have to be dated.
+   */
+  disable(status?: number): Promise<boolean>
   stop(): void
 }
 
@@ -124,6 +130,13 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   let behind: SyncSnapshotInfo | null = null
   /** `createdAt` of the snapshot that the notice `newer` was last shown for. */
   let told = 0
+  /** Id of what this device sent last, when the gate does not have it any more: the same data has to be sent again. */
+  let goneId: number | null = null
+  /**
+   * The hub has deleted every copy (isWiped): this device's data goes there again above this time, that of the latest
+   * snapshot now, and marked whoever made it, as the only copy. Null: nothing like that has happened.
+   */
+  let lostAbove: number | null = null
   /** The page was reset, and the owner has not said yet whose data this is: nothing is sent or restored. */
   let unanswered: SyncState | null = null
   let savedChange: number | null = null
@@ -145,6 +158,11 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     baseVersion: baseVersion === stronger?.id ? null : baseVersion,
     reset,
   })
+  /** Nothing in it is lost when the page goes on from the latest snapshot. */
+  const isCovered = (snap: PreparedSnapshot, latest: SyncSnapshotInfo | null) =>
+    snap.empty === true || snap.checksum === latest?.checksum
+  const isSent = ({ lastPushed }: SyncMeta, snap: PreparedSnapshot) =>
+    lastPushed !== null && lastPushed.checksum === snap.checksum && lastPushed.id !== goneId
   /** From before the first sync: nobody knows what is in it and how old it is. */
   const isUndated = (current: SyncMeta, snap: PreparedSnapshot) =>
     current.baseVersion === null && !current.fresh && !snap.empty
@@ -266,7 +284,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   function push(snap: PreparedSnapshot, reason: SyncPushReason, keepalive: boolean): Promise<void> {
     const current = meta
     if (!running || !current) return Promise.resolve()
-    if (snap.checksum === current.lastPushed?.checksum) {
+    if (isSent(current, snap)) {
       if (current.changedAt !== null) void recordSent(current, snap.changedAt, {})
       emit({ type: 'unchanged', reason })
       return Promise.resolve()
@@ -284,15 +302,17 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     }
     const seq = ++pushSeq
     lastAttempt = deps.now()
-    const { baseCreatedAt } = current
+    const isLost = lostAbove !== null
+    const baseCreatedAt = Math.max(current.baseCreatedAt, lostAbove ?? 0)
     // See SyncUploadMeta.createdAt. Data from before the first sync has no known age: it counts as changed now.
     const undated = change === null && isUndated(current, snap)
-    const time = Math.max(change ?? (undated ? now() : 0), baseCreatedAt + 1)
+    // Sent once before, it is as old as it was then.
+    const time = Math.max(change ?? (undated && !isLost ? now() : 0), baseCreatedAt + 1)
     const stronger = behind && cannotBeat(current, behind) ? behind : null
     const createdAt = stronger ? Math.min(time, stronger.createdAt - 1) : time
     const ids = idsOf(current, stronger)
     const { deviceId, baseVersion } = ids
-    const edited = change !== null || undated
+    const edited = change !== null || undated || isLost
     let result: Promise<UploadResult>
     try {
       result = deps.upload({ ...snap, createdAt, edited }, ids, reason, keepalive)
@@ -307,6 +327,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
             // An older upload that finishes after a newer one must not roll lastPushed back.
             if (seq > appliedSeq) {
               appliedSeq = seq
+              lostAbove = null
               const other = outcome.previous
               // What another tab of this device sent since is in this snapshot too: both read the same storage. With a
               // later time than known here, the hub has made that upload, or the base, the latest again (D-70).
@@ -341,7 +362,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
             })
           } else if (outcome.disable) {
             emit({ type: 'disabled', status: outcome.status })
-            void disable()
+            void disable(outcome.status)
           } else {
             refusedUntil = deps.now() + (outcome.retryAfterMs ?? 0)
             emit({ type: 'failed', reason, status: outcome.status === 0 ? null : outcome.status })
@@ -482,7 +503,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
           changedWhileOpening,
         })
         if (!latest || decision.type === 'push') {
-          if (latest) await adopt(current, latest, snap)
+          await goOn(current, state, snap)
           return await work(snap)
         }
         // Not under the hands of an owner who has been working for a while.
@@ -567,7 +588,16 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     if (own) await recordSent(current, own.createdAt > current.baseCreatedAt + 1 ? own.createdAt : 0, sentAs(own))
   }
 
-  /** The latest snapshot does not replace this device's data: goes on from it when it is the same. */
+  /** The latest snapshot, if there is one, does not replace this device's data. */
+  async function goOn(current: SyncMeta, { latest, history }: SyncState, snap: PreparedSnapshot): Promise<void> {
+    const sent = current.lastPushed?.id ?? null
+    goneId = history.some(({ id }) => id === sent) ? null : sent
+    // `current` stays as it is until an upload succeeds: the next answer of the gate has to be read the same way.
+    lostAbove = isWiped(latest, history, current) ? (latest?.createdAt ?? 0) : null
+    if (latest && lostAbove === null) await adopt(current, latest, snap)
+  }
+
+  /** Goes on from the latest snapshot when it is the same data. */
   async function adopt(current: SyncMeta, latest: SyncSnapshotInfo, snap: PreparedSnapshot): Promise<void> {
     if (latest.checksum === snap.checksum) {
       const { lastPushed, changedAt } = current
@@ -649,8 +679,9 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
       : { reset, ...(isOldChange && { changedAt: null }) }
     if (isFromBefore) {
       const snap = await ensurePrepared('start')
+      const hasExcluded = await deps.hasExcluded().catch(() => true)
       if (stopped) return false
-      if (!snap || !(snap.empty || snap.checksum === latest?.checksum)) {
+      if (!snap || hasExcluded || !isCovered(snap, latest)) {
         running = false
         unanswered = state
         delete settled.reset
@@ -672,8 +703,10 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     if (keep) {
       const answer = await deps.fetchState()
       const state = answer.state?.enabled ? answer.state : asked
-      // From now on it belongs to the page as it is, and is the newest there is.
-      const kept = { reset: state.reset, changedAt: now() }
+      const snap = await ensurePrepared('start')
+      // From now on it belongs to the page as it is, and is the newest there is. Unless the owner was only asked about
+      // what stays on the device: a snapshot of nothing must not replace the page's data.
+      const kept = { reset: state.reset, changedAt: snap && isCovered(snap, state.latest) ? null : now() }
       Object.assign(current, kept)
       await deps.updateMeta(() => kept)
       unanswered = null
@@ -705,7 +738,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     if (!state?.enabled) {
       if (state || (SYNC_DISABLED_STATUSES as readonly number[]).includes(status)) {
         emit({ type: 'disabled', status })
-        void disable()
+        void disable(status)
       } else askAgainAt = deps.now() + STATE_MAX_AGE_MS
       return false
     }
@@ -723,7 +756,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
       tellNewer(latest)
     } else {
       behind = null
-      if (latest) await adopt(current, latest, snap)
+      await goOn(current, state, snap)
     }
     return running
   }
@@ -751,7 +784,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
 
   /** There is something a visible page may send now. */
   function isDue(current: SyncMeta, snap: PreparedSnapshot | null): snap is PreparedSnapshot {
-    if (!isCurrent(snap) || snap.checksum === current.lastPushed?.checksum) return false
+    if (!isCurrent(snap) || isSent(current, snap)) return false
     const isOwners = changeIn(snap) !== null
     if (behind && !isOwners) return false
     return sinceAttempt() >= (isOwners ? pauseFor(snap) : Math.max(pauseFor(snap), APP_PUSH_INTERVAL_MS))
@@ -793,13 +826,15 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   }
 
   /** Nothing is sent any more. What the owner changes is still dated, or the next visit would take it for the app's. */
-  async function disable(): Promise<boolean> {
+  async function disable(status?: number): Promise<boolean> {
     running = false
-    forgetFresh()
+    // Only the owner is told that the page goes by an old list. A new device then stays one: nothing goes unseen.
+    const isOwner = status === SYNC_EXCLUDE_CHANGED_STATUS
+    if (!isOwner) forgetFresh()
     try {
       meta ??= await loadMeta()
       // Before the first sync all data counts as changed anyway, and this can be a visitor's browser.
-      if (meta.baseVersion === null) stop()
+      if (meta.baseVersion === null && !isOwner) stop()
       else finishOpening()
     } catch {
       stop()

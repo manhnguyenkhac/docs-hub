@@ -4,6 +4,7 @@ import {
   type CatalogResponse,
   type CustomerNames,
   customerNamesOf,
+  exclusionsOf,
   type SiteProblem,
   siteProblemsOf,
 } from '@docs-hub/shared'
@@ -21,6 +22,8 @@ export class ApiError extends Error {
   readonly customer: CustomerNames | null
   /** `done`: the hub gave the page away before the request failed (accessResetOf). */
   readonly accessReset: AccessReset | null
+  /** New names on `syncExclude` of the page, for `copies_deletion_required`. */
+  readonly exclusions: readonly string[]
 
   constructor(
     status: number,
@@ -28,6 +31,7 @@ export class ApiError extends Error {
     problems: readonly SiteProblem[] = [],
     customer: CustomerNames | null = null,
     accessReset: AccessReset | null = null,
+    exclusions: readonly string[] = [],
   ) {
     super(`API ${status} ${code}`)
     this.name = 'ApiError'
@@ -36,6 +40,7 @@ export class ApiError extends Error {
     this.problems = problems
     this.customer = customer
     this.accessReset = accessReset
+    this.exclusions = exclusions
   }
 }
 
@@ -55,6 +60,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       siteProblemsOf(body),
       customerNamesOf(body),
       accessResetOf(body),
+      exclusionsOf(body),
     )
   }
   return (await response.json()) as T

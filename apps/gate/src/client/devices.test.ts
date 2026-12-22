@@ -3,7 +3,14 @@
 // - a change the owner made is never overwritten before the gate has it, and never beaten or pushed out of the history
 //   by what an app wrote by itself;
 // - the newest change wins, on every device;
-// - what a device has from before the page was reset reaches the gate only when the owner said so.
+// - what a device has from before the page was reset reaches the gate only when the owner said so;
+// - the copies that the hub deletes, because the page now excludes more, cost nobody the newest change;
+// - once the hub knows of a name, what it stands for reaches the gate from no page, whichever list that page has, and
+//   stays on its device, until a version that does not sync has the list without the name. That sync.js leaves out what
+//   is on its list is not tried here: the model does that by itself (exclude.test.ts, e2e, gate tests). Which list is in
+//   force after a new version is the hub's own rule (changeExclusions); that the hub gives it the right lists is tried in
+//   its tests.
+import { changeExclusions } from '@docs-hub/shared/sync-exclude'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncSnapshotInfo } from '../sync-protocol'
 import { createSyncLoop, OPENING_MS, OWNER_WRITE_MS, PREPARE_DEBOUNCE_MS, type SyncLoop } from './loop'
@@ -28,6 +35,8 @@ interface Data {
   rewrite: number
   /** How often the page had been reset when this data was made, or when the owner chose to keep it. */
   epoch: number
+  /** A key that differs per device. The first name on the page's list of what is never uploaded stands for it. */
+  pin?: string
 }
 
 interface Snapshot extends SyncSnapshotInfo {
@@ -36,7 +45,7 @@ interface Snapshot extends SyncSnapshotInfo {
 }
 
 /** One random order each. A failure names its seed: put it here alone to look at it, or more of them to search. */
-const SEEDS = Array.from({ length: 600 }, (_, i) => i + 1)
+const SEEDS = Array.from({ length: 1_200 }, (_, i) => i + 1)
 const START = Date.UTC(2026, 11, 1)
 const MINUTE = 60_000
 /** SYNC_KEEP_SNAPSHOTS, and SYNC_KEEP_UNEDITED of them for the newest without a change by the owner. */
@@ -53,7 +62,15 @@ const OFF = 'off'
 /** Checksum of storage without any key or record. */
 const EMPTY = 'nothing'
 const isEdit = (edit: string | undefined) => edit !== undefined && edit !== SEED && edit !== HALF
-const checksumOf = ({ edit, rewrite }: Data) => JSON.stringify({ edit, rewrite })
+/** `list`: how many names the page's list has for whoever takes the snapshot. */
+const checksumOf = ({ edit, rewrite, pin }: Data, list: number) =>
+  JSON.stringify({ edit, rewrite, ...(list === 0 && { pin }) })
+/** The gate's answer to a page that goes by another list than the hub's. */
+const OTHER_LIST = 412
+/** Its answer while the page does not sync, or is removed. */
+const SYNC_OFF = 403
+/** The names on a list of this length: a longer list has those of a shorter one. The first one stands for the PIN. */
+const namesOf = (list: number) => Array.from({ length: list }, (_, i) => `localStorage:${i}`)
 const settle = async () => {
   for (let i = 0; i < 80; i++) await Promise.resolve()
 }
@@ -63,6 +80,11 @@ class Gate {
   snapshots: Snapshot[] = []
   readonly all: Snapshot[] = []
   resets = 0
+  /** Names on the page's list, as the hub knows it: also while the page does not sync, and after it was removed. */
+  list = 0
+  /** How often the hub has deleted every copy because of a new name. */
+  wipes = 0
+  isSyncing = true
   private readonly clock: () => number
 
   constructor(clock: () => number) {
@@ -77,7 +99,9 @@ class Gate {
     return this.snapshots.some((s) => s.edit === edit)
   }
 
-  store(snap: PreparedSnapshot, edit: string, ids: UploadIds): UploadResult {
+  store(snap: PreparedSnapshot, edit: string, ids: UploadIds, list: number): UploadResult {
+    if (!this.isSyncing) return { ok: false, status: SYNC_OFF, disable: true }
+    if (list !== this.list) return { ok: false, status: OTHER_LIST, disable: true }
     if (ids.reset < this.resets) return { ok: false, status: 409, disable: false }
     const latest = this.inOrder()[0] ?? null
     const { checksum, edited = false } = snap
@@ -115,6 +139,26 @@ class Gate {
     this.resets++
     this.snapshots = []
   }
+
+  /** The hub sees a page.json with one more name: every copy it keeps may hold what the name stands for. */
+  addName() {
+    this.list++
+    this.wipe()
+  }
+
+  /** A version made in the hub, with `list` names in its page.json. */
+  publish(sync: boolean, list: number, isRestore = false) {
+    const held = namesOf(this.list)
+    const { kept, added } = changeExclusions({ held, written: held, next: { sync, names: namesOf(list) }, isRestore })
+    this.isSyncing = sync
+    this.list = list + kept.length
+    if (added.length > 0) this.wipe()
+  }
+
+  private wipe() {
+    this.wipes++
+    this.snapshots = []
+  }
 }
 
 class World {
@@ -123,6 +167,16 @@ class World {
   log: string[] = []
   edits = 0
   rewrites = 0
+  /**
+   * Names on the list in the HTML that the page's address serves: the deploy comes before or after the hub's part, and
+   * a push can forget a name that the hub keeps.
+   */
+  deployed = 0
+  /**
+   * The owner has said that the PIN is never uploaded, and has not taken that back with a version that does not sync.
+   * Kept apart from the gate's list, which may be wrong.
+   */
+  isPinSecret = false
   /** The last change, or older version chosen again, that takes part in "the newer one wins"; '?': not certain which. */
   newest = SEED
   /** Some device had data before the first sync. Its age is unknown: it counts as changed when it is first sent. */
@@ -188,6 +242,10 @@ interface Page {
   metRealData: boolean
   /** It was told that the latest, with a change by the owner in it, is the data it has. */
   hasWon: boolean
+  /** Names on the list in its HTML. */
+  list: number
+  /** Gate.wipes when it last asked. A name that is taken off and declared again in between deletes the copies unseen. */
+  wipes: number
 }
 
 class Device {
@@ -213,12 +271,18 @@ class Device {
   readonly restless: boolean
   /** How often a step fails, loses its answer or ends with the tab being killed. */
   trouble: number
+  /** The first change by the owner here also sets a PIN. */
+  choosesPin = false
+  /** Names on the list in the HTML that this device has loaded last, which it also opens offline. */
+  private html: number | null = null
   /** Set while an edit and its time are being saved; see edit(). */
   private steady = false
   /** The data before the last edit made here: the owner can take that edit back, which gives the very same bytes. */
   private undo: Data | null = null
   /** The owner emptied the storage here, and the gate may not have that yet. */
   private emptied = false
+  /** Gate.wipes when the pending restore was staged. */
+  private stagedAt = 0
   /** Answers to uploads that became the latest with a change by the owner in them. */
   private readonly winners = new WeakSet<UploadResult>()
   /** Epoch of every data this device has sent or may send, by checksum. */
@@ -238,6 +302,7 @@ class Device {
 
   private hold(restore: PendingRestore | null): void {
     this.pending = restore
+    this.stagedAt = this.world.gate.wipes
   }
 
   /** The restore comes to nothing; the page load that follows decides again. */
@@ -251,8 +316,9 @@ class Device {
   private finishRestore() {
     const { pending, world } = this
     if (!pending) return true
+    const list = this.html ?? 0
     const hasChanged = pending.previous
-      ? (this.data ? checksumOf(this.data) : EMPTY) !== pending.previous.checksum
+      ? (this.data ? checksumOf(this.data, list) : EMPTY) !== pending.previous.checksum
       : !this.meta.fresh || this.meta.changedAt !== null
     if (!pending.phase && hasChanged) {
       this.say('drops the restore: the data has changed')
@@ -262,7 +328,9 @@ class Device {
     const before = this.data
     // Deleted because the owner said so, or together with the history of the earlier page.
     const isGone = pending.reset !== undefined || before?.epoch !== world.gate.resets
-    if (before && isEdit(before.edit) && !isGone && !world.gate.has(before.edit)) {
+    // Or the hub has deleted all copies since, with the one this device had sent before the restore.
+    const isWiped = this.stagedAt !== world.gate.wipes
+    if (before && isEdit(before.edit) && !isGone && !isWiped && !world.gate.has(before.edit)) {
       world.violated(`${this.name} overwrites ${before.edit}, which is nowhere else`)
     }
     if (world.chance(this.trouble)) {
@@ -286,7 +354,9 @@ class Device {
       world.violated(`${this.name} replaces ${before.edit} by ${next.edit}, which it was made from`)
     }
     // It belongs to the page as it was when the restore was decided. Empty: the app creates its data when it starts.
-    this.data = next.checksum === EMPTY ? null : { ...(JSON.parse(next.checksum) as Data), epoch: this.meta.reset }
+    const kept = list > 0 && { pin: before?.pin }
+    this.data =
+      next.checksum === EMPTY ? null : { ...(JSON.parse(next.checksum) as Data), epoch: this.meta.reset, ...kept }
     if (pending.createdAt >= FIRST_CHANGE) this.joined = true
     this.tries = MAX_RESTORE_TRIES
     Object.assign(this.meta, {
@@ -300,15 +370,32 @@ class Device {
     return true
   }
 
-  private state(): SyncState {
+  /** A number: refused. */
+  private state(page: Page): SyncState | number {
     const { gate } = this.world
+    if (!gate.isSyncing) {
+      this.say('is refused: the page does not sync')
+      this.goBlind(page)
+      return SYNC_OFF
+    }
+    if (page.list !== gate.list) {
+      this.say('is refused: another list')
+      return OTHER_LIST
+    }
+    page.wipes = gate.wipes
     const history = gate.inOrder().map((s) => ({ ...s }))
     const { data } = this
     // What an app creates by itself is nobody's, and the same data as the page has now belongs to it.
-    const isSame = data !== null && history[0]?.checksum === checksumOf(data)
+    const isSame = data !== null && history[0]?.checksum === checksumOf(data, page.list)
     if (data && (data.edit === SEED || isSame)) data.epoch = gate.resets
-    if (isSame && this.page && (history[0]?.createdAt ?? 0) >= FIRST_CHANGE) this.page.hasWon = true
+    if (isSame && (history[0]?.createdAt ?? 0) >= FIRST_CHANGE) page.hasWon = true
     return { enabled: true, skew: -this.skew, hubPage: null, reset: gate.resets, latest: history[0] ?? null, history }
+  }
+
+  /** Whether the owner changes anything from now on, and when, is only recorded on a device that has synced before. */
+  private goBlind(page: Page) {
+    page.blind = this.meta.baseVersion === null
+    if (page.blind) this.world.lostTheTime = true
   }
 
   /** Stores it in the gate, and checks the promises about the gate's contents where they can be broken. */
@@ -316,15 +403,27 @@ class Device {
     const { world } = this
     const { gate } = world
     // Empty data is stored like the app's first data; emptied by the owner, it is real data all the same.
-    const edit = snap.empty ? SEED : (JSON.parse(snap.checksum) as Data).edit
+    const { edit } = snap.empty ? { edit: SEED } : (JSON.parse(snap.checksum) as Data)
     if (edit === HALF) world.violated('half-written data is pushed')
+    const holdsPin = !snap.empty && (JSON.parse(snap.checksum) as Data).pin !== undefined
     const isFirst = !gate.has(edit)
     const before = gate.snapshots
-    const result = gate.store(snap, edit, ids)
+    const result = gate.store(snap, edit, ids, page.list)
     this.say(
       `pushes ${edit} (${reason}${snap.edited ? ', edited' : ''}) as #${result.ok ? result.id : result.status}, at ${Math.round((snap.createdAt - START) / 1000)}s`,
     )
-    if (!result.ok) return result
+    if (!result.ok) {
+      if (result.status === SYNC_OFF) this.goBlind(page)
+      return result
+    }
+    // Data of unknown age counts as changed when it is first sent, and the hub may have deleted the newer data that
+    // would have come first. That goes to the history when its device sends it.
+    const isUndated = snap.edited && reason !== 'archive' && this.meta.baseVersion === null
+    if (gate.wipes > 0 && isUndated && this.meta.changedAt === null) {
+      world.newest = '?'
+      if (edit === SEED) world.hasOldData = false
+    }
+    if (holdsPin && world.isPinSecret) world.violated(`the PIN of ${this.name} reaches the gate`)
     if (edit === SEED) this.emptied = false
     if (isEdit(edit) && this.epochs.get(snap.checksum) !== gate.resets) {
       world.violated(`${this.name} sends ${edit}, from before the page was reset`)
@@ -333,7 +432,9 @@ class Device {
     if (this.data?.edit === SEED) this.data.epoch = gate.resets
     const last = gate.inOrder()[0]
     const lost = result.previous && gate.all[result.previous.id - 1]
-    if (!world.lostTheTime && isEdit(edit)) {
+    // Then it takes what the app writes for a change that the gate has already.
+    const missedWipe = page.wipes !== gate.wipes
+    if (!world.lostTheTime && !missedWipe && isEdit(edit)) {
       if (isFirst && !snap.edited) world.violated(`${edit} is sent as if the app had written it`)
       if (!snap.edited && lost && last?.id === result.id && isEdit(lost.edit) && lost.edit !== edit) {
         world.violated(`a write by the app beats ${lost.edit}`)
@@ -370,6 +471,10 @@ class Device {
   async open(online: boolean) {
     if (this.page) return
     const { world } = this
+    // A service worker of the app can serve the page as it was, also with a connection.
+    const isStale = this.html !== null && this.html !== world.deployed && (!online || world.chance(0.2))
+    if (!isStale) this.html = world.deployed
+    const list = this.html ?? 0
     if (this.pending && !this.pending.phase && world.chance(0.1)) {
       // Something emptied localStorage: the flag is gone and the app runs first.
       this.say('opens without the flag of the restore')
@@ -390,6 +495,8 @@ class Device {
       asked: false,
       metRealData: false,
       hasWon: false,
+      list,
+      wipes: world.gate.wipes,
     }
     const alive = () => this.page === page
     /** A tab can be killed whenever it waits for something: whatever it was doing never continues. */
@@ -407,7 +514,7 @@ class Device {
       return maybeDie() ? new Promise(() => {}) : Promise.resolve(result)
     }
     const snapshotOf = (gen: number, data: Data | null): PreparedSnapshot => {
-      const checksum = data ? checksumOf(data) : EMPTY
+      const checksum = data ? checksumOf(data, page.list) : EMPTY
       if (data) this.epochs.set(checksum, data.epoch)
       return { gen, createdAt: 0, size: 1, checksum, chunks: [new Uint8Array(1)], chunkChecksums: [], empty: !data }
     }
@@ -421,7 +528,8 @@ class Device {
       fetchState: () =>
         step(() => {
           if (world.chance(this.trouble)) return { status: 0, state: null }
-          const state = this.state()
+          const state = this.state(page)
+          if (typeof state === 'number') return { status: state, state: null }
           page.metRealData = (state.latest?.createdAt ?? 0) >= FIRST_CHANGE
           return { status: 200, state }
         }),
@@ -458,6 +566,7 @@ class Device {
       },
       restoreTries: tries,
       startedEmpty: async () => page.startedEmpty,
+      hasExcluded: async () => page.list > 0 && this.data?.pin !== undefined,
       sinceInput: () => (page.input === null ? Number.POSITIVE_INFINITY : world.time - page.input),
       sinceOpen: () => world.time - page.openedAt,
       notify: (kind) => {
@@ -481,9 +590,7 @@ class Device {
     if (online && world.chance(0.1)) {
       this.say('sees no sync in this visit')
       page.loop.disable()
-      // Whether the owner changes anything from now on, and when, is only recorded on a device that has synced before.
-      page.blind = this.meta.baseVersion === null
-      if (page.blind) world.lostTheTime = true
+      this.goBlind(page)
       page.contact = true
       await settle()
     } else if (online) await this.contact()
@@ -504,7 +611,11 @@ class Device {
     const { page, world } = this
     if (!page || page.contact) return
     page.contact = true
-    const state = this.state()
+    const state = this.state(page)
+    if (typeof state === 'number') {
+      void page.loop.disable(state)
+      return settle()
+    }
     page.metRealData = (state.latest?.createdAt ?? 0) >= FIRST_CHANGE
     const { data } = this
     if (data) {
@@ -532,7 +643,7 @@ class Device {
     const edit = `${this.name}${++world.edits}`
     world.madeFrom.set(edit, data.edit)
     this.undo = data
-    await this.change({ ...data, edit, rewrite: 0 }, edit)
+    await this.change({ ...data, edit, rewrite: 0, ...(this.choosesPin && { pin: this.name }) }, edit)
   }
 
   /** The owner takes back his last edit here: the data is byte for byte what it was before. */
@@ -543,7 +654,7 @@ class Device {
     world.wentBackTo.add(undo.edit)
     // Back to what this device has already sent, or to its base: as if the edit had never been made. What the newest
     // change is then depends on what happened elsewhere in the meantime.
-    const isSent = this.isSent(checksumOf(undo))
+    const isSent = this.isSent(checksumOf(undo, page.list))
     // Back to what the app created by itself, on purpose: like deleting everything.
     if (undo.edit === SEED && !isSent) world.hasOldData = false
     await this.change(
@@ -563,7 +674,7 @@ class Device {
     world.wentBackTo.add(SEED)
     this.emptied = true
     // Sent as it is, or as the app's first data that it creates again on the next load: the same on every device.
-    const isSent = this.isSent(EMPTY) || this.isSent(checksumOf({ edit: SEED, rewrite: 0, epoch: 0 }))
+    const isSent = this.isSent(EMPTY) || this.isSent(checksumOf({ edit: SEED, rewrite: 0, epoch: 0 }, page.list))
     await this.change(null, 'everything deleted', isSent ? '?' : SEED, data.epoch)
   }
 
@@ -575,7 +686,7 @@ class Device {
     this.undo = data
     world.wentBackTo.add(edit)
     const next = { ...data, edit, rewrite: 0 }
-    await this.change(next, `switches ${edit}`, this.isSent(checksumOf(next)) ? '?' : edit)
+    await this.change(next, `switches ${edit}`, this.isSent(checksumOf(next, page.list)) ? '?' : edit)
   }
 
   /**
@@ -661,14 +772,16 @@ class Device {
     if (keep) {
       world.hasChosen = true
       data.epoch = world.gate.resets
-      this.epochs.set(checksumOf(data), data.epoch)
+      this.epochs.set(checksumOf(data, page.list), data.epoch)
       page.input = world.time
-      world.newest = data.edit
-    } else if (data.edit === world.newest) world.newest = '?'
+      // The page has the very same data already: that is not a change, and comes before what others have not sent yet.
+      const isCovered = world.gate.inOrder()[0]?.checksum === checksumOf(data, page.list)
+      if (!isCovered) world.newest = data.edit
+    } else if (data.edit === world.newest || world.isOlder(world.newest, data.edit)) world.newest = '?'
     void page.loop.answerReset(keep)
     await settle()
-    // Killed before the answer was saved: it is asked again.
-    if (keep && this.page !== page) world.newest = '?'
+    // Killed before the answer was saved, or the gate refuses the page: it is asked again.
+    if (keep && (this.page !== page || this.meta.reset !== world.gate.resets)) world.newest = '?'
     if (!keep && this.pending && !this.page) await this.open(true)
   }
 
@@ -742,11 +855,81 @@ async function run(seed: number) {
     } else return false
     return true
   }
+  /** Every copy is deleted: only what a device has is left. */
+  const wiped = () => {
+    // Who went back to what the app created has sent that before: now it is the owner's change.
+    if (world.wentBackTo.has(SEED)) world.hasOldData = false
+    // The hub's choice of an older version is known to those that had seen it.
+    if (world.hasChosen || !devices.some((d) => (d.data?.edit ?? SEED) === world.newest)) world.newest = '?'
+  }
+  /** The hub learns of the new list, and deletes every copy. */
+  const addName = () => {
+    world.say('the hub adds a name to the list and deletes every copy')
+    gate.addName()
+    world.isPinSecret = true
+    wiped()
+  }
+  const deploy = () => {
+    world.say('the page is deployed with one more name')
+    world.deployed++
+  }
+  /** A push without a name that the page still has: the hub keeps it, and the next deploy brings it back. */
+  const forget = () => {
+    world.say('the page is deployed without the last name of its list')
+    world.deployed--
+  }
+  /** One more name for what is never uploaded: the hub's part and the deploy come in either order. */
+  const lists = (action: number) => {
+    const isSettled = gate.list === world.deployed
+    if (action >= (isSettled ? 0.05 : 0.3)) return false
+    if (isSettled && gate.list > 0 && world.chance(0.4)) forget()
+    else if (isSettled ? world.chance(0.5) : gate.list < world.deployed) addName()
+    else deploy()
+    return true
+  }
+  let isRemoved = false
+  const publish = (sync: boolean, list: number, isRestore = false) => {
+    const { wipes } = gate
+    gate.publish(sync, list, isRestore)
+    world.say(
+      `${isRestore ? 'an older' : 'a new'} version, sync ${sync ? 'on' : 'off'}, has ${list} names: the hub has ${gate.list}`,
+    )
+    // The hub writes the names it keeps into page.json. Pages from before are still open, or come from a service worker.
+    world.deployed = gate.list
+    if (list > 0) world.isPinSecret = true
+    else if (!sync && !isRestore) world.isPinSecret = false
+    if (gate.wipes > wipes) wiped()
+  }
+  /** Sync goes off and on again, with whatever list each version has; or the page is removed, and an old version is back. */
+  const versions = (action: number) => {
+    if (gate.list !== world.deployed || action >= (gate.isSyncing ? 0.06 : 0.3)) return false
+    // A version that has forgotten all of them is the most likely one to go wrong.
+    const list = world.chance(0.5) ? 0 : Math.floor(random() * (gate.list + 2))
+    if (!gate.isSyncing) {
+      publish(true, list, isRemoved)
+      isRemoved = false
+    } else if (world.chance(0.5)) publish(false, list)
+    else {
+      world.say('the hub removes the page')
+      isRemoved = true
+      gate.isSyncing = false
+      gate.reset()
+      world.newest = SEED
+      world.hasOldData = false
+    }
+    return true
+  }
+  // Half of the orders, so that the others stay as they were before there were lists. Half of those have versions, too.
+  const hasLists = seed % 4 > 1
+  const hasVersions = seed % 8 > 5
+  if (hasLists) for (const device of devices) device.choosesPin = world.chance(0.5)
   try {
     for (let i = 0; i < 30; i++) {
       world.time += 1_000 + Math.floor(random() * 30_000)
       const device = devices[Math.floor(random() * devices.length)] as Device
       if (seed % 2 === 1 && hub(random())) continue
+      if (hasVersions && versions(random())) continue
+      if (hasLists && lists(random())) continue
       const action = random()
       if (device.page?.asked && world.chance(0.5)) await device.answer(world.chance(0.5))
       else if (!device.page) await (action < 0.04 ? device.evict() : device.open(world.chance(0.8)))
@@ -759,8 +942,14 @@ async function run(seed: number) {
       else if (action < 0.8) await device.idle(1 + Math.floor(random() * 20))
       else await device.close()
       await settle()
+      if (world.isPinSecret && gate.snapshots.some((s) => s.checksum.includes('"pin"'))) {
+        world.violated('the gate keeps a copy with a PIN')
+      }
     }
     // Everything works again; every device is closed and opened until all have met.
+    while (world.deployed < gate.list) deploy()
+    while (gate.list < world.deployed) addName()
+    if (!gate.isSyncing) publish(true, 0, isRemoved)
     for (const device of devices) device.trouble = 0
     for (let round = 0; round < 3; round++) {
       for (const device of devices) {
@@ -957,6 +1146,229 @@ describe('several devices', () => {
       expect(phone.notices, unsent).toEqual({ none: [], before: ['replaced'], after: ['kept'] }[unsent])
       expect(world.violations).toEqual([])
     }
+  })
+
+  describe('the hub has deleted every copy, because the page now says that the PIN must never be uploaded', () => {
+    /** The laptop has not seen the last edit, made on the phone. */
+    const wiped = async (pin: boolean) => {
+      const all = setup()
+      const { pass, gate, world, phone, laptop } = all
+      for (const device of [phone, laptop, phone]) {
+        device.choosesPin = pin
+        await device.open(true)
+        pass(MINUTE)
+        await device.edit()
+        await device.close()
+        pass(MINUTE)
+      }
+      expect(gate.snapshots.length).toBeGreaterThan(2)
+      const deploy = () => {
+        gate.addName()
+        world.deployed++
+      }
+      deploy()
+      return { ...all, deploy, newest: phone.data?.edit ?? '', older: laptop.data?.edit ?? '' }
+    }
+    const visit = async (device: Device) => {
+      await device.open(true)
+      await device.close()
+    }
+
+    for (const pin of [true, false]) {
+      const what = pin ? 'with a PIN' : 'without one'
+      it(`a device ${what} sends its data again, also when nothing changes on it`, async () => {
+        const { world, gate, phone, newest } = await wiped(pin)
+        await visit(phone)
+        expect(gate.snapshots).toMatchObject([{ edit: newest, edited: true }])
+        expect(phone.notices).toEqual([])
+        expect(world.violations).toEqual([])
+      })
+
+      it(`the newest change wins, whichever device ${what} comes first, and also after one more name`, async () => {
+        for (const first of ['phone', 'laptop'] as const) {
+          const { world, pass, gate, deploy, newest, older, ...devices } = await wiped(pin)
+          const order = [devices[first], first === 'phone' ? devices.laptop : devices.phone]
+          for (let round = 0; round < 2; round++) {
+            for (const device of [...order, ...order]) {
+              await visit(device)
+              pass(MINUTE)
+            }
+            expect([devices.phone.data?.edit, devices.laptop.data?.edit], first).toEqual([newest, newest])
+            expect(gate.inOrder()[0]?.edit, first).toBe(newest)
+            if (round === 0) expect(gate.has(older), first).toBe(true)
+            if (pin) expect([devices.phone.data?.pin, devices.laptop.data?.pin]).toEqual(['phone', 'laptop'])
+            deploy()
+          }
+          expect(devices.phone.notices, first).toEqual([])
+          expect(world.violations).toEqual([])
+        }
+      })
+    }
+
+    it('the list grows twice while both devices are offline, and their pages come back with the list from before', async () => {
+      const { world, pass, gate, phone, laptop } = setup()
+      for (const device of [phone, laptop]) {
+        device.choosesPin = true
+        await device.open(true)
+        pass(MINUTE)
+        await device.edit()
+        await device.close()
+        pass(MINUTE)
+      }
+      const offline = async (device: Device) => {
+        await device.open(false)
+        pass(MINUTE)
+        await device.edit()
+        await device.close()
+        pass(MINUTE)
+      }
+      const grow = () => {
+        gate.addName()
+        world.deployed++
+      }
+      await offline(laptop)
+      grow()
+      await offline(phone)
+      grow()
+      // Back online, with the page as a service worker of the app still has it: nothing goes out.
+      await phone.open(false)
+      await phone.contact()
+      await phone.close()
+      expect(gate.snapshots).toEqual([])
+      const [newest, older] = [phone.data?.edit ?? '', laptop.data?.edit ?? '']
+      for (const device of [laptop, phone, laptop]) {
+        await visit(device)
+        pass(MINUTE)
+      }
+      expect([phone.data, laptop.data]).toMatchObject([
+        { edit: newest, pin: 'phone' },
+        { edit: newest, pin: 'laptop' },
+      ])
+      expect(gate.has(older)).toBe(true)
+      expect(world.violations).toEqual([])
+    })
+
+    it('a push that forgets the name stops the sync until the name is back, and nothing is lost', async () => {
+      const { world, pass, gate, newest, phone, laptop } = await wiped(true)
+      await visit(phone)
+      world.deployed--
+      for (const device of [laptop, phone]) {
+        pass(MINUTE)
+        await device.open(true)
+        await device.edit()
+        await device.close()
+      }
+      const edit = phone.data?.edit ?? ''
+      expect(gate.snapshots.map((s) => s.edit)).toEqual([newest])
+      world.deployed++
+      for (const device of [laptop, phone, laptop]) {
+        pass(MINUTE)
+        await visit(device)
+      }
+      expect([phone.data, laptop.data]).toMatchObject([
+        { edit, pin: 'phone' },
+        { edit, pin: 'laptop' },
+      ])
+      expect(world.violations).toEqual([])
+    })
+
+    it('a page that is still open with the old list sends nothing any more, and its change is not lost', async () => {
+      const { world, pass, gate, phone, laptop } = setup()
+      phone.choosesPin = true
+      await phone.open(true)
+      pass(MINUTE)
+      await phone.edit()
+      await phone.hide()
+      await phone.show()
+      gate.addName()
+      world.deployed++
+      pass(MINUTE)
+      await phone.edit()
+      const edit = phone.data?.edit ?? ''
+      await phone.close()
+      expect(gate.snapshots).toEqual([])
+      pass(MINUTE)
+      await visit(phone)
+      await visit(laptop)
+      expect(laptop.data?.edit).toBe(edit)
+      expect(laptop.data?.pin).toBeUndefined()
+      expect(phone.data?.pin).toBe('phone')
+      expect(world.violations).toEqual([])
+    })
+  })
+
+  describe('a version without the name of the PIN', () => {
+    /** Each device has a PIN of its own and a change; the phone's is the newest. */
+    const change = async ({ world, pass, phone, laptop }: ReturnType<typeof setup>) => {
+      for (const device of [laptop, phone]) {
+        device.choosesPin = true
+        await device.open(true)
+        pass(MINUTE)
+        await device.edit()
+        await device.close()
+        pass(MINUTE)
+      }
+      world.deployed = world.gate.list
+    }
+    const publish = ({ world, gate }: ReturnType<typeof setup>, ...version: Parameters<Gate['publish']>) => {
+      gate.publish(...version)
+      world.deployed = gate.list
+    }
+    const visit = async ({ pass }: ReturnType<typeof setup>, ...devices: Device[]) => {
+      for (const device of devices) {
+        await device.open(true)
+        if (device.page?.asked) await device.answer(true)
+        await device.close()
+        pass(MINUTE)
+      }
+    }
+
+    it('turns sync on after the name was declared while it was off: the PIN stays on its device', async () => {
+      const all = setup()
+      const { world, gate, phone, laptop } = all
+      publish(all, false, 1)
+      world.isPinSecret = true
+      await change(all)
+      expect(gate.all).toEqual([])
+      publish(all, true, 0)
+      await visit(all, laptop, phone, laptop)
+      expect(gate.all.length).toBeGreaterThan(0)
+      expect(gate.all.filter((s) => s.checksum.includes('pin'))).toEqual([])
+      expect([phone.data?.pin, laptop.data?.pin]).toEqual(['phone', 'laptop'])
+      expect(world.violations).toEqual([])
+    })
+
+    it('comes back after the page was removed: a device that keeps its data does not send the PIN', async () => {
+      const all = setup()
+      const { world, gate, phone, laptop } = all
+      publish(all, true, 1)
+      world.isPinSecret = true
+      await change(all)
+      gate.isSyncing = false
+      gate.reset()
+      publish(all, true, 0, true)
+      await visit(all, phone, laptop)
+      expect(gate.snapshots.length).toBeGreaterThan(0)
+      expect(gate.all.filter((s) => s.checksum.includes('pin'))).toEqual([])
+      expect([phone.data?.pin, laptop.data?.pin]).toEqual(['phone', 'laptop'])
+      expect(world.violations).toEqual([])
+    })
+
+    it('takes the name off when it does not sync: the PINs become part of the shared data', async () => {
+      const all = setup()
+      const { world, gate, phone, laptop } = all
+      publish(all, true, 1)
+      await change(all)
+      publish(all, false, 0)
+      publish(all, true, 0)
+      await visit(all, phone, laptop)
+      // The hub deleted nothing, but the device that comes later gets the PIN of the other one. Its own is in the history.
+      expect(laptop.data?.pin).toBe('phone')
+      expect(gate.snapshots.filter((s) => s.checksum.includes('"pin":"laptop"'))).toHaveLength(1)
+      expect(gate.inOrder()[0]?.checksum).toContain('"pin":"phone"')
+      expect(gate.wipes).toBe(1)
+      expect(world.violations).toEqual([])
+    })
   })
 
   it('after a reset the data of the earlier page goes nowhere until the owner has answered', async () => {

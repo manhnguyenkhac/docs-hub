@@ -136,11 +136,15 @@ function ask(fetchFn: FetchFn, url: string, init: RequestInit = {}): Promise<Res
   return fetchFn(url, { ...init, headers, cache: 'no-store', credentials: 'same-origin' })
 }
 
-export async function fetchSyncState(fetchFn: FetchFn = fetch): Promise<{ status: number; state: SyncState | null }> {
+/** `exclude`: SyncUploadMeta.exclude, empty without a list. */
+export async function fetchSyncState(
+  fetchFn: FetchFn = fetch,
+  exclude = '',
+): Promise<{ status: number; state: SyncState | null }> {
   let response: Response
   const sent = Date.now()
   try {
-    response = await ask(fetchFn, `${SYNC_STATE_PATH}?t=${sent}`)
+    response = await ask(fetchFn, `${SYNC_STATE_PATH}?t=${sent}${exclude && `&exclude=${exclude}`}`)
   } catch {
     return { status: 0, state: null }
   }
@@ -191,7 +195,7 @@ export async function uploadSnapshot(
   fetchFn: FetchFn,
   snap: PreparedSnapshot,
   ids: UploadIds,
-  opts: { reason: SyncPushReason; keepalive: boolean; uploadId?: string },
+  opts: { reason: SyncPushReason; keepalive: boolean; uploadId?: string; exclude?: string },
 ): Promise<UploadResult> {
   const upload = opts.uploadId ?? crypto.randomUUID()
   const keepalive = opts.keepalive && canKeepalive(snap)
@@ -212,6 +216,7 @@ export async function uploadSnapshot(
       createdAt: snap.createdAt,
       edited: snap.edited === true,
       reset: ids.reset,
+      ...(opts.exclude && { exclude: opts.exclude }),
       reason: opts.reason,
     }
     let response: Response
@@ -243,7 +248,7 @@ export async function uploadSnapshot(
   return { ok: false, status: 0, disable: false }
 }
 
-/** 401/403/404/405/410 turn sync off; other failures (400, 409, 413, 429, 5xx, …) are retried on the next trigger. */
+/** SYNC_DISABLED_STATUSES turn sync off; other failures (400, 409, 413, 429, 5xx, …) are retried on the next trigger. */
 function failure({ status, headers }: Response): UploadResult {
   const disable = (SYNC_DISABLED_STATUSES as readonly number[]).includes(status)
   if (status !== 429) return { ok: false, status, disable }

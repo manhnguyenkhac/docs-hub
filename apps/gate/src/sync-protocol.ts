@@ -1,13 +1,21 @@
 // Contract between the page script sync.js (apps/gate/src/client) and the gate endpoints /__hub/sync/* (T5.2).
-// docs/ARCHITECTURE.md §4.6 describes it in prose. Keep this file free of imports, DOM types and non-erasable
-// syntax: it is bundled into the small page script sync.js (an import of @docs-hub/shared would pull in zod) and
-// the e2e test double runs it directly with Node's type stripping.
+// docs/ARCHITECTURE.md §4.6 describes it in prose. Keep this file free of DOM types, non-erasable syntax and imports,
+// except of files of @docs-hub/shared that import nothing themselves: it is bundled into the small page script sync.js
+// (the index of @docs-hub/shared would pull in zod) and the e2e test double runs it directly with Node's type stripping.
+import type { SyncExclude } from '@docs-hub/shared/sync-exclude'
+
+export {
+  SYNC_EXCLUDE_ATTRIBUTE,
+  SYNC_EXCLUDE_MAX_PATTERN_LENGTH,
+  SYNC_EXCLUDE_MAX_PATTERNS,
+  type SyncExclude,
+} from '@docs-hub/shared/sync-exclude'
 
 export const SYNC_PROTOCOL_VERSION = 1
 
 /**
  * Where prepare-site puts the built script (T3.1 injects `<script src>` with this path). Repeats `/${SYNC_SCRIPT_FILE}`
- * of @docs-hub/shared because this file has no imports; sync-protocol.test.ts keeps them equal.
+ * of @docs-hub/shared, whose file with it is not import-free; sync-protocol.test.ts keeps them equal.
  */
 export const SYNC_SCRIPT_PATH = '/__hub/sync.js'
 export const SYNC_STATE_PATH = '/__hub/sync/state'
@@ -56,6 +64,13 @@ export const SYNC_META_DB = '__docs_hub_sync'
 export const SYNC_EVENT = 'docs-hub:sync'
 
 /**
+ * With error `exclude_changed`, for GET state and POST snapshot: the page goes by another list of what is never uploaded
+ * than the hub (SyncUploadMeta.exclude). A tab that was opened before the list changed, a deploy that has not finished
+ * or has failed, or an old copy of the page from a service worker: any of them could send what the list now names.
+ */
+export const SYNC_EXCLUDE_CHANGED_STATUS = 412
+
+/**
  * Status codes from POST /__hub/sync/snapshot that mean "sync is not available for this session": sync.js removes
  * its patches and never retries. Other upload failures (400, 409, 413, 429, 5xx, network errors…) are retried on the
  * next trigger; after a 429, which needs a `Retry-After` in seconds, no trigger sends anything until that time has
@@ -63,26 +78,15 @@ export const SYNC_EVENT = 'docs-hub:sync'
  * body, a network error or a 5xx (so also 408 or 429) turns sync off for the rest of the page session; the next page
  * open asks again.
  */
-export const SYNC_DISABLED_STATUSES = [401, 403, 404, 405, 410] as const
+export const SYNC_DISABLED_STATUSES = [401, 403, 404, 405, 410, SYNC_EXCLUDE_CHANGED_STATUS] as const
 
 /** deviceId format (lowercase UUID from crypto.randomUUID); sync.js, the gate and the state response all check it. */
 export const SYNC_DEVICE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
- * Storage that is never part of a snapshot. Patterns are globs where `*` matches any run of characters and every
- * other character matches itself, case-sensitive.
- */
-export interface SyncExclude {
-  /** localStorage key patterns. */
-  localStorage: string[]
-  /** IndexedDB database name patterns. */
-  indexedDB: string[]
-}
-
-/**
  * Always excluded: where well-known auth SDKs keep sessions and tokens (Firebase, Supabase, Auth0, Okta, Cognito/
  * Amplify, MSAL, oidc-client), so credentials never reach D1 or the backup repo. A page adds its own patterns with
- * SYNC_EXCLUDE_ATTRIBUTE; it cannot remove these.
+ * SYNC_EXCLUDE_ATTRIBUTE (`syncExclude` of page.json); it cannot remove these.
  */
 export const SYNC_DEFAULT_EXCLUDE: SyncExclude = {
   localStorage: [
@@ -101,16 +105,6 @@ export const SYNC_DEFAULT_EXCLUDE: SyncExclude = {
   ],
   indexedDB: ['firebaseLocalStorageDb', 'firebase-installations-database', 'firebase-messaging-database'],
 }
-
-/**
- * Attribute of the injected `<script src="/__hub/sync.js">` with the page's own exclusions: JSON
- * `{"localStorage":[…],"indexedDB":[…]}` (both optional). prepare-site writes it from page.json. When the attribute
- * is present but invalid, sync.js does not run at all (fail closed).
- */
-export const SYNC_EXCLUDE_ATTRIBUTE = 'data-sync-exclude'
-/** Limits of SYNC_EXCLUDE_ATTRIBUTE: patterns per list and characters per pattern. */
-export const SYNC_EXCLUDE_MAX_PATTERNS = 50
-export const SYNC_EXCLUDE_MAX_PATTERN_LENGTH = 200
 
 // Which snapshot is the latest one (the gate decides, T5.2)
 //
@@ -182,6 +176,12 @@ export interface SyncUploadMeta {
   edited: boolean
   /** The `reset` this device goes by. An older one than the page's is refused with 409 `page_reset`. */
   reset: number
+  /**
+   * excludeFingerprint() of the page's own list (SYNC_EXCLUDE_ATTRIBUTE) that the snapshot was taken with; left out
+   * without a list. Any other than the hub's is refused with SYNC_EXCLUDE_CHANGED_STATUS. GET state has the same as
+   * `?exclude=`.
+   */
+  exclude?: string
   reason: SyncPushReason
 }
 

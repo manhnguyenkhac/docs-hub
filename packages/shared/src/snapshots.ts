@@ -31,6 +31,8 @@ export type PageSnapshot = z.infer<typeof PageSnapshotSchema>
 export const PageSnapshotsSchema = z.object({
   /** Whether data sync is on for the page; without it devices neither send nor fetch data. */
   sync: z.boolean(),
+  /** Sync is on, but the gate refuses it: page.json lacks these names of its `syncExclude` (PageMetaResponse). */
+  missingExclusions: z.array(z.string()).optional(),
   /** Complete copies in the order that decides which one is current (apps/gate/src/sync-protocol.ts): it is first. */
   snapshots: z.array(PageSnapshotSchema),
 })

@@ -1,6 +1,8 @@
 import {
   type CommitResponse,
   checkSiteFiles,
+  excludedNames,
+  keptExclusions,
   type PageMeta,
   type PageMetaResponse,
   RestoreSchema,
@@ -13,6 +15,7 @@ import { z } from 'zod'
 import type { AppEnv } from '../auth/middleware.ts'
 import { MAX_PAGE_JSON_BYTES } from '../catalog/content-repo.ts'
 import { parsePageMeta } from '../catalog/reconcile.ts'
+import { heldExclusions } from '../catalog/sync-exclude.ts'
 import { hubCommitMessage } from '../content/commit-message.ts'
 import { commitPage, pageJsonEntry } from '../content/commit-page.ts'
 import { type ContentDeps, defaultContentDeps, openContent } from '../content/deps.ts'
@@ -45,18 +48,31 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.get('/:slug/meta', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { repo } = openContent(deps, c.env)
+    const { db, repo } = openContent(deps, c.env)
     const { commit } = await repo.tip()
-    const [folder, text] = await Promise.all([repo.pageFolder(commit, slug), repo.readPageJson(commit, slug)])
+    const [folder, text, held] = await Promise.all([
+      repo.pageFolder(commit, slug),
+      repo.readPageJson(commit, slug),
+      heldExclusions(db, [slug]).then((pages) => pages.get(slug)),
+    ])
     if (!folder) throw new ContentError('page_not_found')
     const meta = parsePageMeta(text)
     if (!meta) throw new ContentError('invalid_meta')
-    return c.json<PageMetaResponse>({ meta, commit, tree: folder.tree })
+    const names = excludedNames(meta.syncExclude)
+    const missingExclusions = keptExclusions(held?.names ?? [], { sync: meta.sync, names })
+    return c.json<PageMetaResponse>({
+      meta,
+      ...(missingExclusions.length > 0 && { missingExclusions }),
+      ...(names.length > 0 && !held?.names && { isListUnknown: true }),
+      ...(held?.copies && { hasCopies: true }),
+      commit,
+      tree: folder.tree,
+    })
   })
 
   app.put('/:slug/meta', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { meta, baseTree, customerChange, customer } = await jsonBody(
+    const { meta, baseTree, customerChange, customer, deleteCopiesFor } = await jsonBody(
       c.req.raw,
       UpdateMetaSchema,
       MAX_PAGE_JSON_BYTES,
@@ -71,13 +87,14 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         message: hubCommitMessage('meta', slug, meta.title),
         customerChange,
         customer,
+        deleteCopiesFor,
         check(current) {
           if (!current) throw new ContentError('page_not_found')
           if (current.tree !== baseTree) throw new ContentError('page_changed')
         },
-        async entries(current, _tip, before) {
-          if (current) await checkSiteRules(repo, meta, current, before)
-          return [pageJsonEntry(slug, meta)]
+        async entries(current, _tip, before, written) {
+          if (current) await checkSiteRules(repo, written, current, before)
+          return [pageJsonEntry(slug, written)]
         },
       },
       deps.now(),
@@ -107,7 +124,12 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/:slug/restore', async (c) => {
     const slug = pageSlug(c.req.param('slug'))
-    const { commit: version, customerChange, customer } = await jsonBody(c.req.raw, RestoreSchema, 1024)
+    const {
+      commit: version,
+      customerChange,
+      customer,
+      deleteCopiesFor,
+    } = await jsonBody(c.req.raw, RestoreSchema, MAX_PAGE_JSON_BYTES)
     const { db, repo } = openContent(deps, c.env)
     const [old, text] = await Promise.all([repo.pageFolder(version, slug), repo.readPageJson(version, slug)])
     if (!old) throw new ContentError('version_not_found')
@@ -123,13 +145,19 @@ export function contentRoutes(deps: ContentDeps = defaultContentDeps) {
         message: hubCommitMessage('restore', slug, `về bản ${version.slice(0, 7)}`),
         customerChange,
         customer,
+        deleteCopiesFor,
+        isRestore: true,
         check(current) {
           if (current?.tree === old.tree) throw new ContentError('already_current')
         },
-        async entries(_current, tip) {
+        async entries(current, tip, _before, written) {
           // GitHub also answers for commits of other branches, which were never a version of the page.
           if (!(await repo.isAncestor(version, tip))) throw new ContentError('version_not_found')
-          return [{ path: `pages/${slug}`, mode: '040000', type: 'tree', sha: old.tree }]
+          // Names have joined `syncExclude` since that version: they stay.
+          const pageJson = { ...pageJsonEntry(slug, written), path: 'page.json' }
+          const sha = written === meta ? old.tree : await repo.createTree([pageJson], old.tree)
+          if (sha === current?.tree) throw new ContentError('already_current')
+          return [{ path: `pages/${slug}`, mode: '040000', type: 'tree', sha }]
         },
       },
       deps.now(),

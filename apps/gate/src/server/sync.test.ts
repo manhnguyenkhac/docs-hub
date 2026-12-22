@@ -14,6 +14,7 @@ import {
   seed,
   sendChunk,
   setBackup,
+  setExclude,
   snapshotIds,
 } from './test/sync.ts'
 
@@ -84,6 +85,9 @@ describe('who may sync', () => {
     await addPage(SLUG, 0)
     expect(await statuses({ cookie: owner })).toEqual([404, 404, 404])
     await env.DB.prepare('DELETE FROM pages').run()
+    expect(await statuses({ cookie: owner })).toEqual([404, 404, 404])
+    // The hub keeps the list of a page that was removed.
+    await setExclude(SLUG, { localStorage: ['pin'] })
     expect(await statuses({ cookie: owner })).toEqual([404, 404, 404])
     expect(await snapshotIds()).toEqual([1])
   })
@@ -180,6 +184,22 @@ describe('with the page script’s own transport', () => {
     expect(state?.latest).toEqual(state?.history[0])
   })
 
+  it('a page that goes by another list of what is never uploaded gets no state and stores nothing', async () => {
+    await upload('{"a":1}')
+    const exclude = await setExclude(SLUG, { localStorage: ['pin'] })
+    expect(await fetchSyncState(fetchFn)).toEqual({ status: 412, state: null })
+    expect(await fetchSyncState(fetchFn, 'f'.repeat(16))).toEqual({ status: 412, state: null })
+    expect((await fetchSyncState(fetchFn, exclude)).state?.enabled).toBe(true)
+
+    const { chunks, meta } = await prepare('{"a":2}')
+    const chunkChecksums = await Promise.all(chunks.map(sha256Hex))
+    const snapshot = { gen: 1, createdAt: NOW, size: meta.size, checksum: meta.checksum, chunks, chunkChecksums }
+    const ids = { deviceId: DEVICE, baseVersion: null, reset: 0 }
+    const opts = { reason: 'interval', keepalive: false } as const
+    expect(await uploadSnapshot(fetchFn, snapshot, ids, opts)).toEqual({ ok: false, status: 412, disable: true })
+    expect(await uploadSnapshot(fetchFn, snapshot, ids, { ...opts, exclude })).toMatchObject({ ok: true })
+  })
+
   it('the state never lists more than the protocol allows', async () => {
     for (let id = 1; id <= SYNC_KEEP_SNAPSHOTS + 2; id++) await seed(id)
     const response = await send(STATE, { cookie: owner, headers: FROM_PAGE })
@@ -208,6 +228,7 @@ it('the state reads no rows of other pages', async () => {
     return read
   }
   await seed(1)
+  await setExclude(SLUG, {})
   const alone = await rowsRead()
   expect(alone).toBeGreaterThan(0)
   for (let id = 2; id <= 20; id++) await seed(id, { slug: 'trang-khac' })

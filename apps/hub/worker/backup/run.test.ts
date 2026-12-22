@@ -399,6 +399,26 @@ describe('a copy that takes several runs', () => {
     expect(await pageTimes()).toEqual({})
   })
 
+  it('does not commit a snapshot that went away while the commit was made, or while another one got in first', async () => {
+    const createCommit: BackupRepo['createCommit'] = async (...args) => {
+      const sha = await repo.createCommit(...args)
+      await removeSnapshot(id)
+      return sha
+    }
+    const head = github.headSha
+    const gone = `so-tay snapshot ${id} is done or gone, not committed`
+    expect(await runBackup(db, { ...repo, createCommit }, START, START)).toBe(gone)
+    expect(github.headSha).toBe(head)
+
+    const next = await addSnapshot(db, 'so-tay', payloadOf(1000, 'sau đó'), at(1))
+    github.beforeRefUpdate(async () => {
+      await removeSnapshot(next)
+      await github.pushOtherEntry('ghi-chu.txt', 'file')
+    })
+    expect(await run(LATER)).toBe(`so-tay snapshot ${next} is done or gone, not committed`)
+    expect(Object.keys(github.files()).some((path) => path.startsWith('snapshots/'))).toBe(false)
+  })
+
   it('leaves no backup time behind when the page was deleted at the very end', async () => {
     github.beforeRefUpdate(async () => {
       await removeSnapshot(id)

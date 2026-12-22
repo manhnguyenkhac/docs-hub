@@ -31,6 +31,7 @@ import {
   rows,
   seed,
   setBackup,
+  setExclude,
   setReset,
   snapshotIds,
   type Upload,
@@ -468,6 +469,80 @@ describe('a page that was reset', () => {
     expect(await resetOf()).toBe(0)
     await setReset(SLUG, 50)
     expect(await resetOf()).toBe(50)
+  })
+})
+
+describe('a page with a list of what is never uploaded', () => {
+  const refusal = { status: 412, body: { v: 1, error: 'exclude_changed' } }
+
+  it('takes nothing from a page that goes by another list, whichever of them is newer', async () => {
+    const old = await setExclude(SLUG, { localStorage: ['pin'] })
+    expect((await push('{"a":1}', { exclude: old })).status).toBe(201)
+    expect(await push('{"pin":1}')).toEqual(refusal)
+    const current = await setExclude(SLUG, { localStorage: ['pin'], indexedDB: ['mật'] })
+    expect(await push('{"a":2}', { exclude: old })).toEqual(refusal)
+    expect((await push('{"a":2}', { exclude: current })).status).toBe(201)
+    // Emptied again; and a page that was deployed with a list the hub has not seen yet.
+    await setExclude(SLUG, {})
+    expect(await push('{"a":3}', { exclude: current })).toEqual(refusal)
+    expect((await push('{"a":3}')).status).toBe(201)
+    await addPage('trang-khac')
+    await setExclude('trang-khac', { localStorage: ['pin'] })
+    expect((await push('{"a":4}')).status).toBe(201)
+  })
+
+  it('takes nothing from a page whose page.json has lost a name, until the name is back or goes for good', async () => {
+    const list = { localStorage: ['pin'] }
+    const exclude = await setExclude(SLUG, list)
+    // As apps/hub/worker/catalog/sync-exclude.ts leaves it: deployed without the list, the page sends no mark.
+    const names = ['localStorage:pin']
+    await setExclude(SLUG, JSON.stringify({ names, fingerprint: exclude, missing: names }))
+    expect(await push('{"pin":1}')).toEqual(refusal)
+    expect(await snapshotIds()).toEqual([])
+    expect((await push('{"a":1}', { exclude: await setExclude(SLUG, list) })).status).toBe(201)
+    await setExclude(SLUG, {})
+    expect((await push('{"pin":1}')).status).toBe(201)
+  })
+
+  it('takes no further chunk of an upload that began before the list changed', async () => {
+    const upload = await prepare('ab', {}, 2)
+    expect((await sendChunk(upload, 0)).status).toBe(202)
+    await setExclude(SLUG, { localStorage: ['pin'] })
+    expect(await sendChunk(upload, 1)).toEqual(refusal)
+  })
+
+  it('takes nothing that was on its way when the list changed', async () => {
+    const DB = beforeStoring(async () => {
+      await setExclude(SLUG, { localStorage: ['pin'] })
+    })
+    const response = await sync.sendChunk(await prepare('{"pin":1}'), 0, { cookie: owner, env: { DB } })
+    expect(response.status).toBe(503)
+    expect(await snapshotIds()).toEqual([])
+  })
+
+  it('takes nothing without a word of the hub: an emptied cache does not mean that there is no list', async () => {
+    const exclude = await setExclude(SLUG, { localStorage: ['pin'] })
+    await env.DB.prepare('DELETE FROM kv_cache').run()
+    // From before the list, or without one; and with it.
+    expect(await push('{"pin":1}')).toEqual(refusal)
+    expect(await push('{"a":1}', { exclude })).toEqual(refusal)
+    expect(await snapshotIds()).toEqual([])
+    await setExclude(SLUG, {})
+    expect((await push('{"a":1}')).status).toBe(201)
+  })
+
+  it('takes nothing while what the hub has written cannot be read', async () => {
+    for (const value of ['', '{', '[]', '{"names":["localStorage:pin"]}', '{"fingerprint":null}']) {
+      await setExclude(SLUG, value)
+      expect(await push('{"a":1}'), value).toEqual(refusal)
+    }
+  })
+
+  it('takes no fingerprint that is none', async () => {
+    for (const exclude of ['', 'abc', 'A'.repeat(16), 1, null]) {
+      const answer = await sendChunk(await prepare('{"a":1}'), 0, { exclude })
+      expect(answer, String(exclude)).toEqual({ status: 400, body: { v: 1, error: 'bad_meta' } })
+    }
   })
 })
 

@@ -4,6 +4,7 @@
 // chunk counts that no upload can exceed.
 import { BACKUP_PROGRESS_KEY } from '@docs-hub/shared/backup'
 import { SYNC_RESET_PREFIX } from '@docs-hub/shared/gate'
+import { SYNC_EXCLUDE_PREFIX } from '@docs-hub/shared/sync-exclude'
 import {
   SYNC_KEEP_SNAPSHOTS,
   SYNC_KEEP_UNEDITED,
@@ -64,6 +65,8 @@ export interface PageSnapshots {
   unfinished: SnapshotRow[]
   /** The page's reset marker (SyncStateResponse.reset). */
   reset: number
+  /** Fingerprint of what the page never uploads, as the hub knows it (SyncUploadMeta.exclude); empty without a list. */
+  exclude: string
   /** Declared bytes of all pages together. */
   totalBytes: number
   /** Chunks of all uploads of all pages that began today (UTC). */
@@ -83,6 +86,13 @@ const COLUMNS = `id, upload_id AS upload, device_id AS deviceId, base_version AS
 /** The page's reset marker; `slug` is the parameter with the slug. */
 const resetOf = (slug: string) =>
   `COALESCE((SELECT CAST(value AS INTEGER) FROM kv_cache WHERE key = '${SYNC_RESET_PREFIX}' || ${slug}), 0)`
+/**
+ * PageSnapshots.exclude. '?' equals no fingerprint, so the page does not sync: the hub has written no row that can be
+ * read. It writes one for every page that syncs, and again within minutes when the row is gone.
+ */
+const excludeOf = (slug: string) =>
+  `COALESCE((SELECT CASE WHEN json_valid(value) THEN value ->> '$.fingerprint' END
+    FROM kv_cache WHERE key = '${SYNC_EXCLUDE_PREFIX}' || ${slug}), '?')`
 /** The day's counter; `day` is the parameter with the start of the UTC day. Yesterday's window counts as 0. */
 const chunksToday = (day: string) =>
   `COALESCE((SELECT count FROM rate_limits WHERE key = 'sync:day' AND window_start >= ${day}), 0)`
@@ -101,19 +111,23 @@ export function infoOf(row: SnapshotRow): SyncSnapshotInfo {
 export async function readSnapshots(
   db: D1Database,
   slug: string,
-): Promise<Pick<PageSnapshots, 'complete' | 'unfinished' | 'reset'> | null>
+): Promise<Pick<PageSnapshots, 'complete' | 'unfinished' | 'reset' | 'exclude'> | null>
 export async function readSnapshots(db: D1Database, slug: string, now: number): Promise<PageSnapshots | null>
 export async function readSnapshots(db: D1Database, slug: string, now?: number) {
   const [page, rows, totals] = await db.batch([
-    db.prepare(`SELECT ${resetOf('slug')} AS reset FROM pages WHERE slug = ?1 AND sync = 1`).bind(slug),
+    db
+      .prepare(
+        `SELECT ${resetOf('slug')} AS reset, ${excludeOf('slug')} AS exclude FROM pages WHERE slug = ?1 AND sync = 1`,
+      )
+      .bind(slug),
     db.prepare(`SELECT ${COLUMNS} FROM sync_snapshots WHERE slug = ?1 ${LATEST_FIRST}`).bind(slug),
     ...(now === undefined ? [] : [db.prepare(TOTALS).bind(startOfDay(now))]),
   ])
-  const known = page?.results[0] as { reset: number } | undefined
+  const known = page?.results[0] as Pick<PageSnapshots, 'reset' | 'exclude'> | undefined
   if (!known) return null
   const all = (rows?.results ?? []) as SnapshotRow[]
   return {
-    reset: known.reset,
+    ...known,
     complete: all.filter((row) => row.completedAt !== null),
     unfinished: all.filter((row) => row.completedAt === null),
     ...(totals?.results[0] as Pick<PageSnapshots, 'totalBytes' | 'chunksToday'> | undefined),
@@ -269,7 +283,7 @@ function startUpload(
   now: number,
   removal: Removal,
 ): D1PreparedStatement[] {
-  const { upload, deviceId, baseVersion, size, checksum, count, createdAt, edited, reset } = meta
+  const { upload, deviceId, baseVersion, size, checksum, count, createdAt, edited, reset, exclude = '' } = meta
   const isRemoved = (ids: string) => `(
     (id IN (SELECT value FROM json_each(${ids}, '$.complete')) AND id IS NOT ${IN_BACKUP}) OR
     (completed_at IS NULL AND id IN (SELECT value FROM json_each(${ids}, '$.unfinished'))))`
@@ -292,12 +306,13 @@ function startUpload(
                 WHERE slug = ?1 AND completed_at IS NULL AND NOT ${isRemoved('?10')}) < ?13
            AND ${chunksToday('?14')} + ?7 <= ?15
            AND ${resetOf('?1')} <= ?17
+           AND ${excludeOf('?1')} = ?18
          ON CONFLICT (slug, upload_id) DO NOTHING`,
       )
       .bind(
         ...[slug, upload, deviceId, baseVersion, size, checksum, count, createdAt, now],
         ...[ids, PAGE_BUDGET_BYTES, TOTAL_BUDGET_BYTES, MAX_UNFINISHED, day, dayLimit(count)],
-        ...[Number(edited), reset],
+        ...[Number(edited), reset, exclude],
       ),
     db
       .prepare(

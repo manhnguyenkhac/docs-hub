@@ -1,10 +1,17 @@
 import { z } from 'zod'
+import { SYNC_EXCLUDE_MAX_PATTERN_LENGTH, SYNC_EXCLUDE_MAX_PATTERNS } from './sync-exclude.ts'
 
 /** Kinds of pages the hub manages (docs/ARCHITECTURE.md §3). */
 export const PAGE_TYPES = ['runbook', 'guide', 'handbook', 'app', 'note', 'other'] as const
 export const PAGE_STATUSES = ['active', 'archived', 'draft'] as const
 export type PageType = (typeof PAGE_TYPES)[number]
 export type PageStatus = (typeof PAGE_STATUSES)[number]
+
+/** Not trimmed: a key or database name may begin or end with a space. */
+const ExcludePatterns = z
+  .array(z.string().min(1).max(SYNC_EXCLUDE_MAX_PATTERN_LENGTH))
+  .max(SYNC_EXCLUDE_MAX_PATTERNS)
+  .optional()
 
 /**
  * Metadata stored next to every page in the content repo as `pages/<slug>/page.json`.
@@ -39,6 +46,15 @@ export const PageMetaSchema = z
         'true: ứng dụng một trang; đường dẫn lạ trả về index.html (cần entry = index.html và site/ không có 404.html ở gốc).',
       ),
     sync: z.boolean().default(false).describe('true: hub sao lưu và đồng bộ dữ liệu trình duyệt của trang.'),
+    syncExclude: z
+      .strictObject({
+        localStorage: ExcludePatterns.describe('Tên khoá localStorage.'),
+        indexedDB: ExcludePatterns.describe('Tên database IndexedDB.'),
+      })
+      .optional()
+      .describe(
+        'Dữ liệu trình duyệt không bao giờ gửi lên hub khi sync: true. Mỗi mẫu phải khớp trọn tên khoá hoặc tên database, phân biệt hoa thường; dấu * khớp mọi chuỗi ký tự. Không loại trừ được một phần của giá trị hay một store trong database. Thêm một tên thì hub xoá mọi bản sao dữ liệu đang giữ của trang rồi các thiết bị gửi lại phần còn lại; bản đã sao lưu trong repo docs-hub-backup vẫn còn. Bản có sync: true không bỏ được tên nào: thiếu tên thì tên đó vẫn có hiệu lực. Muốn bỏ một tên thì đăng một bản sync: false đã không còn tên đó, rồi mới đăng bản sync: true.',
+      ),
   })
   .meta({ title: 'docs-hub page.json', description: 'Thông tin mô tả một trang trong docs-hub-content.' })
 

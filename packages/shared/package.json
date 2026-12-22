@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./backup": "./src/backup.ts",
     "./gate": "./src/gate.ts",
+    "./sync-exclude": "./src/sync-exclude.ts",
     "./zod-mini": "./src/zod-mini.ts"
   },
   "scripts": {

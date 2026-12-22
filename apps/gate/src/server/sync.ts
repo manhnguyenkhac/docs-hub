@@ -1,6 +1,7 @@
 // /__hub/sync/*: the data sync of a page, for its owner only (docs/ARCHITECTURE.md §4.6, T5.2). The contract with the
 // page script sync.js is ../sync-protocol.ts.
 import {
+  SYNC_EXCLUDE_CHANGED_STATUS,
   SYNC_KEEP_SNAPSHOTS,
   SYNC_MARKER_HEADER,
   SYNC_SNAPSHOT_PATH,
@@ -51,9 +52,11 @@ function historyOf(complete: SnapshotRow[]): SyncSnapshotInfo[] {
   return complete.filter((row) => row === latest || listed.includes(row)).map(infoOf)
 }
 
-async function handleState({ request, config, db, slug, now }: Visit): Promise<Response> {
+async function handleState({ request, url, config, db, slug, now }: Visit): Promise<Response> {
   const page = await readSnapshots(db, slug)
   if (!page) return notFound(request, config.hubOrigin)
+  if ((url.searchParams.get('exclude') ?? '') !== page.exclude)
+    return json(SYNC_EXCLUDE_CHANGED_STATUS, { v: 1, error: 'exclude_changed' })
   const history = historyOf(page.complete)
   const state: SyncStateResponse = {
     v: 1,

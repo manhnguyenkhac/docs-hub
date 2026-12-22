@@ -46,7 +46,10 @@ function MetaPanel({ page }: { page: CatalogPage }) {
             setSaved({ text, commit })
             setEditing(false)
           }}
-          onCancel={() => setEditing(false)}
+          onCancel={(note) => {
+            if (note) setSaved({ text: note })
+            setEditing(false)
+          }}
         />
       ) : (
         <>

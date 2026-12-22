@@ -2,7 +2,9 @@ import { env } from 'cloudflare:workers'
 import { createDb, eq, pageAccess, pages, pageVersions } from '@docs-hub/db'
 import {
   GitTreeSchema,
+  type PageMeta,
   type PageMetaResponse,
+  PageMetaSchema,
   type PageVersion,
   siteFilesOf,
   type VersionsResponse,
@@ -90,6 +92,26 @@ describe('PUT /api/pages/:slug/meta', () => {
     expect(await pageRow('cai-dat')).toMatchObject({ title: 'Tên mới', status: 'archived' })
     // Neither entry, spa nor sync changed: the file list does not matter and is not read.
     expect(content.requests.some((path) => path.includes('recursive'))).toBe(false)
+  })
+
+  it('gives out every field of page.json and writes every one back, the exclusions of sync included', async () => {
+    const full = {
+      $schema: '../../schema/page.schema.json',
+      ...pageMeta('Sổ chi tiêu', { type: 'app', customer: 'Khách hàng B', summary: 'Mô tả', tags: ['a'] }),
+      appliesTo: 'Phiên bản 2',
+      verifiedAt: '2026-11-30',
+      entry: 'app.html',
+      spa: false,
+      sync: true,
+      syncExclude: { localStorage: ['nháp:*', '"<&>"'], indexedDB: ['khoá'] },
+    }
+    expect(Object.keys(full).sort()).toEqual(Object.keys(PageMetaSchema.shape).sort())
+    await content.push('Trang', { 'cai-dat': { meta: full, files: { 'site/app.html': '' } } })
+
+    const { meta } = await json<{ meta: PageMeta }>(await app.hub('/api/pages/cai-dat/meta'))
+    await json(await put({ ...meta, title: 'Tên mới' }))
+
+    expect(JSON.parse(content.files()['pages/cai-dat/page.json'] ?? '')).toEqual({ ...full, title: 'Tên mới' })
   })
 
   it('resets access when the customer changes', async () => {

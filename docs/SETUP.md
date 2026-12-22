@@ -452,6 +452,11 @@ Bookmark là dấu mốc thời gian của D1, dùng để quay lại khi migrat
 5. Deploy riêng trang thử: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=trang-thu`.
 6. Kiểm tra đủ bảng ở 6.4 với `trang-thu`, kể cả dòng Fail closed.
 7. Khi tất cả đạt: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=all`.
+8. Kiểm từng trang có `sync: true` đã chạy gate mới, **trước khi** khai `syncExclude` cho trang đầu tiên. Mở trang từ hub, rồi trong cùng trình duyệt mở `https://<slug>.<pages-project>.pages.dev/__hub/sync.js` và tìm chuỗi `exclude=`. Có là đạt. Không có thì deploy lại riêng trang đó: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=<slug>`. Chưa đủ mọi trang thì chưa khai `syncExclude` cho trang nào.
+
+Bước 8 cần làm lại sau **mỗi lần đưa `gate-ref` về một tag cũ**. Gate cũ không so danh sách `syncExclude`: khai tên cho một trang còn chạy gate cũ thì trang vẫn gửi phần đó lên hub (D-74).
+
+Khi bản mới có cả hub và gate thì deploy hub trước, đợi ít nhất 15 phút để hub chạy một lượt cập nhật danh mục, rồi mới làm phần gate. Làm ngược lại thì không mất gì, nhưng các trang có `sync: true` dừng đồng bộ cho tới lượt đó.
 
 Nếu bản mới vá lỗi bảo mật, xoá thêm các bản deploy cũ như bước 2 ở phần dưới: bản cũ vẫn chạy gate cũ.
 

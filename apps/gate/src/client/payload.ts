@@ -1,6 +1,9 @@
 // Turns a snapshot payload into the bytes, checksums and chunks that transport.ts uploads, and back.
+import { digestHex as sha256Hex } from '@docs-hub/shared/sync-exclude'
 import { type SnapshotPayload, SYNC_CHUNK_MAX_BYTES, SYNC_MAX_PAYLOAD_BYTES } from '../sync-protocol'
 import { decodeValue, isRecord, PayloadTooLargeError } from './codec'
+
+export { sha256Hex }
 
 export interface PreparedSnapshot {
   /** Change generation of the sync loop when the snapshot was taken. */
@@ -39,13 +42,6 @@ const encoder = new TextEncoder()
 /** JSON of the payload as UTF-8; deterministic because collect.ts sorts keys, databases and records. */
 export function serializePayload(payload: SnapshotPayload): Uint8Array {
   return encoder.encode(JSON.stringify(payload))
-}
-
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
-  let hex = ''
-  for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, '0')
-  return hex
 }
 
 /**

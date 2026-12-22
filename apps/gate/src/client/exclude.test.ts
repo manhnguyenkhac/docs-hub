@@ -1,3 +1,4 @@
+import { syncExcludeAttribute } from '@docs-hub/shared/sync-exclude'
 import { describe, expect, it } from 'vitest'
 import { SYNC_EXCLUDE_MAX_PATTERN_LENGTH, SYNC_EXCLUDE_MAX_PATTERNS, SYNC_META_DB } from '../sync-protocol'
 import { createExcludeMatcher, globMatch, parseExcludeAttribute } from './exclude'
@@ -59,6 +60,18 @@ describe('exclude', () => {
     expect(matcher.database('firebaseLocalStorageDb')).toBe(true)
   })
 
+  it('names count the same in either Unicode form, on the list and in the storage', () => {
+    const [short, long] = ['khoá *'.normalize('NFC'), 'khoá *'.normalize('NFD')]
+    expect(short).not.toBe(long)
+    for (const pattern of [short, long]) {
+      const matcher = createExcludeMatcher({ localStorage: [pattern], indexedDB: [pattern] })
+      for (const name of [short, long].map((p) => p.replace('*', 'số 1'))) {
+        expect([matcher.localStorageKey(name), matcher.database(name)]).toEqual([true, true])
+      }
+      expect(matcher.localStorageKey('khoa số 1')).toBe(false)
+    }
+  })
+
   it('parseExcludeAttribute: missing means no extra patterns, valid JSON is copied', () => {
     expect(parseExcludeAttribute(null)).toEqual({ localStorage: [], indexedDB: [] })
     expect(parseExcludeAttribute('{}')).toEqual({ localStorage: [], indexedDB: [] })
@@ -68,6 +81,18 @@ describe('exclude', () => {
     })
   })
 
+  it('parseExcludeAttribute takes what prepare-site writes, up to the limits of page.json', () => {
+    const longest = Array.from({ length: SYNC_EXCLUDE_MAX_PATTERNS }, () => '"ữ"'.padEnd(200, '&'))
+    expect(longest[0]).toHaveLength(SYNC_EXCLUDE_MAX_PATTERN_LENGTH)
+    for (const exclude of [
+      { localStorage: longest, indexedDB: longest },
+      { localStorage: ['nháp:*'], indexedDB: [] },
+    ]) {
+      const value = syncExcludeAttribute(exclude).slice(' data-sync-exclude="'.length, -1)
+      expect(parseExcludeAttribute(value.replaceAll('&quot;', '"'))).toEqual(exclude)
+    }
+  })
+
   it('parseExcludeAttribute rejects anything outside the contract', () => {
     for (const bad of [
       '',
@@ -75,7 +100,9 @@ describe('exclude', () => {
       '[]',
       'null',
       '"a"',
+      '5',
       '{"localStorage":"a"}',
+      '{"localStorage":null}',
       '{"localStorage":[1]}',
       '{"localStorage":[""]}',
       '{"other":[]}',

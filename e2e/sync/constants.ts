@@ -9,5 +9,8 @@ export type TestRole = (typeof TEST_ROLES)[number]
 /** What the double answers as the page's slug and the hub's address (never opened by a test). */
 export const E2E_SLUG = 'ghi-chu-mau'
 export const E2E_HUB_URL = 'https://hub.example'
-/** Extra exclusions of the `/?exclude=1` variant of the sample app, as prepare-site would write them from page.json. */
-export const E2E_PAGE_EXCLUDE = { localStorage: ['sample:settings'], indexedDB: ['sample-cache'] }
+/** `syncExclude` in page.json of the `/?exclude=1` variant of the sample app; the double writes it as prepare-site does. */
+export const E2E_PAGE_EXCLUDE = {
+  localStorage: ['sample:settings', 'nháp:*', `"mã" <b>&amp;'pin'`],
+  indexedDB: ['sample-cache', 'Khoá & "mã"'],
+}

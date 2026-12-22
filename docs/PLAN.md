@@ -148,8 +148,9 @@
       Đã kiểm (D-66, D-68): `worker/backup/run.test.ts` (repo giả: commit sau khi snapshot đổi, hai bản 20 MB liên tiếp xong dưới 24 giờ), `worker/cron/index.test.ts`, `routes/backup.test.ts`, `e2e/backup.spec.ts` (tải zip, zip thiếu trang). Còn lại: `docs-hub-backup` thật (T1.6) và CPU trên production (T3.7).
 - [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
       Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
-- [ ] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json` (cần chủ duyệt trường mới; ARCHITECTURE §4.6 "Loại trừ"). Đổi danh sách loại trừ thì xoá snapshot cũ của trang, vì chúng còn chứa phần vừa loại trừ. Phải xong trước khi bật `sync: true` cho bất kỳ trang nào.
+- [~] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json`, `syncExclude` (D-74, chủ duyệt 22/12/2026; ARCHITECTURE §4.6 "Loại trừ"). Đổi danh sách loại trừ thì xoá snapshot cũ của trang, vì chúng còn chứa phần vừa loại trừ. Phải xong trước khi bật `sync: true` cho bất kỳ trang nào. #57
       Xong khi: unit test `page.json` có và không có trường mới, giá trị được escape trong thuộc tính; e2e `sync.js` bỏ qua đúng khoá/DB được khai báo.
+      Đã kiểm (D-74): `prepare-site` có và không có trường, escape trong thuộc tính; `sync-exclude.test.ts` (shared, hub), `exclusions.test.ts`, CLI và MCP; gate với D1 trong workerd (`sync.test.ts`, `sync-upload.test.ts`); mô hình nhiều máy `devices.test.ts`; e2e `meta`, `versions`, `snapshots`, `sync-client`, `sync-restore`, `sync-double`. Còn lại: schema và hướng dẫn trong `docs-hub-content`, `docs/SETUP.md` "Cập nhật về sau" bước 8 trên gate thật. Chỉ P1, P5, P7 có thể cần khai: P3 thành trang chỉ đọc, P8 không cần đồng bộ.
 
 ## M6 — Chuyển 8 trang
 

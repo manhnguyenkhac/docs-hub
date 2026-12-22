@@ -8,6 +8,7 @@ import { BACKUP_PROGRESS_KEY } from '@docs-hub/shared'
 import { SYNC_CHUNK_MAX_BYTES } from '../../../gate/src/sync-protocol.ts'
 import { createGitHubBackupRepo } from '../backup/backup-repo.ts'
 import { createGitHubContentRepo } from '../catalog/content-repo.ts'
+import { CONTENT_HEAD_KEY } from '../catalog/reconcile.ts'
 import { runCron } from '../cron/index.ts'
 import { createApp } from '../index.ts'
 import { TEST_HUB_ORIGIN } from '../test/auth-flow.ts'
@@ -85,7 +86,7 @@ export function setupBackup(db: Db, auth: AuthSetup): BackupSetup {
         // The catalog is at HEAD, as in almost every run.
         db
           .insert(kvCache)
-          .values({ key: 'catalog:content-head', value: sha('a') })
+          .values({ key: CONTENT_HEAD_KEY, value: sha('a') })
           .onConflictDoUpdate({ target: kvCache.key, set: { value: sha('a') } }),
       ])
       const data = fullChunk(note)

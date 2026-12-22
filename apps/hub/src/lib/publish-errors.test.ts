@@ -8,7 +8,7 @@ import { restoreErrorMessage, restoreUnclear } from './versions/errors'
 it('has Vietnamese text for every code of the publish and metadata API', () => {
   // packages/shared: publish.ts, versions.ts and the codes publishPage makes itself.
   const codes =
-    'bad_request invalid_site slug_taken page_not_found page_changed head_moved commit_refused unknown_blob github_not_configured github_error github_busy aborted network blob_mismatch file_too_large'
+    'bad_request invalid_site slug_taken page_not_found page_changed head_moved commit_refused unknown_blob github_not_configured github_error github_busy aborted network blob_mismatch file_too_large copies_deletion_required too_many_exclusions'
   for (const code of codes.split(' ')) expect(errorMessage(code)).not.toContain('mã')
   expect(errorMessage('http_418')).toBe('Có lỗi (mã http_418). Vui lòng thử lại.')
 })

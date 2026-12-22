@@ -5,6 +5,7 @@ import { PageMetaSchema } from './page-meta.ts'
 import {
   accessResetOf,
   customerNamesOf,
+  exclusionsOf,
   gitBlobSha,
   type HubFetch,
   mayHaveCommitted,
@@ -206,6 +207,18 @@ describe('publishPage', () => {
     })
   })
 
+  it('sends the names the copies are deleted for, and reads them from the refusal', async () => {
+    const files = [textFile('index.html', 'a')]
+    const exclusions = ['localStorage:pin']
+    const sent = fakeHub()
+    const change = { slug: 'thu', meta: META, files, base: null }
+    await publishPage({ ...change, hub: sent.hub, deleteCopiesFor: exclusions })
+    expect(sent.calls.at(-1)?.body).toMatchObject({ deleteCopiesFor: exclusions })
+    const { hub } = fakeHub({ commitStatus: 409, commitError: { code: 'copies_deletion_required', exclusions } })
+    const refused = { code: 'copies_deletion_required', status: 409, exclusions, customer: null }
+    await expect(publishPage({ ...change, hub })).rejects.toMatchObject(refused)
+  })
+
   it('hands over the whole answer of the commit, with what became of the access', async () => {
     const answers: unknown[] = []
     const { hub } = fakeHub({ committed: { commit: COMMIT, accessReset: 'pending' } })
@@ -303,6 +316,14 @@ it('customerNamesOf reads only the names of a customer_change_required answer', 
   }
 })
 
+it('exclusionsOf reads only the names of a copies_deletion_required answer', () => {
+  const exclusions = ['localStorage:pin']
+  expect(exclusionsOf({ error: { code: 'copies_deletion_required', exclusions } })).toEqual(exclusions)
+  for (const body of [null, {}, { error: {} }, { error: { exclusions: 'pin' } }, { error: { exclusions: [1] } }]) {
+    expect(exclusionsOf(body)).toEqual([])
+  }
+})
+
 it('accessResetOf reads only what the hub did to the access of a page before a request failed', () => {
   expect(accessResetOf({ error: { code: 'commit_refused', accessReset: 'done' } })).toBe('done')
   for (const body of [
@@ -328,7 +349,7 @@ describe('mayHaveCommitted', () => {
   // Every code of publish.ts and versions.ts, of the hub's sign-in check, and those the clients make themselves.
   const open = 'network bad_response github_error internal_error http_500 http_502 http_503 http_524'
   const settled =
-    'aborted blob_mismatch file_too_large bad_request invalid_site page_not_found version_not_found blob_not_found slug_taken page_changed head_moved commit_refused customer_change_required already_current invalid_version invalid_meta length_required payload_too_large unsupported_media_type unknown_blob github_busy github_not_configured unauthorized forbidden not_found http_400 http_404 http_429'
+    'aborted blob_mismatch file_too_large bad_request invalid_site page_not_found version_not_found blob_not_found slug_taken page_changed head_moved commit_refused customer_change_required copies_deletion_required too_many_exclusions already_current invalid_version invalid_meta length_required payload_too_large unsupported_media_type unknown_blob github_busy github_not_configured unauthorized forbidden not_found http_400 http_404 http_429'
 
   it.each(open.split(' '))('%s leaves open whether the commit was made', (code) => {
     expect(mayHaveCommitted(new PublishError(code))).toBe(true)

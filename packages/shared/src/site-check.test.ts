@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { checkSiteFiles, PUBLISH_MAX_FILES, SITE_MAX_FILE_BYTES, siteProblemMessage } from './site-check.ts'
+import {
+  checkSiteFiles,
+  PUBLISH_MAX_FILES,
+  SITE_MAX_FILE_BYTES,
+  SYNC_TAG_BYTES,
+  siteProblemMessage,
+} from './site-check.ts'
 
 const META = { entry: 'index.html', spa: false, sync: false }
 const files = (...paths: string[]) => paths.map((path) => ({ path, size: 10 }))
@@ -53,6 +59,12 @@ describe('checkSiteFiles', () => {
     const html = [{ path: 'index.html', size: SITE_MAX_FILE_BYTES }]
     expect(codes(html)).toEqual([])
     expect(codes(html, { ...META, sync: true })).toEqual(['file_too_large'])
+    // The list of syncExclude makes the script tag longer.
+    const nearly = [{ path: 'index.html', size: SITE_MAX_FILE_BYTES - SYNC_TAG_BYTES }]
+    const syncExclude = { localStorage: ['pin'] }
+    expect(checkSiteFiles(nearly, { ...META, sync: true })).toEqual([])
+    expect(checkSiteFiles(nearly, { ...META, sync: true, syncExclude })).toMatchObject([{ code: 'file_too_large' }])
+    expect(checkSiteFiles(nearly, { ...META, syncExclude })).toEqual([])
     expect(codes(files(...Array.from({ length: PUBLISH_MAX_FILES + 1 }, (_, i) => `${i}.html`)))).toEqual([
       'too_many_files',
     ])

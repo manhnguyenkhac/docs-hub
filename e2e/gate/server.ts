@@ -10,6 +10,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { prepareSite } from '../../apps/gate/src/build/prepare-site.ts'
 import { hashPassword, sha256Hex } from '../../packages/shared/src/gate.ts'
+import { SYNC_EXCLUDE_PREFIX } from '../../packages/shared/src/sync-exclude.ts'
 import { GATE_E2E_PORT, GATE_HUB_URL, GATE_PAGES, GATE_PASSWORD, GATE_SECRETS, GATE_TOKENS } from './constants.ts'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -52,6 +53,9 @@ async function seedSql(): Promise<string> {
     `INSERT INTO page_access (slug, visibility) VALUES ('${GATE_PAGES.link.slug}', 'link');`,
     `INSERT INTO pages (slug, title, type, project, status, sync)
      VALUES ('${GATE_PAGES.sync.slug}', 'Trang đồng bộ', 'app', 'thu', 'active', 1);`,
+    // What the hub notes for a page that syncs and excludes nothing.
+    `INSERT INTO kv_cache (key, value)
+     VALUES ('${SYNC_EXCLUDE_PREFIX}${GATE_PAGES.sync.slug}', '{"names":[],"fingerprint":""}');`,
     await link(GATE_TOKENS.active, now + day, 'NULL'),
     await link(GATE_TOKENS.revoked, now + day, now),
     await link(GATE_TOKENS.expired, now - 1000, 'NULL'),

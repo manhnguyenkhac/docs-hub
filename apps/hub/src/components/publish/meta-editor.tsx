@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { Button } from '@/components/ui/button'
-import { pagesQuery } from '@/lib/api'
+import { ApiError, pagesQuery } from '@/lib/api'
 import { whenOnline } from '@/lib/api-access'
 import { fetchPageMeta, pageFilesQuery, pageMetaQuery, showMetaInCatalog, updatePageMeta } from '@/lib/api-publish'
 import { accessResetText, catalogChange, unclearChangeText, withGivenAway } from '@/lib/customer-outcome'
@@ -30,13 +30,15 @@ import { errorCode, errorMessage, failureMessage } from '@/lib/publish-errors'
 import { entryOptions } from '@/lib/site-files'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { catalogValues, conflictText } from './catalog-values'
+import { DeleteCopies } from './delete-copies'
 import { MetaFields } from './meta-fields'
 
 interface EditorProps {
   page: CatalogPage
   /** `commit` is the version that has to be deployed now, when it is known and visitors get it. */
   onSaved: (message: string, commit?: string) => void
-  onCancel: () => void
+  /** Closes without saving; `note` when the owner should know what became of the text. */
+  onCancel: (note?: string) => void
 }
 
 /** Edits page.json in place: reads it from the content repo first, because the catalog can be a few seconds behind. */
@@ -56,7 +58,7 @@ export function MetaEditor(props: EditorProps) {
           >
             Thử lại
           </Button>
-          <Button variant="ghost" className="min-h-11 px-4" onClick={props.onCancel}>
+          <Button variant="ghost" className="min-h-11 px-4" onClick={() => props.onCancel()}>
             Đóng
           </Button>
         </div>
@@ -128,18 +130,31 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     const errors: FieldErrors = {}
     const { entry, spa, sync } = draft
     if (!files || (entry === saved.entry && spa === saved.spa && sync === saved.sync)) return errors
-    for (const problem of checkSiteFiles(files, { entry, spa, sync })) {
+    for (const problem of checkSiteFiles(files, { entry, spa, sync, syncExclude: base.meta.syncExclude })) {
       const field = PROBLEM_FIELDS[problem.code]
       if (field) errors[field] ??= siteProblemMessage(problem)
     }
     return errors
-  }, [draft, files, saved])
+  }, [draft, files, saved, base])
   const errors: FieldErrors = { ...siteErrors, ...parsed.errors }
   const invalid = Object.keys(errors) as MetaField[]
   const names = customerNames(draft, base.meta)
   const { answer, setAnswer } = useCustomerAnswer(names)
   const unanswered = names !== null && answer === null
   const blockers = new Set<MetaField>([...invalid, ...(unanswered ? (['customer'] as const) : [])])
+
+  // The form cannot change the list of what is never uploaded, but the hub may have no note of it: then it asks (409).
+  const [exclusions, setExclusions] = useState<readonly string[]>([])
+  /** The names the owner agreed to; for others the question comes again. */
+  const [agreed, setAgreed] = useState<readonly string[] | null>(null)
+  const isAgreed = agreed === exclusions
+  // The copies of a page that goes to another customer are deleted in any case.
+  const needsConsent = exclusions.length > 0 && answer !== 'transfer'
+  const [missingConsent, setMissingConsent] = useState(false)
+  const consent = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (exclusions.length > 0) consent.current?.focus()
+  }, [exclusions])
 
   /**
    * The version whose change got no clear answer, with the answer about the customer sent for it: it may have been
@@ -163,12 +178,15 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
       if (!parsed.meta) throw new Error('Invalid metadata')
       const meta = parsed.meta
       // Without a network nothing is sent, so the screen can say so instead of "not known".
-      const { commit, accessReset } = await whenOnline(() => updatePageMeta(slug, meta, base.tree, sent, sent && names))
+      const { commit, accessReset } = await whenOnline(() =>
+        updatePageMeta(slug, meta, base.tree, sent, sent && names, agreed && [...agreed]),
+      )
       return { meta: parsed.meta, change: sent, commit, accessReset }
     },
     onSuccess: ({ meta, change, commit, accessReset }) =>
       finish(meta, catalogChange(change, accessReset), accessReset ? accessResetText(accessReset, gone) : null, commit),
     onError: (error, sent) => {
+      if (error instanceof ApiError && error.code === 'copies_deletion_required') setExclusions(error.exclusions)
       if (errorCode(error) !== 'commit_unknown') return
       const tree = base.tree
       setUnclear((first) =>
@@ -179,6 +197,8 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     },
   })
   const code = save.isError ? errorCode(save.error) : null
+  /** The last attempt ended in the question about the copies, so it wrote nothing. */
+  const wasAsked = code === 'copies_deletion_required' && exclusions.length > 0
   const outdated = code === 'page_changed' || code === 'commit_unknown' || (code === 'not_sent' && maybeSaved)
 
   const reload = useMutation({
@@ -211,12 +231,14 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (save.isPending) return
-    if (blockers.size > 0) {
+    const lacksConsent = needsConsent && !isAgreed
+    setMissingConsent(lacksConsent)
+    if (blockers.size > 0 || lacksConsent) {
       setAttempts((count) => count + 1)
       return
     }
-    // Nothing to commit.
-    if (sameDraft(draft, saved)) return onCancel()
+    // Nothing to commit, unless page.json has lost names of its `syncExclude`: the hub puts them back.
+    if (sameDraft(draft, saved) && !base.missingExclusions) return onCancel()
     setReloadNote(null)
     reload.reset()
     save.mutate(answer)
@@ -239,6 +261,18 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
           entries={files && entryOptions(files.map((file) => file.path))}
           unfolded
         />
+        {needsConsent && (
+          <div className="mt-4">
+            <DeleteCopies
+              ref={consent}
+              title={`${wasAsked ? 'Chưa ghi gì. ' : ''}Hub chưa ghi nhận những dữ liệu này của trang là chỉ nằm trên thiết bị, không gửi lên hub:`}
+              names={exclusions}
+              agreed={isAgreed}
+              onChange={(yes) => setAgreed(yes ? exclusions : null)}
+              missing={missingConsent && !isAgreed}
+            />
+          </div>
+        )}
       </fieldset>
       <p role="status" className="text-sm empty:sr-only">
         {reloadNote}
@@ -247,7 +281,7 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
         message={
           reload.isError
             ? errorMessage(errorCode(reload.error))
-            : save.isError
+            : save.isError && !wasAsked
               ? withGivenAway(saveFailure(save.error, maybeSaved), save.error)
               : attempts > 0 && blockers.size > 0
                 ? `Cần sửa trước khi lưu: ${[...blockers].map((field) => META_FIELD_LABELS[field]).join(', ')}.`
@@ -269,6 +303,19 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
         <Button type="submit" className="min-h-11 px-5" disabled={save.isPending}>
           {save.isPending ? 'Đang lưu…' : 'Lưu thông tin'}
         </Button>
+        {needsConsent && wasAsked && (
+          <Button
+            variant="outline"
+            className="min-h-11 px-4"
+            onClick={() =>
+              onCancel(
+                'Chưa lưu và chưa xoá gì. Phần bạn đã sửa được giữ lại trong tab này: bấm “Sửa thông tin” để làm tiếp.',
+              )
+            }
+          >
+            Chưa xoá, để sau
+          </Button>
+        )}
         <Button
           variant="ghost"
           className="min-h-11 px-4"

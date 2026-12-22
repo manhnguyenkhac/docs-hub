@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { injectSyncScript, SYNC_SCRIPT_TAG, UnsupportedEncodingError } from './html.ts'
+import { injectSyncScript, SYNC_SCRIPT_TAG, syncScriptTag, UnsupportedEncodingError } from './html.ts'
 
 const TAG = SYNC_SCRIPT_TAG
 const BOM = Buffer.from([0xef, 0xbb, 0xbf])
@@ -111,6 +111,17 @@ describe('injectSyncScript', () => {
       const once = injectSyncScript(Buffer.from(html))
       expect(Buffer.compare(Buffer.from(injectSyncScript(once)), Buffer.from(once))).toBe(0)
     }
+  })
+
+  it('takes the tag with the exclusions of the page, once, and before a tag that came with the file', () => {
+    const tag = syncScriptTag({ localStorage: ['nháp > "1"'] })
+    expect(tag).toMatch(/^<script src="\/__hub\/sync\.js" data-sync-exclude="[^"<>]+"><\/script>$/)
+    const html = Buffer.from('<!DOCTYPE html><html><head><title>A</title></head></html>')
+    const once = injectSyncScript(html, tag)
+    expect(Buffer.from(once).toString()).toBe(`<!DOCTYPE html><html><head>${tag}<title>A</title></head></html>`)
+    expect(injectSyncScript(once, tag)).toBe(once)
+    // A page saved from the browser and published again: the first of the two tags is the one that runs.
+    expect(Buffer.from(injectSyncScript(injectSyncScript(html), tag)).toString()).toContain(`<head>${tag}${TAG}`)
   })
 
   it('rejects UTF-16 documents with and without BOM', () => {

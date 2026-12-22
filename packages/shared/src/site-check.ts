@@ -1,5 +1,6 @@
 import type { PageMeta } from './page-meta.ts'
 import { isReservedSiteName, isSecretSiteName, isUnsafeSiteSegment } from './site.ts'
+import { syncExcludeAttribute } from './sync-exclude.ts'
 
 // The rules for `pages/<slug>/site/` (docs/ARCHITECTURE.md §3, D-42) on a list of paths, for the publish screen, the
 // publish API and the CLI. prepare-site checks the real folder again at deploy time and stays the final word; it also
@@ -7,7 +8,7 @@ import { isReservedSiteName, isSecretSiteName, isUnsafeSiteSegment } from './sit
 
 /** Cloudflare Pages: 25 MiB per file. */
 export const SITE_MAX_FILE_BYTES = 25 * 1024 * 1024
-/** Bytes the sync script tag adds to an HTML file of a page with `sync: true`. */
+/** Bytes the sync script tag adds to an HTML file of a page with `sync: true`, without the list of `syncExclude`. */
 export const SYNC_TAG_BYTES = 39
 /**
  * Most files one publish through the hub may have: the commit request has to be parsed and checked well within 10 ms of
@@ -48,13 +49,14 @@ const isGitFolder = (segment: string) => segment.toLowerCase() === '.git'
 /** Every problem of the file list, in a stable order; empty when the page can be published. */
 export function checkSiteFiles(
   files: readonly SiteFile[],
-  meta: Pick<PageMeta, 'entry' | 'spa' | 'sync'>,
+  meta: Pick<PageMeta, 'entry' | 'spa' | 'sync' | 'syncExclude'>,
 ): SiteProblem[] {
   if (files.length === 0) return [{ code: 'no_files' }]
   if (files.length > PUBLISH_MAX_FILES) return [{ code: 'too_many_files' }]
   const problems: SiteProblem[] = []
   const paths = new Set<string>()
   const folders = new Set<string>()
+  const tagBytes = meta.sync ? SYNC_TAG_BYTES + syncExcludeAttribute(meta.syncExclude).length : 0
   for (const { path, size } of files) {
     const segments = path.split('/')
     const unsafe = (segment: string) => segment === '' || isGitFolder(segment) || isUnsafeSiteSegment(segment)
@@ -65,7 +67,7 @@ export function checkSiteFiles(
     if (isReservedSiteName(segments[0] ?? '')) problems.push({ code: 'reserved_name', path })
     if (segments.some(isSecretSiteName)) problems.push({ code: 'secret_file', path })
     if (paths.has(path)) problems.push({ code: 'duplicate_path', path })
-    const limit = meta.sync && isHtml(path) ? SITE_MAX_FILE_BYTES - SYNC_TAG_BYTES : SITE_MAX_FILE_BYTES
+    const limit = isHtml(path) ? SITE_MAX_FILE_BYTES - tagBytes : SITE_MAX_FILE_BYTES
     if (size > limit) problems.push({ code: 'file_too_large', path })
     if (meta.sync && segments.at(-1)?.toLowerCase() === 'ngsw.json') {
       problems.push({ code: 'sync_service_worker', path })

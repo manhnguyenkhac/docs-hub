@@ -18,6 +18,14 @@ const REFUSALS = {
     409,
     'The customer changed. Only the owner of the page can say whether the name was corrected (rename) or the page goes to another customer (transfer): ask them, never choose for them',
   ],
+  copies_deletion_required: [
+    409,
+    'syncExclude has new names, so the hub deletes every copy of the page data that it keeps. Ask the owner, then send exactly these names as deleteCopiesFor',
+  ],
+  too_many_exclusions: [
+    409,
+    'syncExclude does not fit into page.json with the names that stay on it while the page syncs',
+  ],
   already_current: [409, 'This version is already the current one'],
   invalid_version: [409, 'page.json of this version is missing or invalid'],
   invalid_meta: [409, 'page.json is missing or invalid'],
@@ -30,8 +38,11 @@ const REFUSALS = {
 /** A content request the hub refuses; nothing was changed in the repo. */
 export class ContentError extends Error {
   readonly code: keyof typeof REFUSALS
-  /** More fields of the error body: `problems` of invalid_site, `customer` of customer_change_required. */
-  readonly details: { problems?: SiteProblem[]; customer?: CustomerNames }
+  /**
+   * More fields of the error body: `problems` of invalid_site, `customer` of customer_change_required, `exclusions` of
+   * copies_deletion_required (new names) and too_many_exclusions (names that stay).
+   */
+  readonly details: { problems?: SiteProblem[]; customer?: CustomerNames; exclusions?: string[] }
 
   constructor(code: keyof typeof REFUSALS, details: ContentError['details'] = {}) {
     super(code)

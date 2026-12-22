@@ -131,7 +131,7 @@ export function PublishForm({
   const siteProblems: SiteProblem[] = content
     ? checkSiteFiles(
         site.files.map(({ path, blob }) => ({ path, size: blob.size })),
-        { entry, spa: draft.spa, sync: draft.sync },
+        { entry, spa: draft.spa, sync: draft.sync, syncExclude: base?.meta.syncExclude },
       )
     : [{ code: 'no_files' }]
   const parsed = useMemo(() => parseDraft({ ...draft, entry }, base?.meta ?? null), [draft, entry, base])

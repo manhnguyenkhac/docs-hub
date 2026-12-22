@@ -6,6 +6,7 @@ import {
   SYNC_META_DB,
   type SyncExclude,
 } from '../sync-protocol'
+import { isRecord } from './codec'
 
 export interface ExcludeMatcher {
   localStorageKey(key: string): boolean
@@ -19,12 +20,12 @@ export function globMatch(pattern: string, value: string): boolean {
   let star = -1
   let mark = 0
   while (v < value.length) {
-    if (p < pattern.length && pattern[p] !== '*' && pattern[p] === value[v]) {
-      p++
-      v++
-    } else if (p < pattern.length && pattern[p] === '*') {
+    if (pattern[p] === '*') {
       star = p++
       mark = v
+    } else if (pattern[p] === value[v]) {
+      p++
+      v++
     } else if (star >= 0) {
       p = star + 1
       v = ++mark
@@ -36,8 +37,13 @@ export function globMatch(pattern: string, value: string): boolean {
   return p === pattern.length
 }
 
-function matcherOf(patterns: readonly string[]): (value: string) => boolean {
-  return (value) => patterns.some((pattern) => globMatch(pattern, value))
+/** In NFC: a name that looks the same on the list and in the storage is the same, however either was typed. */
+function matcherOf(list: readonly string[]): (value: string) => boolean {
+  const patterns = list.map((pattern) => pattern.normalize())
+  return (value) => {
+    const name = value.normalize()
+    return patterns.some((pattern) => globMatch(pattern, name))
+  }
 }
 
 /** Matcher for SYNC_DEFAULT_EXCLUDE, what sync.js itself stores and the page's extra patterns. */
@@ -67,11 +73,8 @@ export function parseExcludeAttribute(value: string | null): SyncExclude | null 
   } catch {
     return null
   }
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) return null
-  const record = json as Record<string, unknown>
-  if (Object.keys(record).some((k) => k !== 'localStorage' && k !== 'indexedDB')) return null
-  const localStorage = record.localStorage ?? []
-  const indexedDB = record.indexedDB ?? []
-  if (!isPatternList(localStorage) || !isPatternList(indexedDB)) return null
-  return { localStorage: [...localStorage], indexedDB: [...indexedDB] }
+  if (!isRecord(json)) return null
+  const { localStorage = [], indexedDB = [], ...others } = json
+  if (Object.keys(others).length > 0 || !isPatternList(localStorage) || !isPatternList(indexedDB)) return null
+  return { localStorage, indexedDB }
 }

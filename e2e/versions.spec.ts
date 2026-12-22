@@ -670,6 +670,87 @@ test.describe('restore', () => {
     await expect(confirm(page).getByRole('radiogroup')).toHaveCount(0)
   })
 
+  test('asks before the copies of the data are deleted, also after the question about the customer', async ({
+    page,
+  }) => {
+    const api = await mockApi(page)
+    const bodies: Record<string, unknown>[] = []
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    const exclusions = ['localStorage:pin', 'indexedDB:nhat-ky']
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      bodies.push(body)
+      const refuse = (error: object) => route.fulfill({ status: 409, json: { error: { message: 'x', ...error } } })
+      if (!body.customerChange) return refuse({ code: 'customer_change_required', customer })
+      if (!body.deleteCopiesFor) return refuse({ code: 'copies_deletion_required', exclusions })
+      const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+      api.lists = [[restored, ...VERSIONS.map((entry) => ({ ...entry, current: false }))]]
+      return route.fulfill({ json: { commit: V4 } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    const go = confirm(page).getByRole('button', { name: 'Khôi phục' })
+    await go.click()
+    await confirm(page).getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+    await go.click()
+    const consent = confirm(page).getByRole('checkbox', { name: 'Xoá mọi bản dữ liệu của trang mà hub đang giữ' })
+    await expect(consent).toBeFocused()
+    await expect(consent).not.toBeChecked()
+    await expect(consent).toHaveAccessibleDescription(/pin \(khoá localStorage\).*nhat-ky \(cơ sở dữ liệu IndexedDB\)/)
+    await expect(consent).toHaveAccessibleDescription(/^Chưa ghi gì\. .*repo docs-hub-backup không bị xoá/)
+    await expect(confirm(page).getByRole('alert')).toBeEmpty()
+    const width = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth] as const)
+    expect(width[0]).toBeLessThanOrEqual(width[1])
+
+    await go.click()
+    await expect(consent).toHaveAttribute('aria-invalid', 'true')
+    // Read out by itself: the focus goes to the checkbox before its description has the error.
+    await expect(confirm(page).locator('[aria-live="polite"]')).toHaveText('Đánh dấu ô này thì mới tiếp tục được.')
+    await expect(consent).toBeFocused()
+    expect(bodies).toHaveLength(2)
+    await consent.check()
+    await go.click()
+    await expect(confirm(page)).toBeHidden()
+    expect(bodies).toEqual([
+      { commit: V2 },
+      { commit: V2, customerChange: 'rename', customer },
+      { commit: V2, customerChange: 'rename', customer, deleteCopiesFor: exclusions },
+    ])
+
+    // The next restore starts without a question.
+    await restoreButton(page, 2).click()
+    await expect(confirm(page).getByRole('checkbox')).toHaveCount(0)
+  })
+
+  test('does not ask about the copies of a page that goes to another customer', async ({ page }) => {
+    await mockApi(page)
+    const bodies: Record<string, unknown>[] = []
+    const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      bodies.push(body)
+      const refuse = (error: object) => route.fulfill({ status: 409, json: { error: { message: 'x', ...error } } })
+      if (!body.customerChange) return refuse({ code: 'customer_change_required', customer })
+      if (body.customerChange === 'rename') {
+        return refuse({ code: 'copies_deletion_required', exclusions: ['localStorage:pin'] })
+      }
+      return refuse({ code: 'head_moved' })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    const go = confirm(page).getByRole('button', { name: 'Khôi phục' })
+    await go.click()
+    await confirm(page).getByRole('radio', { name: 'Chỉ sửa tên khách' }).check()
+    await go.click()
+    await expect(confirm(page).getByRole('checkbox')).toBeVisible()
+    // A transfer deletes them anyway, and its own answer says so.
+    await confirm(page).getByRole('radio', { name: 'Giao cho khách khác' }).check()
+    await expect(confirm(page).getByRole('checkbox')).toHaveCount(0)
+    await go.click()
+    await expect(confirm(page).getByRole('alert')).toContainText('Repo nội dung vừa có thay đổi khác')
+    expect(bodies.at(-1)).toEqual({ commit: V2, customerChange: 'transfer', customer })
+  })
+
   test('asks again with nothing chosen after the dialog was cancelled', async ({ page }) => {
     await mockApi(page)
     const customer = { from: 'Khách hàng C', to: 'Khách hàng B' }

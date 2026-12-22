@@ -1,4 +1,5 @@
 // Uploads and stored snapshots for the tests of the data sync.
+import { excludedNames, excludeFingerprint, type SyncExclude } from '@docs-hub/shared/sync-exclude'
 import { sha256Hex, splitUtf8 } from '../../client/payload.ts'
 import { SYNC_CHUNK_MAX_BYTES, type SyncUploadMeta } from '../../sync-protocol.ts'
 import { env, SLUG, send, type Visitor } from './harness.ts'
@@ -73,8 +74,9 @@ export async function sendChunk(
 
 // --- Rows ---
 
-/** A page in the catalog, with sync switched on unless `sync` is 0. */
+/** A page in the catalog, with sync switched on unless `sync` is 0; then the hub notes its list, here an empty one. */
 export async function addPage(slug: string, sync = 1): Promise<void> {
+  if (sync) await setExclude(slug, {})
   await env.DB.prepare(
     `INSERT OR REPLACE INTO pages (slug, title, type, project, status, sync)
      VALUES (?, 'Trang', 'app', 'thu', 'active', ?)`,
@@ -122,6 +124,16 @@ export async function setReset(slug: string, id: number): Promise<void> {
   await env.DB.prepare('INSERT OR REPLACE INTO kv_cache (key, value) VALUES (?, ?)')
     .bind(`sync:reset:${slug}`, String(id))
     .run()
+}
+
+/** What the hub writes when it sees a list in page.json; returns the fingerprint. The value itself can be given too. */
+export async function setExclude(slug: string, list: Partial<SyncExclude> | string): Promise<string> {
+  const names = typeof list === 'string' ? [] : excludedNames(list)
+  const fingerprint = await excludeFingerprint(names)
+  await env.DB.prepare('INSERT OR REPLACE INTO kv_cache (key, value) VALUES (?, ?)')
+    .bind(`sync:exclude:${slug}`, typeof list === 'string' ? list : JSON.stringify({ names, fingerprint }))
+    .run()
+  return fingerprint
 }
 
 export async function rows<T = { id: number }>(sql: string): Promise<T[]> {

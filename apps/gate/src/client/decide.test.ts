@@ -258,6 +258,50 @@ describe('decide when a page opens', () => {
     expect(run(history, { ...basedOn(2, 200), changedAt: 90 }, { checksum: 'sum-1' })).toEqual(restore(true, true))
   })
 
+  describe('the hub has deleted every copy since, because the page now excludes more', () => {
+    const newest = basedOn(9, 900)
+
+    it('the newest data goes there again, also over what a device with older data has sent meanwhile', () => {
+      expect(run([], newest)).toEqual(push)
+      const older = [snapshot(10, 500 + MS, OTHER, 5)]
+      expect(run(older, newest)).toEqual(push)
+      expect(run(older, newest, { checksum: 'sum-9' })).toEqual(push)
+      expect(run(older, { ...newest, changedAt: 950 })).toEqual(push)
+      // What an app created on a device without data.
+      expect(run([firstData(10, OTHER)], newest)).toEqual(push)
+    })
+
+    it('older data gives way to newer data all the same', () => {
+      expect(run([snapshot(10, 900 + MS, OTHER, 9)], basedOn(5, 500), { checksum: 'sum-5' })).toEqual(
+        restore(true, false),
+      )
+    })
+
+    it('a base that is still there, or was pruned while others went on, is no such case', () => {
+      const behind = [snapshot(10, 500, OTHER, 9), snapshot(9, 400, ME, null)]
+      expect(run(behind, newest)).toMatchObject({ type: 'restore' })
+      expect(run([snapshot(40, 1_000, OTHER, 39)], newest)).toMatchObject({ type: 'restore' })
+    })
+
+    it('empty storage does not come back as the newest data, unless the owner emptied it', () => {
+      const older = [snapshot(10, 500, OTHER, 5)]
+      const empty = { checksum: 'sum-empty', empty: true }
+      expect(run(older, newest, empty)).toEqual(restore(false, false))
+      expect(run(older, { ...newest, changedAt: 950 }, empty)).toEqual(push)
+      expect(run(older, newest, { ...empty, checksum: 'sum-9' })).toEqual(push)
+    })
+
+    it('words that could not beat the others beat what an app created, and nothing else', () => {
+      // 8 was sent from 1, what the app had created, and could not beat what was there.
+      const outside = { lastPushed: { checksum: 'sum-8', id: 8 }, startedEmpty: true }
+      const local = { checksum: 'sum-8' }
+      for (const base of [{}, { baseVersion: 1, baseCreatedAt: 1 }]) {
+        expect(run([firstData(10, OTHER)], { ...outside, ...base }, local)).toEqual(push)
+        expect(run([snapshot(10, 500, OTHER, 5)], { ...outside, ...base }, local)).toMatchObject({ type: 'restore' })
+      }
+    })
+  })
+
   describe('a device that began without data', () => {
     const began = { startedEmpty: true }
 

@@ -7,10 +7,11 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { stripTypeScriptTypes } from 'node:module'
 import path from 'node:path'
+import { injectSyncScript, SYNC_SCRIPT_TAG, syncScriptTag } from '../../apps/gate/src/build/html.ts'
 import {
   SYNC_CHUNK_MAX_BYTES,
   SYNC_DEVICE_ID_PATTERN,
-  SYNC_EXCLUDE_ATTRIBUTE,
+  SYNC_EXCLUDE_CHANGED_STATUS,
   SYNC_KEEP_SNAPSHOTS,
   SYNC_KEEP_UNEDITED,
   SYNC_MARKER_HEADER,
@@ -26,6 +27,7 @@ import {
   type SyncUploadMeta,
   type SyncUploadResponse,
 } from '../../apps/gate/src/sync-protocol.ts'
+import { excludedNames, excludeFingerprint } from '../../packages/shared/src/sync-exclude.ts'
 import {
   E2E_HUB_URL,
   E2E_PAGE_EXCLUDE,
@@ -69,6 +71,9 @@ interface Namespace {
   snapshots: StoredSnapshot[]
   /** The page's reset marker (SyncStateResponse.reset). */
   reset: number
+  /** Fingerprint of the list the hub knows: that of the page served last, until the hub has got another one. */
+  exclude: string
+  isExcludeFixed: boolean
 }
 
 const namespaces = new Map<string, Namespace>()
@@ -77,7 +82,7 @@ let nextId = 1
 function namespaceOf(testId: string): Namespace {
   let ns = namespaces.get(testId)
   if (!ns) {
-    ns = { requests: [], uploads: new Map(), snapshots: [], reset: 0 }
+    ns = { requests: [], uploads: new Map(), snapshots: [], reset: 0, exclude: '', isExcludeFixed: false }
     namespaces.set(testId, ns)
   }
   return ns
@@ -126,6 +131,7 @@ function parseMeta(header: string | string[] | undefined): SyncUploadMeta | null
     isCount(meta.createdAt, 0, Number.MAX_SAFE_INTEGER) &&
     typeof meta.edited === 'boolean' &&
     isCount(meta.reset, 0, Number.MAX_SAFE_INTEGER) &&
+    (meta.exclude === undefined || (typeof meta.exclude === 'string' && /^[0-9a-f]{16}$/.test(meta.exclude))) &&
     SYNC_PUSH_REASONS.includes(meta.reason as SyncUploadMeta['reason'])
   return ok ? (meta as unknown as SyncUploadMeta) : null
 }
@@ -179,9 +185,13 @@ const infoOf = ({ id, createdAt, meta, chunks }: StoredSnapshot): SyncSnapshotIn
   baseVersion: meta.baseVersion,
 })
 
-function handleState(res: ServerResponse, role: TestRole, ns: Namespace): number {
+const refuseOtherList = (res: ServerResponse) =>
+  json(res, SYNC_EXCLUDE_CHANGED_STATUS, { v: 1, error: 'exclude_changed' })
+
+function handleState(res: ServerResponse, role: TestRole, ns: Namespace, query: URLSearchParams): number {
   if (role === 'viewer') return json(res, 403, { v: 1, enabled: false })
   if (role === 'missing') return send(res, 404, 'Not found', 'text/plain; charset=utf-8')
+  if ((query.get('exclude') ?? '') !== ns.exclude) return refuseOtherList(res)
   const history = inOrder(ns).map(infoOf)
   const body: SyncStateResponse = {
     v: 1,
@@ -224,6 +234,7 @@ async function handleSnapshot(
   if (body.byteLength !== meta.chunkSize || sha256(body) !== meta.chunkChecksum || !utf8Ok(body)) {
     return json(res, 400, { v: 1, error: 'bad chunk' })
   }
+  if ((meta.exclude ?? '') !== ns.exclude) return refuseOtherList(res)
   if (meta.reset < ns.reset) return json(res, 409, { v: 1, error: 'page_reset' })
   let upload = ns.uploads.get(meta.upload)
   if (meta.idx === 0) {
@@ -284,9 +295,16 @@ async function handleSnapshot(
   return json(res, 201, { v: 1, id, previous: before } satisfies SyncUploadResponse)
 }
 
-/** What the owner does in the hub: makes an older snapshot the latest again, or changes the page so that it is reset. */
-function handleHub(res: ServerResponse, ns: Namespace, action: string, id: number): number {
-  if (action === 'reset') {
+/**
+ * What the owner does in the hub: makes an older snapshot the latest again, changes the page so that it is reset, or
+ * publishes a version with a list of what is never uploaded, whose deploy has not finished.
+ */
+async function handleHub(res: ServerResponse, ns: Namespace, action: string, id: number): Promise<number> {
+  if (action === 'exclude') {
+    ns.exclude = await excludeFingerprint(excludedNames(E2E_PAGE_EXCLUDE))
+    ns.isExcludeFixed = true
+    ns.snapshots = []
+  } else if (action === 'reset') {
     ns.reset = Math.max(nextId - 1, ns.reset + 1)
     ns.snapshots = []
   } else {
@@ -319,20 +337,22 @@ function testState(res: ServerResponse, testId: string): number {
   })
 }
 
-async function sendIndex(res: ServerResponse, url: URL): Promise<number> {
+/** `exclude=1`: with the page's list; `broken`: with one that cannot be read. `again=1`: a second, plain tag follows. */
+async function sendIndex(res: ServerResponse, url: URL, ns: Namespace): Promise<number> {
   let html: string
   try {
     html = await readFile(FILES.index, 'utf8')
   } catch {
     return send(res, 500, 'missing file', 'text/plain; charset=utf-8')
   }
-  if (url.searchParams.get('exclude') === '1') {
-    const attribute = JSON.stringify(E2E_PAGE_EXCLUDE).replaceAll('"', '&quot;')
-    html = html.replace(
-      `<script src="${SYNC_SCRIPT_PATH}">`,
-      `<script src="${SYNC_SCRIPT_PATH}" ${SYNC_EXCLUDE_ATTRIBUTE}="${attribute}">`,
-    )
+  const list = url.searchParams.get('exclude')
+  if (list) {
+    const bare = Buffer.from(html.replace(SYNC_SCRIPT_TAG, ''))
+    const tag = syncScriptTag(E2E_PAGE_EXCLUDE)
+    html = Buffer.from(injectSyncScript(bare, list === '1' ? tag : tag.replace('{', '{,'))).toString()
   }
+  if (url.searchParams.get('again')) html = html.replace('<meta charset', `${SYNC_SCRIPT_TAG}<meta charset`)
+  if (!ns.isExcludeFixed) ns.exclude = await excludeFingerprint(excludedNames(list ? E2E_PAGE_EXCLUDE : {}))
   return send(res, 200, html, 'text/html; charset=utf-8')
 }
 
@@ -358,20 +378,21 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     status = testState(res, decodeURIComponent(url.pathname.slice('/__test/state/'.length)))
   } else if (method === 'POST' && url.pathname.startsWith('/__test/hub/')) {
     const [testId = '', action = ''] = url.pathname.slice('/__test/hub/'.length).split('/')
-    status = handleHub(res, namespaceOf(testId), action, Number(url.searchParams.get('id')))
+    status = await handleHub(res, namespaceOf(testId), action, Number(url.searchParams.get('id')))
   } else if (method === 'GET' && url.pathname === '/__test/blank') {
     status = send(res, 200, '<!doctype html><html lang="vi"><title>Trống</title></html>', 'text/html; charset=utf-8')
   } else if (method === 'GET' && url.pathname === '/__test/codec.js') status = await codecModule(res)
   else if (!session) status = send(res, 403, 'missing test cookie', 'text/plain')
-  else if (method === 'GET' && url.pathname === '/') status = await sendIndex(res, url)
-  else if (method === 'GET' && url.pathname === '/app.js') status = await sendFile(res, FILES.app, 'text/javascript')
+  else if (method === 'GET' && url.pathname === '/') {
+    status = await sendIndex(res, url, namespaceOf(session.testId))
+  } else if (method === 'GET' && url.pathname === '/app.js') status = await sendFile(res, FILES.app, 'text/javascript')
   else if (method === 'GET' && url.pathname === SYNC_SCRIPT_PATH) {
     status = await sendFile(res, FILES.syncScript, 'text/javascript', 'run npm run build -w @docs-hub/gate')
   } else if (url.pathname.startsWith('/__hub/sync/') && !marker) status = json(res, 403, { v: 1, error: 'no marker' })
   else if (url.pathname.startsWith('/__hub/sync/') && !sameOrigin) {
     status = json(res, 403, { v: 1, error: 'not same-origin' })
   } else if (method === 'GET' && url.pathname === SYNC_STATE_PATH) {
-    status = handleState(res, session.role, namespaceOf(session.testId))
+    status = handleState(res, session.role, namespaceOf(session.testId), url.searchParams)
   } else if (method === 'GET' && url.pathname === SYNC_SNAPSHOT_PATH) {
     status = handleDownload(res, session.role, namespaceOf(session.testId), url.searchParams)
   } else if (method === 'POST' && url.pathname === SYNC_SNAPSHOT_PATH) {

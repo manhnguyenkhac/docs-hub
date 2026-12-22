@@ -1,5 +1,5 @@
 import type { Db } from '@docs-hub/db'
-import type { PageSnapshot, PageSnapshots } from '@docs-hub/shared'
+import { type PageSnapshot, type PageSnapshots, SYNC_EXCLUDE_PREFIX } from '@docs-hub/shared'
 
 // The saved app data of one page (contract in @docs-hub/shared snapshots.ts). Plain SQL on the D1 binding, as for the
 // other reads of sync_snapshots; column names are those of packages/db/src/schema.ts.
@@ -35,7 +35,15 @@ const toSnapshot = (row: SnapshotRow, index: number): PageSnapshot => ({
   backedUp: row.backed_up_at !== null,
 })
 
-const pageStatement = (db: Db, slug: string) => db.$client.prepare('SELECT sync FROM pages WHERE slug = ?1').bind(slug)
+/** The mark `missing` comes from catalog/sync-exclude.ts. */
+const pageStatement = (db: Db, slug: string) =>
+  db.$client
+    .prepare(
+      `SELECT sync, (SELECT iif(json_valid(value), value ->> '$.missing', NULL) FROM kv_cache
+          WHERE key = '${SYNC_EXCLUDE_PREFIX}' || ?1) AS missing
+        FROM pages WHERE slug = ?1`,
+    )
+    .bind(slug)
 const listStatement = (db: Db, slug: string) =>
   db.$client
     .prepare(
@@ -45,9 +53,14 @@ const listStatement = (db: Db, slug: string) =>
     .bind(slug)
 
 function readResults(page: D1Result | undefined, list: D1Result | undefined): PageSnapshots | null {
-  const row = page?.results[0] as { sync: number } | undefined
+  const row = page?.results[0] as { sync: number; missing: string | null } | undefined
   if (!row) return null
-  return { sync: row.sync === 1, snapshots: ((list?.results ?? []) as SnapshotRow[]).map(toSnapshot) }
+  const sync = row.sync === 1
+  return {
+    sync,
+    ...(sync && row.missing && { missingExclusions: JSON.parse(row.missing) as string[] }),
+    snapshots: ((list?.results ?? []) as SnapshotRow[]).map(toSnapshot),
+  }
 }
 
 /** Null when the page is not in the catalog. */

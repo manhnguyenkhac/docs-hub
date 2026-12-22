@@ -178,6 +178,9 @@ describe('fetchSyncState', () => {
     expect(init.cache).toBe('no-store')
     expect(init.credentials).toBe('same-origin')
     expect((init.headers as Record<string, string>)[SYNC_MARKER_HEADER]).toBe('1')
+    // With a list of what is never uploaded, also which one.
+    await fetchSyncState(fetchFn, '0123456789abcdef')
+    expect(fetchFn.mock.calls[1]?.[0]).toBe(`/__hub/sync/state?t=${body.now}&exclude=0123456789abcdef`)
   })
 
   it('maps 403, 404, 500, a network error and bad JSON to state null', async () => {
@@ -197,7 +200,7 @@ describe('fetchSyncState', () => {
 
   it('retries only network errors and 5xx', () => {
     expect([0, 500, 502, 503].every(isRetryableStatus)).toBe(true)
-    expect([200, 400, 401, 403, 404, 405, 410, 429].some(isRetryableStatus)).toBe(false)
+    expect([200, 400, 401, 403, 404, 405, 410, 412, 429].some(isRetryableStatus)).toBe(false)
   })
 })
 
@@ -266,6 +269,12 @@ describe('uploadSnapshot', () => {
     expect(call[1].body).toBe(snap.chunks[0])
     await uploadSnapshot(fetchFn, { ...snap, edited: true }, ids, { reason: 'start', keepalive: false })
     expect(metaOf(fetchFn.mock.calls[1] as FetchCall).edited).toBe(true)
+    const opts = { reason: 'start', keepalive: false } as const
+    await uploadSnapshot(fetchFn, snap, ids, { ...opts, exclude: '0123456789abcdef' })
+    await uploadSnapshot(fetchFn, snap, ids, { ...opts, exclude: '' })
+    const [listed, unlisted] = fetchFn.mock.calls.slice(2).map((c) => metaOf(c as FetchCall))
+    expect(listed?.exclude).toBe('0123456789abcdef')
+    expect(unlisted).not.toHaveProperty('exclude')
   })
 
   it('keepalive is true only when requested and the snapshot is one chunk of at most 60,000 bytes', async () => {
@@ -333,9 +342,9 @@ describe('uploadSnapshot', () => {
     expect(fetchFn.mock.calls.map((c) => (c as FetchCall)[1].keepalive)).toEqual([true, false])
   })
 
-  it('401, 403, 404, 405 and 410 return disable: true; 500 and network errors do not', async () => {
+  it('401, 403, 404, 405, 410 and 412 return disable: true; 500 and network errors do not', async () => {
     const snap = await snapshot(['x'])
-    for (const status of [401, 403, 404, 405, 410]) {
+    for (const status of [401, 403, 404, 405, 410, 412]) {
       expect(
         await uploadSnapshot(async () => json(status, {}), snap, ids, { reason: 'start', keepalive: false }),
       ).toEqual({ ok: false, status, disable: true })

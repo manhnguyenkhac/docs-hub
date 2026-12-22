@@ -661,6 +661,109 @@ describe('the tools', { timeout: 30_000 }, () => {
     }
   })
 
+  describe('data that is never uploaded (syncExclude)', () => {
+    /** Folder of the content repo with this list in page.json, as check_publish and publish_page take it. */
+    const site = (localStorage: string[], sync = true) => {
+      mkdirSync(path.join(dir, 'site'), { recursive: true })
+      writeFileSync(path.join(dir, 'site', 'index.html'), 'mới')
+      const meta = {
+        title: 'Sổ',
+        type: 'app',
+        project: 'Dự án A',
+        status: 'active',
+        sync,
+        syncExclude: { localStorage },
+      }
+      writeFileSync(path.join(dir, 'page.json'), JSON.stringify(meta))
+      return { slug: 'demo', mode: 'update', directory: dir }
+    }
+    const PIN = 'localStorage:pin'
+
+    it('asks before new names delete the copies on the hub, and takes exactly those names', async () => {
+      hub.seed('demo', { sync: true }, { 'index.html': 'cũ' })
+      hub.copies.add('demo')
+      // A direction mark that nobody sees: shown and asked about without it, sent as it is.
+      const hidden = 'nh\u202eáp'
+      const update = site(['pin', hidden])
+      const names = ['localStorage:nháp', PIN]
+      const checked = await client.call('check_publish', update)
+      expect(checked.structuredContent).toMatchObject({
+        syncExclude: { added: names, removed: [], kept: [], deletesCopies: true, isPaused: false },
+        needs: { allowDeletingCopies: names },
+      })
+      expect(textOf(checked)).toContain('Hub xoá mọi bản dữ liệu của trang đang giữ')
+      expect(textOf(checked)).not.toContain(hidden)
+      const refused = await client.call('publish_page', update)
+      expect(textOf(refused)).toContain(`\nallowDeletingCopies: ${JSON.stringify(names)}. `)
+      expect(textOf(refused)).toContain('repo docs-hub-backup không bị xoá')
+      for (const allowDeletingCopies of [[PIN], [...names, 'localStorage:khác'], []]) {
+        expect((await client.call('publish_page', { ...update, allowDeletingCopies })).isError).toBe(true)
+      }
+      expect(hub.writes).toEqual([])
+      const published = await client.call('publish_page', { ...update, allowDeletingCopies: names })
+      expect(published.structuredContent).toMatchObject({ syncExclude: { added: names } })
+      expect(hub.copiesAnswers).toEqual([[`localStorage:${hidden}`, PIN].sort()])
+    })
+
+    it('asks again when the first copy arrives after the check', async () => {
+      hub.seed('demo', { sync: true }, { 'index.html': 'cũ' })
+      hub.meanwhile.set('GET /api/pages/demo/meta', () => hub.copies.add('demo'))
+      const refused = await client.call('publish_page', site(['pin']))
+      expect(refused.isError).toBe(true)
+      expect(textOf(refused)).toContain('Lúc kiểm tra chưa thấy điều này.')
+      expect(textOf(refused)).toContain(`\nallowDeletingCopies: ["${PIN}"]. `)
+      expect(hub.pages.get('demo')).toHaveLength(1)
+    })
+
+    it('says which names the hub keeps, also those it only learned from the hub, and that sync is paused', async () => {
+      hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+      hub.missingExclusions.set('demo', ['localStorage:khoá'])
+      const kept = ['localStorage:khoá', PIN]
+      const checked = await client.call('check_publish', site([]))
+      expect(checked.structuredContent).toMatchObject({ syncExclude: { kept, isPaused: true }, needs: {} })
+      expect(textOf(checked)).toContain('Đồng bộ của trang đang tạm dừng')
+      hub.missingExclusions.delete('demo')
+      hub.meanwhile.set('GET /api/pages/demo/meta', () => hub.missingExclusions.set('demo', ['localStorage:khoá']))
+      const published = await client.call('publish_page', site([]))
+      expect(published.structuredContent).toMatchObject({ syncExclude: { kept } })
+      expect(textOf(published)).toContain('Hub vẫn giữ trong syncExclude: localStorage:khoá.')
+    })
+
+    it('keeps a name that was declared before the page syncs, and says what taking one off does', async () => {
+      hub.seed('demo', { sync: false, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+      const off = await client.call('check_publish', site([], false))
+      expect(off.structuredContent).toMatchObject({ syncExclude: { removed: [PIN], kept: [] }, needs: {} })
+      expect(textOf(off)).toContain('thiết bị mở trang sau nhận giá trị của thiết bị đã gửi trước')
+      const published = await client.call('publish_page', site([]))
+      expect(published.structuredContent).toMatchObject({ syncExclude: { removed: [], kept: [PIN] } })
+      expect(hub.pages.get('demo')?.at(-1)?.meta).toMatchObject({ sync: true, syncExclude: { localStorage: ['pin'] } })
+    })
+
+    it('asks for every name when the hub has lost its note of the list', async () => {
+      hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'cũ' })
+      hub.copies.add('demo')
+      hub.lostNotes.add('demo')
+      const checked = await client.call('check_publish', site(['pin']))
+      expect(checked.structuredContent).toMatchObject({ needs: { allowDeletingCopies: [PIN] } })
+      const published = await client.call('publish_page', { ...site(['pin']), allowDeletingCopies: [PIN] })
+      expect(published.isError).toBeFalsy()
+      expect(hub.copiesAnswers).toEqual([[PIN]])
+    })
+
+    it('asks before a restore that adds names, and takes none off', async () => {
+      const old = hub.seed('demo', { sync: true, syncExclude: { localStorage: ['pin'] } }, { 'index.html': 'một' })
+      hub.seed('demo', { sync: true, syncExclude: { indexedDB: ['cache'] } }, { 'index.html': 'hai' })
+      hub.copies.add('demo')
+      const args = { slug: 'demo', commit: old }
+      expect(textOf(await client.call('restore_version', args))).toContain(`\nallowDeletingCopies: ["${PIN}"]. `)
+      expect(hub.writes).toEqual([])
+      const restored = await client.call('restore_version', { ...args, allowDeletingCopies: [PIN] })
+      expect(restored.structuredContent).toMatchObject({ syncExclude: { added: [PIN], kept: ['indexedDB:cache'] } })
+      const syncExclude = { localStorage: ['pin'], indexedDB: ['cache'] }
+      expect(hub.pages.get('demo')?.at(-1)?.meta).toMatchObject({ syncExclude })
+    })
+  })
+
   it('does not call a page reset when the hub found the customer of the older version already', async () => {
     const old = hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'một' })
     hub.seed('demo', { customer: 'Khách B' }, { 'index.html': 'hai' })

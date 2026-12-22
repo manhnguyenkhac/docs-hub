@@ -11,7 +11,7 @@ import {
   syncSnapshots,
   user,
 } from '@docs-hub/db'
-import { PageSnapshotsSchema, sha256Hex } from '@docs-hub/shared'
+import { PageSnapshotsSchema, SYNC_EXCLUDE_PREFIX, sha256Hex } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isWaiting, markBackedUp, nextBackupJob } from '../backup/snapshots.ts'
 import type { CookieJar } from '../test/auth-flow.ts'
@@ -48,6 +48,20 @@ const rowOf = async (id: number) => (await db.select().from(syncSnapshots).where
 const allRows = () => db.select().from(syncSnapshots).orderBy(syncSnapshots.id)
 
 describe('GET /api/pages/:slug/snapshots', () => {
+  it('says when the gate refuses the page because its page.json has lost the list of what is never uploaded', async () => {
+    const note = async (value: string) => {
+      const row = { key: `${SYNC_EXCLUDE_PREFIX}so-tay`, value }
+      await db.insert(kvCache).values(row).onConflictDoUpdate({ target: kvCache.key, set: { value } })
+    }
+    expect(await list()).toEqual({ sync: true, snapshots: [] })
+    for (const value of ['{"names":["localStorage:pin"],"fingerprint":"0"}', '{', '[]', 'null']) {
+      await note(value)
+      expect(await list(), value).toEqual({ sync: true, snapshots: [] })
+    }
+    await note('{"names":["localStorage:pin"],"fingerprint":"0","missing":["localStorage:pin"]}')
+    expect(await list()).toEqual({ sync: true, missingExclusions: ['localStorage:pin'], snapshots: [] })
+  })
+
   it('lists the complete copies of the page, the one in use first, without their data', async () => {
     const large = payloadOf(600_000, 'đang dùng')
     const inUse = await addSnapshot(db, 'so-tay', large, at(4), { createdAt: at(3), deviceId: PHONE })

@@ -1,6 +1,8 @@
 // Entry of /__hub/sync.js, injected first in <head> of pages with `sync: true` (docs/ARCHITECTURE.md §4.6, D-45).
 // It must never throw into the page and never delay it: patches are installed synchronously, everything else
 // runs asynchronously.
+
+import { excludedNames, excludeFingerprint } from '@docs-hub/shared/sync-exclude'
 import {
   SYNC_EVENT,
   SYNC_EXCLUDE_ATTRIBUTE,
@@ -100,18 +102,26 @@ function canRun(win: Window): boolean {
 }
 
 function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpenedWithoutSync: boolean): void {
-  Object.defineProperty(win, BOOT_KEY, { value: true })
   const sinceInput = watchInput(win, isNotice)
   const restoreTries = Number(takeMark(win)) || 0
   const doc = win.document
   const fetchFn = win.fetch.bind(win)
   const metaStore = createMetaStore(win.indexedDB)
   const exclude = createExcludeMatcher(extraExclude)
+  const defaults = createExcludeMatcher()
+  // The gate takes nothing from a page with another list than the hub's. Known before anything is sent: the gate is
+  // asked for its state first, and an upload while the page is left cannot wait.
+  const listed = excludeFingerprint(excludedNames(extraExclude))
+  let list = ''
+  const fetchState = async () => {
+    list = await listed
+    return fetchSyncState(fetchFn, list)
+  }
   const dispatch = (detail: SyncEventDetail) => win.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail }))
 
-  const readFingerprint = () => {
+  const readFingerprint = (matcher = exclude) => {
     try {
-      return localStorageFingerprint(win.localStorage, exclude)
+      return localStorageFingerprint(win.localStorage, matcher)
     } catch {
       return ''
     }
@@ -119,8 +129,8 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
   // localStorage as of the last snapshot (or boot), to catch writes that bypass the patched methods.
   let fingerprint = readFingerprint()
   // Asked before the app's first script runs, so it only sees what earlier visits left.
-  const noLocalStorage = fingerprint === '[]'
-  const databases = databaseNames(win.indexedDB, exclude).catch(() => ['unknown'])
+  const noLocalStorage = readFingerprint(defaults) === '[]'
+  const databases = databaseNames(win.indexedDB, defaults).catch(() => ['unknown'])
   const showNotice = createNotices(win, {
     async reload(kind) {
       teardown()
@@ -143,8 +153,8 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
       return preparePayload(payload, gen, createdAt)
     },
     prepareNothing: () => preparePayload(NOTHING, 0, 0),
-    fetchState: () => fetchSyncState(fetchFn),
-    upload: (snap, ids, reason, keepalive) => uploadSnapshot(fetchFn, snap, ids, { reason, keepalive }),
+    fetchState,
+    upload: (snap, ids, reason, keepalive) => uploadSnapshot(fetchFn, snap, ids, { reason, keepalive, exclude: list }),
     async download(snapshot) {
       const chunks = await downloadSnapshot(fetchFn, snapshot)
       parsePayload(joinChunks(chunks))
@@ -157,6 +167,10 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
     reloadToRestore,
     restoreTries,
     startedEmpty: async () => noLocalStorage && (await databases).length === 0,
+    async hasExcluded() {
+      if (readFingerprint(defaults) !== readFingerprint()) return true
+      return (await databaseNames(win.indexedDB, defaults)).some((name) => exclude.database(name))
+    },
     sinceInput,
     sinceOpen: () => win.performance.now(),
     notify: (kind) => showNotice(kind, hubPage),
@@ -268,7 +282,7 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
   })
 
   connect({
-    fetchState: () => fetchSyncState(fetchFn),
+    fetchState,
     offline: () => void settled.then(() => (tornDown ? undefined : loop.offline())),
     async enable(state) {
       hubPage = state.hubPage
@@ -279,7 +293,7 @@ function boot(win: Window & typeof globalThis, extraExclude: SyncExclude, wasOpe
     },
     disable(status) {
       void settled.then(async () => {
-        if (!tornDown && !(await loop.disable())) teardown()
+        if (!tornDown && !(await loop.disable(status))) teardown()
       })
       dispatch({ type: 'disabled', status })
     },
@@ -320,7 +334,7 @@ async function restoreThenReload(win: Window, extraExclude: SyncExclude): Promis
   try {
     const tries = await withStorageLock(win.navigator, 'exclusive', () =>
       finishPendingRestore(createMetaStore(win.indexedDB), {
-        write: (payload) => writePayload(win, payload, exclude),
+        write: (payload, isErase) => writePayload(win, payload, isErase ? createExcludeMatcher() : exclude),
         async checksum() {
           const { payload } = await collectSnapshot(win, createEncodeContext(SYNC_MAX_PAYLOAD_BYTES), exclude)
           return sha256Hex(serializePayload(payload))
@@ -342,6 +356,8 @@ async function restoreThenReload(win: Window, extraExclude: SyncExclude): Promis
 
 try {
   if (canRun(window)) {
+    // Whatever this tag decides holds for the page: a second one, perhaps without the list, must not start sync.
+    Object.defineProperty(window, BOOT_KEY, { value: true })
     // Read synchronously: document.currentScript is only set while this classic script runs.
     const extra = parseExcludeAttribute(document.currentScript?.getAttribute(SYNC_EXCLUDE_ATTRIBUTE) ?? null)
     const flag = readFlag(window)
