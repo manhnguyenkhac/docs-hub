@@ -50,6 +50,10 @@ async function openHub(page: Page, context: BrowserContext) {
   })
 }
 
+/** The one message of the catalog; an alert without text only waits for the next one. */
+const catalogAlert = (page: Page) =>
+  page.getByRole('region', { name: 'Danh mục' }).getByRole('alert').filter({ hasText: /\S/ })
+
 const controlled = (page: Page) => page.evaluate(() => navigator.serviceWorker.controller !== null)
 
 /** Waits until the service worker has stored the shell and controls the page. */
@@ -197,9 +201,7 @@ test('offline without a saved catalog says there is no network instead of asking
   await waitForServiceWorker(page)
   await hub.setOnline(false)
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'Danh mục' }).getByRole('alert')).toHaveText(
-    'Không có kết nối mạng. Kiểm tra mạng rồi thử lại.',
-  )
+  await expect(catalogAlert(page)).toHaveText('Không có kết nối mạng. Kiểm tra mạng rồi thử lại.')
   await expect(page).toHaveURL(/\/$/)
 })
 
@@ -215,7 +217,7 @@ test('signing out deletes the saved catalog', async ({ page, context }) => {
 
   await hub.setOnline(false)
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'Danh mục' }).getByRole('alert')).toBeVisible()
+  await expect(catalogAlert(page)).toBeVisible()
   await expect(page.getByText('Cài đặt máy chủ')).toHaveCount(0)
 })
 

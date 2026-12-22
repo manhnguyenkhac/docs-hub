@@ -8,6 +8,7 @@ Hướng dẫn này đưa code đã merge thành sản phẩm chạy được: h
 - **[ĐƯA LÊN MẠNG]**: sau bước này có thứ người ngoài truy cập được.
 - **[KHÔNG HOÀN TÁC ĐƯỢC]**: không có nút quay lại. Đọc hết bước rồi mới làm.
 - Lệnh chạy ở thư mục gốc của repo `docs-hub`, trừ khi có ghi khác.
+- Thay cả cụm `<...>`, kể cả hai dấu `<` `>`, bằng giá trị thật. `<bạn>` là tên thư mục của bạn trong `C:/Users`.
 - `npm run setup` là công cụ nhỏ của repo này. Nó hỏi trước khi gọi ra ngoài và hỏi lần nữa trước khi ghi. Nó không deploy, không chạy migration, không in secret. Gõ `npm run setup -- help` để xem các lệnh.
 
 **Phần nào chưa từng chạy thật.** Hướng dẫn này viết trước lần cài đặt đầu tiên. Code và công cụ mới được thử trên máy với GitHub và Cloudflare **giả lập**. Workflow deploy trang chưa chạy lần nào trên GitHub Actions. Chưa có bước nào từ giai đoạn 1 trở đi được chạy trên tài khoản thật. Những chỗ dễ khác thực tế nhất:
@@ -15,6 +16,7 @@ Hướng dẫn này đưa code đã merge thành sản phẩm chạy được: h
 - Tên nút và vị trí mục trên web GitHub, Cloudflare. Lấy từ tài liệu tháng 12/2026.
 - 1.3: cách công cụ nhận ra App đang để riêng tư. 4: cách nó nhận ra client secret sai, và việc đặt secret cho hub trước lần deploy đầu tiên.
 - 3.2: giá trị `fail_open` mà công cụ đọc có đúng là mục **Fail open / closed** trên màn hình không, và việc ghi secret hay deploy trang có làm đổi nó không. Vì vậy công cụ tự đọc lại sau mỗi lần ghi vào Pages, còn bảng ở 6.4 và cuối 6.5 bắt bạn đọc lại.
+- 6.4: token chỉ có quyền Pages: Edit có deploy được trang dùng D1 hay không. Nếu log của lượt chạy báo thiếu quyền D1, dừng lại và hỏi, đừng tự thêm quyền.
 - Toàn bộ giai đoạn 6 và hai phần cuối (secret bị lộ, quay lại bản hub trước).
 
 Nếu màn hình khác với mô tả, dừng lại và hỏi Claude Code, đừng đoán. Đây cũng là lý do giai đoạn 6 bắt đầu bằng một trang vô hại.
@@ -55,7 +57,7 @@ Nếu màn hình khác với mô tả, dừng lại và hỏi Claude Code, đừ
    ```
 
 3. Kiểm tra tài khoản GitHub: `gh auth status`. Tài khoản có dòng `Active account: true` phải là `<owner>`. Nếu không đúng: `gh auth switch`.
-4. Đăng nhập Cloudflare bằng công cụ dòng lệnh `wrangler`: `npx wrangler login`, rồi `npx wrangler whoami`. Ghi lại **Account ID** (`<account-id>`).
+4. Đăng nhập Cloudflare bằng công cụ dòng lệnh `wrangler`: `npx wrangler login`, rồi `npx wrangler whoami`. Ghi lại **Account ID** (`<account-id>`). Tài khoản Cloudflare này chỉ dùng cho docs-hub, đừng chạy Worker nào khác ở đó: code khác trong cùng tài khoản có thể chạm tới dữ liệu của hub.
 5. Mở dashboard Cloudflare → **Workers & Pages**, tìm **Your subdomain** ở cột bên phải. Phần trước `.workers.dev` là `<acct>`. Nếu chưa có thì tạo. Chốt tên này ngay bây giờ: đổi về sau làm hỏng đăng nhập và webhook.
 
 **Đúng thì thấy:** `whoami` in đúng email và Account ID của bạn. Địa chỉ hub sẽ là `https://docs-hub.<acct>.workers.dev`.
@@ -106,7 +108,7 @@ gh repo view <owner>/docs-hub-content --json visibility
    | Subscribe to events | Chỉ Push |
    | Where can this GitHub App be installed? | Only on this account |
 
-3. Bấm **Create GitHub App**. Ghi lại **App ID** (`<app-id>`) ở đầu trang.
+3. Bấm **Create GitHub App**. Ghi lại **App ID** (`<app-id>`) ở đầu trang. Về sau mở lại trang này bằng: GitHub → ảnh đại diện → **Settings** → **Developer settings** → **GitHub Apps** → **Edit**. Bên dưới gọi nó là *trang cài đặt App*.
 4. Tạo khoá riêng: mục **Private keys** → **Generate a private key** (giao diện mới: **Credentials** → **Key pairs** → **New key**). Trình duyệt tải về một file `.pem`. Để file này **ngoài** thư mục `docs-hub`, ví dụ `C:/Users/<bạn>/docs-hub-app.pem`. Không gửi file này cho ai, không mở nó trong khung chat với Claude Code.
 5. Cài App vào đúng hai repo: **Install App** → **Install** → **Only select repositories** → chọn `docs-hub-content` và `docs-hub-backup`.
 
@@ -157,7 +159,7 @@ git switch main && git pull --ff-only
 grep -n "database_id" apps/hub/wrangler.jsonc apps/gate/wrangler.toml
 ```
 
-**Đúng thì thấy:** hai file có cùng một mã, không còn dãy số 0.
+**Đúng thì thấy:** ở cả hai file, dòng gán `database_id` có cùng một mã, không còn dãy số 0. PR này sửa luôn các chú thích còn gọi mã đó là giá trị tạm.
 
 **Nếu sai:** đừng đi tiếp. Gate dùng mã sai sẽ báo lỗi 503 cho mọi trang.
 
@@ -234,7 +236,7 @@ Token này dùng cho hai việc: đọc lại Fail closed (ở đây, và mỗi 
 - Dừng giữa chừng: công cụ in đúng phần nào đã đặt, phần nào chưa. Sửa lỗi rồi chạy lại đúng lệnh đó. Secret đang được dùng thì được giữ nguyên.
 - Lỗi đăng nhập Cloudflare: `npx wrangler login` rồi chạy lại. Công cụ luôn dùng lần đăng nhập này để ghi secret; API token chỉ dùng để đọc Fail closed.
 - Fail closed báo `[LỖI]`: các giá trị đã ghi xong. Bật lại Fail closed như 3.2 rồi chạy lệnh `pages-fail-closed` ở 3.3.
-- Lỗi vì Worker `docs-hub` chưa tồn tại: làm giai đoạn 5 trước rồi quay lại đây. Hub chưa có secret sẽ từ chối mọi yêu cầu, nên không lộ gì.
+- Lỗi vì Worker `docs-hub` chưa tồn tại: làm 5.1 và 5.2, quay lại đây, rồi mới làm 5.3. Hub chưa có secret sẽ từ chối mọi yêu cầu, nên không lộ gì.
 - Công cụ nói một secret đang được dùng nhưng thiếu ở một nơi, và gợi ý `rotate`: đọc hậu quả nó in ra trước khi làm theo.
 - Lệnh `rotate` trước đó dừng giữa chừng: chạy lại chính lệnh `rotate` đó. Lệnh `secrets` không sửa được, vì Cloudflare chỉ cho xem tên secret, không cho xem giá trị.
 - Bạn đã xoá App cũ và tạo App mới: sau khi `secrets` xong, chạy thêm `rotate GITHUB_WEBHOOK_SECRET` (xem phần lộ secret), vì App mới chưa có webhook secret.
@@ -271,7 +273,7 @@ curl -s https://docs-hub.<acct>.workers.dev/api/health
 
 **Đúng thì thấy:** wrangler in địa chỉ hub và hai lịch chạy `*/15 * * * *` (cập nhật danh mục, dọn dữ liệu hết hạn) và `*/5 * * * *` (sao lưu). Lệnh cuối in `{"ok":true}`. Lần đầu có thể phải chờ vài phút.
 
-**Nếu sai:** wrangler hỏi đăng ký tên miền con workers.dev thì bạn bỏ sót bước 5 của giai đoạn 0. Nếu tên miền con khác với `<acct>` đã dùng, phải sửa các địa chỉ trong GitHub App rồi chạy lại giai đoạn 4.
+**Nếu sai:** wrangler hỏi `Would you like to continue?` vì Worker được tạo hoặc sửa qua API thì gõ `y`: đó là Worker trống mà giai đoạn 4 đã tạo để giữ secret. Chỉ trả lời như vậy ở lần deploy đầu tiên. Wrangler hỏi đăng ký tên miền con workers.dev thì bạn bỏ sót bước 5 của giai đoạn 0. Nếu tên miền con khác với `<acct>` đã dùng, phải sửa các địa chỉ trong GitHub App rồi chạy lại giai đoạn 4.
 
 ### 5.3 Đăng nhập lần đầu và kiểm tra webhook
 
@@ -288,8 +290,8 @@ curl -s https://docs-hub.<acct>.workers.dev/api/health
 | Hiện tượng | Nguyên nhân thường gặp |
 | --- | --- |
 | GitHub báo `redirect_uri` không khớp | Callback URL trong App sai. Sửa theo bảng ở 1.2 |
-| Hub báo chỉ dành cho chủ sở hữu | Trình duyệt đang đăng nhập tài khoản GitHub khác |
-| Lỗi `503` | Thiếu secret. Chạy lại giai đoạn 4 |
+| Hub báo "Tài khoản GitHub này không có quyền truy cập docs-hub." | Trình duyệt đang đăng nhập tài khoản GitHub khác |
+| Hub báo "Máy chủ chưa được cấu hình đăng nhập.", hoặc lỗi `503` | Thiếu secret. Chạy lại giai đoạn 4 |
 | Lỗi `1102` | Vượt giới hạn CPU của gói miễn phí. Thử lại. Nếu hay gặp thì ghi lại cho T3.7 |
 | Webhook trả `401` | Lần gửi `ping` này có thể còn mang chữ ký từ trước khi có secret. Xem lại lần gửi `push` đầu tiên ở giai đoạn 6.2. Nếu nó cũng `401` thì secret bị lệch: chạy `rotate GITHUB_WEBHOOK_SECRET` (xem phần lộ secret) |
 | Danh mục vẫn trống sau 30 phút | Chạy lại lệnh `check` ở 1.3 |
@@ -298,7 +300,7 @@ Xem lỗi của hub trong lúc nó xảy ra: `npx wrangler tail docs-hub`, dừn
 
 ### 5.4 Dọn file khoá
 
-**Ai làm:** Bạn. Khi 5.3 đã đạt, xoá file `.pem` và dọn Thùng rác. Hub đã có bản của nó.
+**Ai làm:** Bạn. **Chưa xoá ngay:** các lệnh `check` và `rotate GITHUB_WEBHOOK_SECRET` còn cần file này. Khi bảng ở 6.4 đã đạt và lần gửi `push` đầu tiên ở 6.2 có mã `200`, xoá file `.pem` và dọn Thùng rác. Hub đã có bản của nó.
 
 Lần sau cần file khoá thì tạo khoá mới trên GitHub, và làm đúng thứ tự:
 
@@ -334,13 +336,15 @@ git push origin gate-v0.1.0
 2. Merge PR thêm workflow `deploy-pages`.
 3. Thêm file `.docs-hub/gate-ref` có đúng một dòng `gate-v0.1.0`, rồi merge vào `main`.
 
-**Đúng thì thấy:** tab **Actions** có lượt `deploy-pages` với job bị bỏ qua (Skipped), hoặc không có lượt nào.
+**Đúng thì thấy:** tab **Actions** có lượt `deploy-pages` với job bị bỏ qua (Skipped), hoặc không có lượt nào. Trong trang cài đặt App → **Advanced** → **Recent Deliveries**, lần gửi `push` mới nhất có mã `200`.
+
+**Đừng bấm Re-run** ở lượt Skipped này về sau: khi đã có `PAGES_PROJECT`, chạy lại nó sẽ deploy mọi trang cùng lúc.
 
 ### 6.3 Đặt secret và biến cho GitHub Actions
 
 **Ai làm:** Bạn, vì có secret.
 
-1. Trên hub: **Cài đặt** → **Token API** → **Tạo token**, chỉ chọn quyền **Báo kết quả deploy**. Token chỉ hiện một lần.
+1. Trên **máy tính** (không phải điện thoại, để khỏi phải gửi token qua tin nhắn): mở hub, đăng nhập, vào **Cài đặt** → **Token API**. Đặt tên token, chỉ chọn quyền **Báo kết quả deploy**, bấm **Tạo token**. Token chỉ hiện một lần.
 2. Chạy từng lệnh. Lệnh `secret` hỏi giá trị rồi bạn dán vào:
 
    ```bash
@@ -360,16 +364,16 @@ git push origin gate-v0.1.0
 
 **Ai làm:** Bạn. **[ĐƯA LÊN MẠNG]** Dùng trang không có thông tin gì quan trọng, vì đây là lúc kiểm tra gate có chặn thật không.
 
-1. Trên hub: **Đăng trang**, địa chỉ `trang-thu`, nội dung dán `<h1>Trang thử</h1>`.
+1. Trên hub: **Đăng trang**, địa chỉ `trang-thu`, nội dung dán `<h1>Trang thử</h1>`. Các mục bắt buộc khác (**Tiêu đề**, **Loại trang**, **Dự án**) điền tuỳ ý.
 2. Theo dõi: `gh run list --repo <owner>/docs-hub-content --workflow deploy-pages.yml --limit 3`.
 3. Khi lượt chạy xong, kiểm tra **đủ** bảng này:
 
    | Kiểm tra | Phải thấy |
    | --- | --- |
-   | Trang trong hub | Trạng thái **Đã deploy** |
+   | Mục **Phiên bản** của trang trong hub | **Đang chạy** |
    | Bấm **Mở trang** trên hub | Chữ "Trang thử" |
    | Mở `https://trang-thu.<pages-host>` trong cửa sổ ẩn danh | Bị đưa về màn hình đăng nhập của hub, **không** thấy "Trang thử" |
-   | `curl -s https://trang-thu.<pages-host>/` | Không có chữ "Trang thử" |
+   | `curl -sS https://trang-thu.<pages-host>/` | In ra đúng `Chưa có quyền xem`. Không in gì, hoặc in một dòng lỗi của `curl`, thì **chưa đạt**: địa chỉ chưa chạy nên chưa kiểm tra được gì |
    | Mở địa chỉ riêng của bản deploy (dạng `https://<mã>.<pages-host>`, có trong log của lượt chạy) trong cửa sổ ẩn danh | Cũng **không** thấy "Trang thử" |
    | Chạy lại lệnh `pages-fail-closed` ở 3.3 | Vẫn `[ĐẠT]` cả hai môi trường |
 
@@ -400,7 +404,7 @@ Chạy lại lệnh liệt kê cho tới khi trang đó không còn bản nào, 
 | Lượt chạy lỗi ở bước Deploy | Token Cloudflare sai quyền, sai `CLOUDFLARE_ACCOUNT_ID`, hoặc sai tên project |
 | Trang báo `503` | Thiếu secret ở môi trường Preview, hoặc mã D1 trong tag sai. Sửa xong phải deploy lại trang, vì secret gắn với từng bản deploy |
 | Trang chạy nhưng hub không đổi trạng thái | `HUB_URL` hoặc `HUB_DEPLOY_TOKEN` sai. Xem bước "Report to the hub" trong log |
-| Mở từ hub báo vé không hợp lệ | Trang được deploy trước khi đổi secret: deploy lại trang. Nếu vẫn lỗi thì `GRANT_SECRET` bị lệch: chạy `rotate GRANT_SECRET COOKIE_SECRET` rồi deploy lại |
+| Mở từ hub mà trang báo "Chưa mở được trang" | Trang được deploy trước khi đổi secret: deploy lại trang. Nếu vẫn lỗi thì `GRANT_SECRET` bị lệch: chạy `rotate GRANT_SECRET COOKIE_SECRET` rồi deploy lại |
 
 ### 6.5 Deploy các trang còn lại
 
@@ -412,14 +416,15 @@ gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=all
 
 Muốn thận trọng hơn thì thay `all` bằng địa chỉ của từng trang.
 
-**Đúng thì thấy:** mọi trang có trạng thái **Đã deploy**. Trang mới luôn ở mức Riêng tư cho tới khi bạn đổi quyền. Mở **từng trang** trong cửa sổ ẩn danh: không trang nào hiện nội dung. Cuối cùng chạy lại lệnh `pages-fail-closed` ở 3.3. Giữ lại `trang-thu` để thử các lần cập nhật gate sau này.
+**Đúng thì thấy:** mục **Phiên bản** của mọi trang ghi **Đang chạy**. Trang mới luôn ở mức Riêng tư cho tới khi bạn đổi quyền. Mở **từng trang** trong cửa sổ ẩn danh: không trang nào hiện nội dung. Cuối cùng chạy lại lệnh `pages-fail-closed` ở 3.3. Giữ lại `trang-thu` để thử các lần cập nhật gate sau này.
 
 **Nếu sai:** trang nào hiện nội dung cho người lạ thì làm ngay ba việc ở 6.4. Trang nào deploy lỗi thì xem log của nó trong tab **Actions**, các trang khác không bị ảnh hưởng.
 
 ## Giai đoạn 7: Việc sau khi chạy
 
 - **Đo CPU (T3.7).** Làm **trước khi** dùng mức **Mật khẩu** cho trang thật: kiểm tra mật khẩu là thao tác nặng nhất của gate và chưa được đo trên máy chủ thật.
-- **Sao lưu (T5.4).** Sau 24 giờ, mở repo `docs-hub-backup`: phải có commit của hub. Không có thì chạy lại lệnh `check` ở 1.3, rồi xem log của hub (`npx wrangler tail docs-hub`) tìm dòng `Cron backup`.
+- **File đã bỏ (T3.7).** Đăng lại `trang-thu` với một file phụ, mở địa chỉ của file đó, rồi đăng lại lần nữa sau khi bỏ file. Khi bản mới đã chạy, địa chỉ file phụ phải báo "Không tìm thấy", kể cả trong trình duyệt vừa mở nó.
+- **Sao lưu (T5.4).** Sau 24 giờ, mở repo `docs-hub-backup`: phải có commit của hub. Không có thì mở dashboard → Worker `docs-hub` → **Logs**, tìm dòng `Cron backup` lúc khoảng 03:00: khi chưa có dữ liệu ứng dụng nào, hub chỉ chép một lần mỗi ngày vào giờ đó. `npx wrangler tail` chỉ hiện dòng mới, không xem lại được.
 - **Ghi lại** `<pages-project>`, `<acct>`, `<app-id>`, ngày tạo token vào `INVENTORY.md`.
 - **Đăng nhập khi chạy trên máy** (không bắt buộc): xem chú thích trong `apps/hub/.dev.vars.example`. Dùng giá trị ngẫu nhiên riêng cho máy, không dùng lại secret của bản thật.
 
@@ -442,7 +447,7 @@ Bookmark là dấu mốc thời gian của D1, dùng để quay lại khi migrat
 
 1. Tạo tag mới `gate-vX.Y.Z` và kiểm tra nó như 6.1.
 2. Tắt deploy: `gh variable delete PAGES_PROJECT --repo <owner>/docs-hub-content`.
-3. Sửa `.docs-hub/gate-ref` trong repo nội dung thành tag mới và merge. Chưa trang nào được deploy.
+3. Sửa `.docs-hub/gate-ref` trong repo nội dung thành tag mới và merge. Chưa trang nào được deploy. Đừng bấm **Re-run** ở lượt Skipped này về sau, vì lý do ở 6.2.
 4. Đặt lại biến: `gh variable set PAGES_PROJECT --repo <owner>/docs-hub-content --body <pages-project>`.
 5. Deploy riêng trang thử: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=trang-thu`.
 6. Kiểm tra đủ bảng ở 6.4 với `trang-thu`, kể cả dòng Fail closed.
@@ -472,7 +477,7 @@ Lộ nghĩa là giá trị đã xuất hiện ở nơi người khác có thể 
 | `BETTER_AUTH_SECRET` | `npm run setup -- rotate BETTER_AUTH_SECRET`, rồi các bước khẩn cấp A, B, C. Bạn phải đăng nhập lại trên mọi thiết bị. Người có secret này đã có thể vào hub với tư cách bạn |
 | `GITHUB_WEBHOOK_SECRET` | `npm run setup -- rotate GITHUB_WEBHOOK_SECRET --app-id <app-id> --key <file.pem>`. Cần file khoá, xem 5.4 |
 | Khoá riêng của App (file `.pem`) | Làm theo mục riêng bên dưới |
-| Client secret của App | Tạo cái mới, chạy lại giai đoạn 4 và dán nó, rồi **xoá cái cũ** trên GitHub |
+| Client secret của App | Tạo cái mới, chạy lại giai đoạn 4 và dán nó, rồi **xoá cái cũ** trên GitHub. Cần file khoá, xem 5.4 |
 | `CLOUDFLARE_API_TOKEN` | Nặng nhất. Làm theo mục riêng bên dưới |
 | Token API của hub (`dhp_…`) | Bước khẩn cấp B. Nếu token có quyền đăng trang, xem lại các commit gần đây của `docs-hub-content` |
 | Không rõ cái nào | Làm hết bảng, bắt đầu từ `CLOUDFLARE_API_TOKEN` |
@@ -482,7 +487,7 @@ Lộ nghĩa là giá trị đã xuất hiện ở nơi người khác có thể 
 1. Dashboard → **API Tokens** → **Roll** token đó. Token cũ hết hiệu lực ngay.
 2. Đặt token mới: `gh secret set CLOUDFLARE_API_TOKEN --repo <owner>/docs-hub-content`.
 3. `npm run setup -- rotate COOKIE_SECRET GRANT_SECRET PASSWORD_PEPPER --pages <pages-project> --account <account-id>`. Mọi mật khẩu trang phải đặt lại.
-4. Chạy lại lệnh `secrets` của giai đoạn 4 (để trống client secret là giữ cái cũ). `rotate` không đụng tới `HUB_URL`; chỉ `secrets` ghi lại nó.
+4. Chạy lại lệnh `secrets` của giai đoạn 4 (để trống client secret là giữ cái cũ). Cần file khoá, xem 5.4. `rotate` không đụng tới `HUB_URL`; chỉ `secrets` ghi lại nó.
 5. Dọn D1, chọn một trong hai cách:
    - Làm các bước khẩn cấp A, B, C, và đặt lại mật khẩu của mọi trang ở mức Mật khẩu.
    - Hoặc khôi phục D1 về một mốc **trước** khi token bị lộ (xem phần cuối), rồi làm các việc phải làm sau khi khôi phục.
@@ -531,6 +536,7 @@ curl -s https://docs-hub.<acct>.workers.dev/api/health
 
 **Cần biết:**
 
+- Lần deploy **đầu tiên** không có bản cũ để quay lại (bản trước nó là Worker trống của giai đoạn 4): sửa code rồi deploy lại.
 - Nếu wrangler cảnh báo secret đã thay đổi từ phiên bản đó, trả lời **không**. Bản cũ mang theo secret cũ: secret đã lộ có hiệu lực lại và hub lệch với các trang. Trường hợp này hãy sửa code rồi deploy bản mới.
 - Quay lại code **không** quay lại D1. Phần lớn migration chỉ thêm bảng hoặc cột nên code cũ vẫn chạy.
 - Chỉ khi dữ liệu D1 bị hỏng mới khôi phục D1. **[KHÔNG HOÀN TÁC ĐƯỢC]** một cách dễ dàng: lệnh ghi đè **toàn bộ** D1, mất mọi thay đổi sau mốc đó (quyền truy cập, mật khẩu, link chia sẻ, dữ liệu đồng bộ). Gói miễn phí giữ 7 ngày. Ghi lại bookmark mà lệnh in ra, nó là đường quay lại duy nhất.
@@ -538,6 +544,12 @@ curl -s https://docs-hub.<acct>.workers.dev/api/health
   ```bash
   cd apps/hub
   npx wrangler d1 time-travel restore docs-hub-db --bookmark <bookmark>
+  ```
+
+  Không có bookmark thì dùng một thời điểm trong 7 ngày gần nhất, viết kèm múi giờ:
+
+  ```bash
+  npx wrangler d1 time-travel restore docs-hub-db --timestamp 2026-12-20T08:00:00+07:00
   ```
 
 - Sau khi khôi phục D1, làm ngay:
