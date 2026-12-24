@@ -779,7 +779,7 @@ test('type and status share a row, and get a row each when the text is twice as 
   await mockApi(page)
   await page.goto('/pages/cai-dat')
   await editButton(page).click()
-  const type = page.getByLabel('Loại')
+  const type = page.getByLabel('Loại trang')
   const status = page.getByLabel('Trạng thái')
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 700 })
