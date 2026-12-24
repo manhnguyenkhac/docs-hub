@@ -319,6 +319,23 @@ async function makeNarrow(page: Page): Promise<() => Promise<boolean>> {
   return () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
 }
 
+test('the filters share one row, and get a row each when the text is twice as large', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  const boxes = async () =>
+    Promise.all(['Loại', 'Trạng thái', 'Dự án'].map((name) => page.getByLabel(name, { exact: true }).boundingBox()))
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 700 })
+    expect(new Set((await boxes()).map((box) => box?.y)).size).toBe(1)
+  }
+  const fits = await makeNarrow(page)
+  const large = await boxes()
+  expect(new Set(large.map((box) => box?.y)).size).toBe(3)
+  // Side by side each had room for one letter.
+  for (const box of large) expect(box?.width).toBeGreaterThan(200)
+  expect(await fits()).toBe(true)
+})
+
 test('a saved catalog says why it shows and offers to try again', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')

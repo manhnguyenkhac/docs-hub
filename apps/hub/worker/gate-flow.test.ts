@@ -1,7 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { createDb, pageAccess, pages, rateLimits, shareLinks, usedGrants, user } from '@docs-hub/db'
-import type { PageAccess, PasswordCreated, ShareLinkCreated } from '@docs-hub/shared'
+import { accessLog, createDb, pageAccess, pages, rateLimits, shareLinks, usedGrants, user } from '@docs-hub/db'
+import type { AccessLogResponse, PageAccess, PasswordCreated, ShareLinkCreated } from '@docs-hub/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createGate } from '../../gate/src/server/gate.ts'
 import { CookieJar } from './test/auth-flow.ts'
@@ -83,6 +83,7 @@ beforeEach(async () => {
     db.delete(shareLinks),
     db.delete(usedGrants),
     db.delete(rateLimits),
+    db.delete(accessLog),
   ])
   await seedPage(db, SLUG)
   owner = await signInOwner()
@@ -129,6 +130,22 @@ describe('the owner and a private page', () => {
 
 describe('a password set in the hub', () => {
   const enter = (password: string, jar: CookieJar) => visit('/__hub/login', jar, { password, to: '/' })
+
+  it('shows in the log as the form, a wrong password and the visit that follows', async () => {
+    const { password } = await change<PasswordCreated>(owner, 'POST', '/access/password', {})
+    const reader = new CookieJar()
+    await visit('/bai/1.html?k=bi-mat', reader)
+    await enter('sai-mat-khau-1', reader)
+    await enter(password, reader)
+    await visit('/', reader)
+    const log = await callHub(`/api/access-log?slug=${SLUG}`, { jar: owner })
+    const { entries } = await log.json<AccessLogResponse>()
+    expect(entries.map(({ kind, path }) => `${kind} ${path}`)).toEqual([
+      'password /',
+      'denied /__hub/login',
+      'denied /bai/1.html',
+    ])
+  })
 
   it('opens the page until it changes; then the old password and the old cookie are refused', async () => {
     const { password } = await change<PasswordCreated>(owner, 'POST', '/access/password', {})

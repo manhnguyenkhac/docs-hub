@@ -230,12 +230,15 @@ describe('a late report of an older deploy', () => {
   })
 })
 
-it('keeps a version the hub published when HEAD moved on before the webhook', async () => {
-  const { commit, tree } = await push('v1')
-  await db.insert(pageVersions).values({ slug: 'cai-dat', commitSha: commit, treeSha: tree, source: 'hub' })
-  await pushOtherPage()
-  await reconcile()
-  expect(await versions()).toHaveLength(1)
-  await report({ commit, tree }, 'live')
-  expect(await current()).toMatchObject({ source: 'hub', deployStatus: 'live' })
-})
+it.each(['hub', 'app-build'] as const)(
+  'keeps a version the hub published (%s) when HEAD moved on before the webhook',
+  async (source) => {
+    const { commit, tree } = await push('v1')
+    await db.insert(pageVersions).values({ slug: 'cai-dat', commitSha: commit, treeSha: tree, source })
+    await pushOtherPage()
+    await reconcile()
+    expect(await versions()).toHaveLength(1)
+    await report({ commit, tree }, 'live')
+    expect(await current()).toMatchObject({ source, deployStatus: 'live' })
+  },
+)

@@ -391,7 +391,7 @@
   - Mỗi bản một commit trên một nhánh của repo nội dung (lệnh từ chối chạy trên `main` hoặc khi có thay đổi chưa commit), nối **sau** HEAD: chỉ thay `site/` và `vercel/` của trang (`deployment.json`, `snapshot.json`, `page.json` giữ nguyên); ngày author và committer = ngày deploy; trailer `Vercel-Deployment`, `Deployed-At`, `Vercel-Source`. Bản trùng nội dung bản trước (redeploy) không tạo commit. Commit cuối (không có trailer, vì không phải một bản deploy) trả `site/` và `vercel/` về đúng bản đang chạy, và lệnh kiểm lại thư mục trang khớp với lúc bắt đầu.
   - Lưu nguyên byte: lệnh từ chối chạy nếu `.gitattributes` không đánh dấu `site/` và `vercel/` là `-text`, và gọi git với `core.autocrlf=false`. Không ghi `.gitignore`, `.gitattributes`, `.gitmodules` lấy từ bản deploy (chúng đổi cách `git add` ghi nhận); giá trị `source` từ API chỉ nhận một từ đơn giản. Git chạy không có `VERCEL_TOKEN` trong biến môi trường (hook của repo không thấy token); lỗi git chỉ nêu lệnh và mã thoát. Lỗi giữa chừng không tự hoàn tác: thông báo nêu đúng commit để `git reset --hard` về.
   - Chạy lại thì bỏ qua các bản đã có trailer trong lịch sử của trang. Bản Vercel tự build từ mã nguồn bị bỏ qua (file được phục vụ không có trong file tree).
-  - Chủ sở hữu merge PR của repo nội dung bằng **merge commit** (không squash) để giữ từng commit. Hub nạp `page_versions` nguồn `import` từ các trailer khi có D1 production.
+  - Chủ sở hữu merge PR của repo nội dung bằng **merge commit** (không squash) để giữ từng commit. Hub nạp `page_versions` nguồn `import` từ các trailer khi có D1 production. (Câu này: Thay thế bởi D-75.)
 - **Lý do:** không viết lại lịch sử `main` và không force-push (D-33); thứ tự hiển thị phiên bản trên hub theo `Deployed-At` nên vẫn đúng dù `git log` thô có ngày cũ nằm sau; SHA-1 theo `uid` xác nhận từng byte như ở T1.3.
 - **Đã loại:** viết lại `main` để các bản cũ nằm trước commit sao lưu (cần force-push, đổi SHA của mọi commit đã merge); lưu bản cũ thành thư mục riêng (`history/<ngày>/`) thay vì commit (mất diff và khôi phục theo tree của F4); nhập lịch sử Git của P7, P8 (đã có trong repo riêng, làm ở T6.5).
 
@@ -876,7 +876,7 @@
 
 ### D-74 · Trang khai dữ liệu không đồng bộ trong `page.json` (T5.6, 22/12/2026)
 
-- **Trạng thái:** chủ sở hữu duyệt trường mới ngày 22/12/2026. Chưa trang nào khai `syncExclude` cho tới khi xong "Thứ tự triển khai" ở dưới.
+- **Trạng thái:** chủ sở hữu duyệt trường mới ngày 22/12/2026. Chưa trang nào khai `syncExclude` cho tới khi xong "Thứ tự triển khai" ở dưới. **Thay thế một phần bởi D-80:** form đăng phiên bản mới tự hỏi trước khi xoá bản dữ liệu, và lần triển khai đầu không cần bước kiểm gate.
 - **Phạm vi:** chỉ P1, P5 và P7 có thể cần trường này. P3 thành trang chỉ đọc và P8 không cần đồng bộ (chủ quyết định 22/12/2026), nên cả hai không bật `sync`. Trang có mã PIN hay khoá riêng phải khai tên trước hoặc cùng lúc bật `sync: true`.
 - **Bối cảnh:** `sync.js` chép toàn bộ localStorage và IndexedDB của trang. Danh sách loại trừ mặc định chỉ biết các SDK đăng nhập phổ biến (D-45); trang có mã PIN hay khoá riêng phải tự khai. Snapshot nằm trong D1 và repo sao lưu dưới dạng chữ thường (D-65, D-66). Một `page.json` thiếu tên có thể đến từ tab cũ, CLI cũ, phiên bản cũ hay một lần `git push` quên: hub không phân biệt được quên với cố ý bỏ.
 - **Nguyên tắc:** không chắc thì dừng đồng bộ, không gửi. Trang vẫn chạy, dữ liệu ở lại máy.
@@ -927,3 +927,123 @@
   - Từ lúc đổi danh sách tới khi deploy xong, trang không đồng bộ. Deploy hỏng, hoặc trang có service worker riêng còn trả HTML cũ, thì đồng bộ tắt cho tới khi trang mới được tải. Tab đang mở không có thông báo.
 - **Thứ tự triển khai:** deploy hub → đợi một lượt cron (15 phút) để hub ghi hàng cho các trang đã bật `sync` → đưa gate mới tới mọi trang → kiểm từng trang có `sync: true` đã chạy gate mới (`docs/SETUP.md`, "Cập nhật về sau", bước 8) → mới khai `syncExclude` đầu tiên. Gate cũ không so danh sách: khai tên cho một trang còn chạy gate cũ thì hub xoá các bản dữ liệu, nhưng trang lại gửi phần vừa khai lên, và lần deploy đúng về sau không xoá nó nữa. Lỡ gặp thì sau khi deploy đúng, thêm một tên bất kỳ chưa dùng: hub xoá các bản dữ liệu thêm lần nữa. Hub không tự kiểm được bước này vì báo cáo deploy không có phiên bản gate.
 - **Theo dõi:** chưa thử với gate thật trên Cloudflare, một lượt deploy thật và repo sao lưu thật; chưa đo CPU trên production của webhook, của commit và của gate sau khi thêm phần này (T3.7). Repo nội dung còn cần schema mới và hướng dẫn trong `pages/README.md`.
+
+### D-75 · Hub đọc bản cũ lấy từ Vercel thẳng từ Git (T6.1, 22/12/2026)
+
+- **Bối cảnh:** D-46 đưa 12 bản cũ của P1 và 1 bản của P3 vào repo nội dung trên một nhánh mà commit cuối trả trang về đúng bản đang chạy, rồi merge. Hub liệt kê phiên bản bằng `GET /commits?path=pages/<slug>`. Như `git log -- <path>`, API này bỏ qua một nhánh khi thư mục ở commit merge giống hệt cha thứ nhất, nên trên `main` nó trả về 0 bản cũ. D-46 và PLAN định nạp các bản đó vào `page_versions`.
+- **Lựa chọn:** không nạp `page_versions`. Trong repo nội dung, thêm một commit có hai cha (`main` và đầu nhánh lịch sử cũ) và có thêm `pages/<slug>/VERSIONS.md`. Thư mục trang khác cả hai cha nên GitHub đi theo cả hai nhánh. PR đó phải merge bằng merge commit. Hub đã đọc nguồn và ngày deploy từ trailer của từng commit nên không phải sửa code.
+- **Lý do:** Git vẫn là nơi duy nhất giữ lịch sử; danh sách, so sánh, khôi phục, CLI và MCP dùng chung một nguồn; không phải ghi D1 production, không có bảng nào phải giữ khớp với Git.
+- **Đã loại:** nạp `page_versions` nguồn `import` rồi trộn vào danh sách (thêm code, thêm một lần ghi D1, và phân trang của GitHub không biết các hàng đó); gọi GitHub thêm một lần từ đầu nhánh cũ (hub phải biết trước SHA); viết lại `main` (D-33).
+- **Thay cho** câu cuối của mục "Lựa chọn" ở D-46 ("Hub nạp `page_versions` nguồn `import`…"). Trang không còn bản cũ nào trên Vercel (P2, P4, P5, P6) hoặc có lịch sử trong repo app (P7, P8) thì bản đầu tiên trên hub là commit sao lưu bản đang chạy (T1.3).
+
+### D-76 · Chuyển dữ liệu của app bằng file, không deploy trang trợ giúp (T6.2, 22/12/2026)
+
+- **Bối cảnh:** dữ liệu của P1 và P5 nằm trong localStorage của địa chỉ cũ. PLAN định deploy tạm một trang trợ giúp lên từng project Vercel cũ để đẩy dữ liệu sang hub. Cách đó đụng vào project đang chạy, cần đồng ý từng lần, cần một đường nhận dữ liệu ở hub, và service worker của P1 có thể giữ lại trang trợ giúp.
+- **Lựa chọn:** ở địa chỉ cũ, chủ chạy một đoạn mã chỉ đọc (Console trên máy tính, dấu trang trên điện thoại) để lưu dữ liệu ra file. Ở địa chỉ mới, P1 và P5 có mục **Dữ liệu** để nhập file đó, và để xuất về sau. Trang kiểm file bằng đúng các quy tắc nó dùng khi đọc dữ liệu của mình, chỉ hiện nội dung file dưới dạng chữ, hỏi trước khi thay và cho lưu dữ liệu đang có. Nhập là thay toàn bộ, không gộp. P3 xuất kết quả theo hướng dẫn riêng; P7 có sẵn xuất và nhập trong app.
+- **Lý do:** không deploy gì lên Vercel, không gửi dữ liệu qua mạng, không thêm đường ghi nào vào hub; nút xuất và nhập còn dùng được cho sao lưu tay về sau.
+- **Đã loại:** trang trợ giúp trên project cũ (như trên); gộp hai bộ dữ liệu (không biết bản nào đúng khi cùng một giao dịch khác nhau); đọc thẳng dữ liệu của địa chỉ cũ từ địa chỉ mới (trình duyệt không cho).
+- **Giới hạn:** app đã cài lên màn hình chính iPhone có kho dữ liệu riêng, tách khỏi Safari, và chưa có cách xuất nào đã thử được. Chưa thử đoạn mã trên điện thoại thật.
+
+### D-77 · Repo ứng dụng tự đăng bản build (T6.5, 22/12/2026)
+
+- **Bối cảnh:** P7 và P8 có bước build trong repo riêng. Mỗi bản mới phải tải lên bằng tay. Mã của ứng dụng và thư viện của nó chạy trong GitHub Actions nên không được thấy token của hub.
+- **Lựa chọn:**
+  - Reusable workflow `publish-app.yml` trong repo docs-hub, cộng một workflow mẫu ngắn mà repo ứng dụng chép về. Job `build` chạy mã ứng dụng và không có secret. Job `publish` có token nhưng không chạy mã ứng dụng, chỉ đọc artifact của cùng lần chạy.
+  - Workflow lấy mã docs-hub ở đúng commit của chính nó (`job.workflow_repository`, `job.workflow_sha`), nên chỉ có một chỗ ghim phiên bản: dòng `uses:` trong repo ứng dụng. Bước đầu từ chối tên nhánh, chỉ nhận tag `cli-vX.Y.Z` hoặc mã commit đủ 40 ký tự. Workflow mẫu dùng mã commit, tên tag chỉ là ghi chú, vì tag dời được.
+  - Chỉ nhận sự kiện `push` và `workflow_dispatch` trên nhánh mặc định. Chỉ kiểm tên nhánh là không đủ: `pull_request_target` và `workflow_run` cũng chạy với tên nhánh mặc định.
+  - Ngay trước khi đăng, một bước không có token của hub hỏi GitHub (`github.token`, `contents: read`) commit mới nhất của nhánh mặc định. Khác `$GITHUB_SHA` thì không đăng và cảnh báo. Hàng đợi chỉ xếp thứ tự, không chặn được "Re-run failed jobs" của một commit cũ.
+  - Lần chạy thử và lần đăng thật dùng hai nhóm `concurrency` khác nhau: GitHub chỉ giữ một lần chạy đang chờ trong mỗi nhóm, nên lần chạy thử có thể huỷ một lần đăng.
+  - Bản build có khoá riêng hoặc chuỗi giống token thì CLI dừng khi có `--app-commit` (mã `secrets_found`). `--allow-secrets` (input `allow-secrets`) bỏ việc dừng cho cả hai loại. `push` thường vẫn chỉ cảnh báo.
+  - Job có token không dùng cache của Actions: job build của ứng dụng ghi được vào cùng kho cache. Nó cài đúng CLI và `zod` (`npm ci --ignore-scripts --omit=dev --workspace @docs-hub/cli`).
+  - Hợp đồng `POST /api/publish/commit` thêm một trường tuỳ chọn `appCommit` (40 ký tự hex). Có trường này thì commit mang `Docs-Hub-Source: app-build` và `App-Commit: <sha>`, ghi chú luôn có mã ngắn. Trường chỉ chứa mã commit, không chứa tên nguồn, nên không khai được `hub` hay `import`. Phiên của chủ sở hữu gửi trường này thì bị 400.
+  - CLI: `push --app-commit <sha>` chỉ cập nhật trang đã có, và không in tiêu đề hay khách hàng của trang, vì nhật ký Actions của repo công khai ai cũng đọc được.
+- **Đánh đổi:** `pages:write` áp dụng cho mọi trang, nên token trong một repo ứng dụng ghi được mọi trang. Hub không kiểm chứng được `appCommit`. Bật `allow-secrets` cho một khoá API web thì khoá riêng lọt vào sau này cũng không bị chặn. Commit mới nhất có `[skip ci]` thì phải chạy tay.
+- **Đã loại:** composite action (chạy trong job của ứng dụng, token nằm cạnh mã ứng dụng); commit thẳng vào repo nội dung (cần token GitHub ghi được cả repo, bỏ qua mọi kiểm tra của hub); trường `source` tự do (giả được nguồn); thêm input `ref` cho phiên bản CLI (hai chỗ ghim có thể lệch nhau).
+- **Đề xuất, chưa làm:** token gắn với một trang. Cần migration: thêm cột `slug` (có thể null) vào `api_tokens`; token có `slug` chỉ dùng được các route của trang đó, `GET /api/pages` chỉ trả trang đó, và `GET /api/blobs/:sha` phải chặn hoặc kiểm blob thuộc trang. Lý do: hiện ai push được một nhánh bất kỳ vào repo ứng dụng đều lấy được token mở mọi trang.
+
+### D-78 · Xem nhật ký truy cập trên hub (T4.8, 22/12/2026)
+
+- **Bối cảnh:** gate ghi `access_log` từ T3.2 (D-64) nhưng hub chưa có chỗ đọc.
+- **Lựa chọn:**
+  - `GET /api/access-log`, chỉ phiên của chủ, không có trong `TOKEN_ROUTES`. Lọc theo `slug` và `kind` (cả bốn loại), 50 hàng mỗi lần, mới nhất trước.
+  - Phân trang theo khoá `(at, id)`, không dùng OFFSET: `next` là `<at>-<id>` của hàng cuối. Hai chỉ mục có sẵn `(at)` và `(slug, at)` đã kết thúc bằng rowid nên không cần migration và SQLite không phải sắp xếp.
+  - Lọc "Bị từ chối" chỉ tìm trong 14 ngày gần nhất, đúng thời hạn giữ hàng `denied`. Không có chỉ mục nào chứa `kind`, nên thiếu mốc này thì mỗi lần lọc phải đọc mọi lượt mở của 180 ngày.
+  - `ip_hash` không bao giờ nằm trong câu `SELECT`. Hub cũng **không trả nhãn phân biệt người xem**.
+  - Các con số trên màn hình (180 ngày, 14 ngày, 10 phút, 3 lượt mỗi phút) là hằng số ở `packages/shared/src/access-log.ts`. Cron dọn D1 dùng hai số đầu; một test so hai số sau với hằng số của gate.
+  - Màn hình nói rõ "Bị từ chối" gồm cả người vừa thấy form mật khẩu và chính chủ khi mở thẳng trang chưa qua hub: gate ghi `denied` cho các lượt đó, nên phần lớn hàng `denied` là bình thường.
+  - Đường dẫn được giải mã để đọc được tiếng Việt. Đường dẫn chứa ký tự ẩn hoặc ký tự đảo chiều chữ thì giữ dạng mã hoá, vì người lạ tự chọn được đường dẫn của lượt bị từ chối.
+- **Đã loại:**
+  - Nhãn "mạng A, mạng B" suy ra từ `ip_hash`: điện thoại đổi Wi-Fi và 4G thành hai nhãn, nhiều người sau một mạng thành một nhãn, nên dễ kết luận sai rằng link đã bị chuyển tiếp. Chủ cũng không có thao tác nào theo từng mạng.
+  - Chỉ mục có `kind`: thêm một lượt ghi cho mỗi hàng log vào ngân sách ghi của D-64 (và một lượt nữa lúc xoá).
+- **Giới hạn đã biết, không thêm migration:** không chỉ mục nào chứa `kind`. Lọc "Chủ sở hữu", "Mật khẩu" hay "Link chia sẻ" cho mọi trang phải đọc qua các hàng `denied`, tệ nhất khoảng 60.000 hàng sau hai tuần bị dò liên tục. Đo trên D1 local với 60.000 hàng `denied`: 60.030 hàng cho một lần đọc, tức khoảng 80 lần là hết 5 triệu lượt đọc của ngày, mà gate dùng chung hạn mức đó. Không lọc loại, hoặc lọc "Bị từ chối" lúc đó, chỉ đọc 51 hàng.
+  - Vì vậy danh sách **không tự đọc lại khi quay lại app** (`refetchOnWindowFocus: false`): mỗi lần đọc lại là đọc lại mọi phần đã tải. Nó đọc lại khi mở lại màn hình sau 30 giây hoặc khi có mạng trở lại. Không màn hình nào có sẵn nút tải lại lúc bình thường nên không thêm: app để mở qua đêm thì phải rời màn hình rồi vào lại, và chữ "Hôm nay" là theo lần đọc cuối (ngày bên cạnh vẫn đúng).
+- **Nhật ký trống không có nghĩa là không ai mở.** Màn hình nói rõ điều này, vì chủ sẽ dùng nó để đoán xem một link bị lộ đã có người dùng chưa. Không có hàng: trang công khai; script và công cụ tải không gửi như trình duyệt; file không phải HTML do người đã vào được mở; lượt thử mật khẩu khi form đang khoá (429); mật khẩu sai trong cùng phút mạng đó vừa bị từ chối; lượt bị từ chối vượt trần 3 hàng mỗi phút.
+
+### D-79 · Hub hiện địa chỉ của trang và thu gọn lịch sử dài (T3.5, T4.3, 22/12/2026)
+
+- **Bối cảnh:** đi hết sản phẩm trên bản dùng thử (22/12/2026) thấy mức Mật khẩu bảo gửi địa chỉ và mật khẩu cho người xem, nhưng hub không hiện địa chỉ ở đâu. Trang nhiều phiên bản đẩy "Đăng phiên bản mới" và "Sửa thông tin" xuống dưới cả danh sách: mỗi phiên bản cao khoảng 155 px.
+- **Lựa chọn:**
+  - Mức Mật khẩu và Công khai hiện địa chỉ, có sao chép và chia sẻ. Worker tính địa chỉ (`PageAccess.url`) từ slug, `entry` và `PAGES_HOST`, không lấy gì từ request; `null` khi gate chưa được cấu hình. Chỉ phiên của chủ nhận được.
+  - Không hiện ở Riêng tư (người khác mở sẽ bị đưa về trang đăng nhập) và Link chia sẻ (địa chỉ trần không mở được, mỗi link đã có địa chỉ riêng).
+  - Bộ nhớ tạm chỉ giữ một thứ: sao chép địa chỉ thì ô mật khẩu thôi báo "Đã sao chép", để mật khẩu chỉ hiện một lần không bị ẩn đi khi chưa lưu.
+  - Lịch sử bắt đầu với 5 bản mới nhất, xuống tới bản đang chạy. Bản đã hiện thì không bị giấu lại khi có bản mới hơn; hub nhớ theo từng trang tới khi tải lại.
+- **Đã loại:** đưa `PAGES_HOST` vào bản build của SPA (thêm một chỗ phải cấu hình và có thể lệch với Worker); chuyển "Đăng phiên bản mới" lên đầu màn hình ("Sửa thông tin" vẫn nằm dưới danh sách dài).
+
+### D-80 · Bật đồng bộ và khai dữ liệu không gửi lên hub ngay trong hub (T5.7, 22/12/2026)
+
+- **Bối cảnh:** D-74 có trường `syncExclude` và câu hỏi trước khi xoá bản dữ liệu, nhưng chỉ CLI và `git push` khai được tên, và công tắc đồng bộ trong hub bị khoá. Chủ dùng điện thoại nên cần làm được cả hai trong hub.
+- **Lựa chọn:**
+  - Công tắc và danh sách tên nằm trong một phần gập riêng ở form sửa thông tin, form trang mới và form phiên bản mới. Tiêu đề phần này luôn nói đang bật hay đang tắt, và phần tự mở khi lựa chọn khác với bản đã lưu: bản nháp giữ lại không được bật đồng bộ mà chủ không thấy.
+  - Đang bật đồng bộ thì tên đã lưu không có nút "Bỏ", vì hub giữ tên đó dù bản mới thiếu. Tắt đồng bộ thì bỏ được. Tắt, bỏ tên rồi bật lại trong cùng một lần sửa thì tên trở lại danh sách.
+  - Tên đang gõ mà chưa bấm "Thêm tên" thì không lưu được. Lưu lặng lẽ thì mã PIN mà chủ tưởng đã khai sẽ bị gửi đi.
+  - Tên có khoảng trắng ở hai đầu, dấu nháy bao quanh hoặc ký tự ẩn thì form hỏi lại, không tự sửa: D-74 coi chúng là một phần của tên, nhưng thường là do bàn phím điện thoại hoặc do chép từ câu trả lời của AI.
+  - **Form đăng phiên bản mới tự hỏi trước khi xoá bản dữ liệu** (thay một câu của D-74). Phiên bản đầu tiên có mã PIN là lúc cần khai tên nhất, còn chuyển sang form khác thì mất các file đã chọn. Nút lưu trữ vẫn chỉ sang form sửa thông tin.
+  - **Tắt đồng bộ luôn làm được**, kể cả khi trang có lỗi file. Hub chỉ kiểm luật `site/` khi bật. Tắt là việc phải làm gấp khi thấy dữ liệu bí mật đang được gửi đi.
+  - Tắt đồng bộ **không** dừng việc sao lưu bản dữ liệu mới nhất đang có trên hub: dữ liệu cuối cùng của trang vẫn nên có bản sao. Form nói rõ điều này, và chỉ cách để hub xoá các bản đang giữ: thêm tên vào danh sách.
+  - Tên mà `page.json` đánh mất được coi như mọi tên khác trong danh sách và được ghi lại ở mọi lần lưu.
+  - Danh sách đổi đồng thời ở máy khác được gộp theo từng tên, không báo xung đột.
+- **Lần triển khai đầu không cần bước kiểm gate của D-74:** chưa có tag `gate-v*` nào và chưa gate nào được deploy, nên gate đầu tiên đã biết so danh sách. Cần deploy cả hub và gate trước khi bật đồng bộ cho trang đầu tiên.
+- **Đã loại:** tự cắt khoảng trắng; ô văn bản nhiều dòng, mỗi dòng một tên (không gắn được lỗi và loại dữ liệu vào từng tên); đọc `GET /meta` ở màn hình trang (3 lượt gọi GitHub mỗi lần mở; hàng `sync:exclude:<slug>` là danh sách gate đang dùng).
+- **Chấp nhận:**
+  - Chỉ loại trừ được cả khoá localStorage hoặc cả cơ sở dữ liệu IndexedDB, không loại được một mục bên trong.
+  - Trang tạo lại qua hub ở một địa chỉ cũ bắt đầu với danh sách của chính nó (D-74) và nay bật được đồng bộ ngay. Thiết bị chọn "Giữ dữ liệu" khi đó gửi cả phần mà danh sách cũ từng giữ lại.
+  - Hub không biết file HTML là UTF-16 khi bật đồng bộ cho trang đã có: deploy dừng với lỗi rõ ràng, trang giữ bản cũ.
+
+### D-81 · Nạp dữ liệu của trang từ bản sao lưu (T5.8, 22/12/2026)
+
+- **Bối cảnh:** D-66 và D-68 sao lưu được dữ liệu, nhưng không có đường đưa bản sao trở lại khi hub đã mất nó. US7 cần cả hai chiều.
+- **Lựa chọn:**
+  - **Trình duyệt đọc file, hub chỉ nhận từng mảnh.** File là ZIP của hub, ZIP mà GitHub tạo từ repo `docs-hub-backup`, hoặc `manifest.json` cùng các file payload. Trình duyệt kiểm kích thước, CRC và SHA-256, đọc thử bằng chính bộ đọc của `sync.js`, bỏ phần trang khai là chỉ nằm trên thiết bị rồi mới gửi. Hub chỉ có 10 ms CPU một request (D-14), không giải nén hay đọc được 20 MB.
+  - **Hub gọi đúng đoạn mã nhận mảnh của gate** (`receiveChunk`), nên mọi giới hạn cũ giữ nguyên: 20 MB một bản, 60 MB một trang, 300 MB tất cả, hạn mức mảnh mỗi ngày, danh sách loại trừ, mốc đặt lại trang.
+  - Hub tự đặt mã thiết bị, thời điểm và lý do. Bản nạp mang giờ lúc nạp nên mọi thiết bị nhận nó như sau "Dùng lại" (D-70), và một thay đổi làm sau đó vẫn thắng. Mã thiết bị là một hằng số không trình duyệt nào có, vì giữ mã gốc thì chính thiết bị đó tưởng đây là bản nó vừa gửi.
+  - **Dữ liệu của khách hàng cũ:** phải đánh dấu một ô mới nạp được khi manifest ghi khách hàng khác, khi bản đó có từ trước lần đặt lại trang, hoặc khi manifest không ghi khách hàng nào. `manifest.json` vì vậy có thêm trường `customer`.
+  - Không nạp khi trang tắt đồng bộ, đã gỡ, không còn trong danh mục, hoặc hub chưa ghi được danh sách loại trừ.
+  - Chỉ phiên của chủ gọi được, không có scope nào cho token: bước lọc và lời cảnh báo khách hàng chỉ có ở trình duyệt.
+- **Đã loại:** một đường ghi thứ hai trong hub (hai bản của cùng một luật sẽ lệch nhau); cấm hẳn dữ liệu của khách hàng cũ (chủ có thể vừa sửa tên khách hàng và cần đúng dữ liệu đó).
+- **Chấp nhận:**
+  - Bản nạp thắng cả dữ liệu mới hơn còn trên một thiết bị chưa gửi. Dữ liệu đó vẫn được giữ thành một bản trong lịch sử. Khi hub chưa có bản nào của trang, hộp thoại nhắc mở trang trên thiết bị còn dữ liệu trước.
+  - Trang đã gần đầy 60 MB thì các bản cũ nhất bị xoá ngay từ mảnh đầu tiên, kể cả khi sau đó nạp không xong. Hộp thoại nói trước.
+  - File có hơn 20 bản của cùng một trang bị từ chối: bản sao lưu thật chỉ có một, còn file lạ có thể làm treo trình duyệt. SHA-256 chỉ chứng minh file không hỏng, không chứng minh file đến từ đâu, nên hộp thoại dặn chỉ dùng file do chính chủ tải về.
+  - Giờ sửa gốc chỉ còn trong bản sao lưu; danh sách của hub hiện giờ nạp.
+  - Mất cả D1 thì mốc đặt lại cũng mất, khi đó chỉ tên khách hàng trong manifest còn chặn được nhầm lẫn.
+  - Hub không tự kiểm nội dung của mảnh, giống như gate tin `sync.js`.
+- **CPU (24/12/2026):** đo trên máy local đang chậm khoảng 1,5 lần mức chuẩn của D-47: mảnh giữa 100 KB 9,9 ms, 250 KB 16 ms; mảnh vừa là đầu vừa là cuối 15,6 và 17,7 ms. Để tới mức đó, hub trả lời mảnh cuối không kèm danh sách (trình duyệt đọc riêng), và chỉ kiểm trang ở mảnh đầu và mảnh cuối. Mảnh lớn hơn 100 KB chỉ dùng khi dữ liệu trên khoảng 8 MB, và **có thể vượt 10 ms**. Khi Cloudflare cắt một request thì dữ liệu đang dùng không đổi, bấm lại là gửi tiếp.
+- **Theo dõi:** CPU của một mảnh phải đo trên production (T3.7) trước khi tin được với dữ liệu trên 8 MB.
+
+### D-82 · Giới hạn đo được với app nhiều ảnh, và báo khi dữ liệu không sao lưu được nữa (T5.5, 22/12/2026)
+
+- **Đo:** dữ liệu bịa theo đúng cách P7 lưu ảnh (IndexedDB, mỗi ảnh một data URL JPEG cạnh dài 1000 px, chất lượng 0,72, ở đây khoảng 115 KB mỗi ảnh), `sync.js` thật, Chromium với CPU chậm đi 4 lần, máy chủ giả trên cùng máy. Thời gian vì vậy chưa có phần mạng, và máy đang bận nên là số cao.
+
+| Ảnh | JPEG | Snapshot | Chunk | Đọc và mã hoá | Gửi | Lần khựng dài nhất | Khôi phục ở máy khác |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 25 | 2,9 MB | 3,8 MB | 16 | 1,0 s | 0,6 s | 0,4 s | 1,3 s |
+| 60 | 6,8 MB | 9,1 MB | 37 | 0,8 s | 1,5 s | 0,5 s | 2,0 s |
+| 125 | 14,3 MB | 19,0 MB | 77 | 1,4 s | 2,7 s | 0,8 s | 4,3 s |
+| 135 | 15,4 MB | vượt 20 MB | - | 0,7 s | không gửi | 0,3 s | - |
+
+- **Kết luận:** ảnh lưu dạng data URL phình thêm một phần ba, nên một trang chứa được khoảng **15 MB ảnh JPEG**. Giữ nguyên giới hạn 20 MB: nâng lên thì 60 MB của một trang không còn chứa được ba bản, và số chunk vượt con số mà gate và cron sao lưu được tính cho.
+- **Nhịp gửi:** `sync.js` đợi 15 giây cho mỗi chunk giữa hai lần gửi. Bản 19 MB vì vậy được gửi nhiều nhất khoảng 19 phút một lần, và 37 lần như thế dùng hết 2.900 chunk của ngày, chung cho mọi trang.
+- **CPU của gate** theo chunk chứ không theo cỡ snapshot: 9,4 ms cho chunk 250 KB (D-65, máy local). Con số trên production vẫn phải đo (T3.7).
+- **Báo cho chủ:** trước đây dữ liệu vượt 20 MB, hoặc có kiểu `sync.js` không mã hoá được, thì trang chỉ phát sự kiện `too-large` hay `failed`; chủ vẫn tưởng có bản sao lưu. Nay trang hiện thông báo một lần mỗi lượt mở, kèm link về hub. Chỉ chủ thấy, và không bao giờ che câu hỏi "Giữ hay xoá" sau khi trang bị đặt lại.
+- **Đã loại:** tự bỏ bớt ảnh khỏi snapshot (khôi phục ra dữ liệu thiếu mà không ai biết); nén snapshot (JPEG gần như không nén thêm được).
+- **Chưa kiểm:** điện thoại thật và mạng di động.

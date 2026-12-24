@@ -56,6 +56,12 @@ const NEWEST = version(V3, `publish(${SLUG}): Sửa cổng dịch vụ`, '2026-1
 const MIDDLE = version(V2, 'Thêm bước sao lưu', '2026-12-05T01:05:00.000Z')
 const OLDEST = version(V1, 'Bản nhập đầu tiên', '2026-11-20T10:00:00.000Z', { source: 'import', deployStatus: null })
 const VERSIONS = [NEWEST, MIDDLE, OLDEST]
+/** Nine versions before those. */
+const OLDER = Array.from({ length: 9 }, (_, index) =>
+  version(`${index}f`.repeat(20), `Bản cũ ${index}`, `2026-11-0${9 - index}T10:00:00.000Z`),
+)
+/** A history that the screen does not show at once: twelve versions, and one more to load. */
+const LONG_LISTS = [[...VERSIONS, ...OLDER], [version(V4, 'Bản đầu', '2026-10-01T10:00:00.000Z')]]
 
 type Files = Record<string, string | Buffer>
 /** What the mocked API answers; a test changes it while the screen is open. */
@@ -130,6 +136,7 @@ const restoreButton = (page: Page, index: number) =>
   rows(page)
     .nth(index)
     .getByRole('button', { name: /^Khôi phục/ })
+const moreButton = (page: Page) => history(page).getByRole('button', { name: 'Xem thêm phiên bản cũ' })
 
 const error409 = (code: string, more: object = {}) => ({
   status: 409,
@@ -182,6 +189,46 @@ test.describe('version list', () => {
     await history(page).getByRole('button', { name: 'Xem thêm phiên bản cũ' }).click()
     await expect(rows(page)).toHaveCount(3)
     await expect(history(page).getByRole('button', { name: /Xem thêm/ })).toHaveCount(0)
+  })
+
+  test('starts with the newest versions, so that what follows stays within reach', async ({ page }) => {
+    const api = await mockApi(page, { lists: LONG_LISTS })
+    await page.goto(`/pages/${SLUG}`)
+    await expect(rows(page)).toHaveCount(5)
+    // The version before the last one shown is known: comparing with it needs no other page.
+    await expect(compareLink(page, 4)).toHaveAttribute('href', new RegExp(`from=${OLDER[2]?.commit}`))
+    const requests = api.listRequests
+    await moreButton(page).click()
+    await expect(rows(page)).toHaveCount(12)
+    // These were loaded already: only the next press asks for more.
+    expect(api.listRequests).toBe(requests)
+    await moreButton(page).click()
+    await expect(rows(page)).toHaveCount(13)
+    expect(api.listRequests).toBe(requests + 1)
+    await expect(moreButton(page)).toHaveCount(0)
+  })
+
+  test('the keyboard goes on at the first version that was added', async ({ page }) => {
+    await mockApi(page, { lists: LONG_LISTS })
+    await page.goto(`/pages/${SLUG}`)
+    await moreButton(page).press('Enter')
+    await expect(compareLink(page, 5)).toBeFocused()
+    // Loaded from the hub, and without the button that asked for it.
+    await moreButton(page).press('Enter')
+    await expect(rows(page)).toHaveCount(13)
+    await expect(restoreButton(page, 12)).toBeFocused()
+  })
+
+  test('shows the older versions again after a look at one of them', async ({ page }) => {
+    const api = await mockApi(page, { lists: LONG_LISTS })
+    api.files = { [OLDER[5]?.commit ?? '']: { 'site/a.txt': 'một' }, [OLDER[4]?.commit ?? '']: { 'site/a.txt': 'hai' } }
+    await page.goto(`/pages/${SLUG}`)
+    await moreButton(page).click()
+    await compareLink(page, 7).click()
+    // Not the address alone: that changes before the list is gone.
+    await expect(diffOf(page, 'a.txt')).toBeVisible()
+    await page.goBack()
+    await expect(rows(page)).toHaveCount(12)
   })
 
   test('says that the version before a failed one is still running, and nothing it does not know', async ({ page }) => {
@@ -575,6 +622,8 @@ test.describe('restore', () => {
     await expect(confirm(page)).toContainText('Một phiên bản mới được tạo')
     await expect(confirm(page)).toContainText('gồm mọi file và cả thông tin mô tả')
     await expect(confirm(page)).not.toContainText(/deploy|page\.json|Hub/)
+    // This page is a runbook: it keeps no data.
+    await expect(confirm(page)).not.toContainText('Đồng bộ')
     await expect(confirm(page)).toContainText('vài phút')
     await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
 
@@ -597,6 +646,24 @@ test.describe('restore', () => {
     )
   })
 
+  test('keeps the version that was restored in sight, when it was the last one shown', async ({ page }) => {
+    const [listed = []] = LONG_LISTS
+    const api = await mockApi(page, { lists: [listed] })
+    await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
+      const restored = version(V4, 'restore', new Date().toISOString(), { source: 'hub', current: true })
+      api.lists = [[restored, ...listed.map((entry) => ({ ...entry, current: false }))]]
+      return route.fulfill({ json: { commit: V4 } })
+    })
+    await page.goto(`/pages/${SLUG}`)
+    await expect(rows(page)).toHaveCount(5)
+    await restoreButton(page, 4).click()
+    await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
+    await expect(confirm(page)).toBeHidden()
+    await expect(rows(page)).toHaveCount(6)
+    await expect(rows(page).nth(5)).toContainText('Bản cũ 1')
+    await expect(restoreButton(page, 5)).toBeFocused()
+  })
+
   test('leaves a page that was taken down as it is', async ({ page }) => {
     const api = await mockApi(page, {}, { ...ENTRY, visibility: 'gone' })
     await page.route(`**/api/pages/${SLUG}/restore`, (route) => {
@@ -614,6 +681,14 @@ test.describe('restore', () => {
     await expect(history(page).getByRole('status')).toHaveText(
       'Đã tạo phiên bản mới từ bản 05/12/2026 08:05. Trang vẫn ở trạng thái Đã gỡ.',
     )
+  })
+
+  test('says that the version of an app brings its own data sync setting', async ({ page }) => {
+    await mockApi(page, {}, { ...ENTRY, type: 'app' })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await expect(confirm(page)).toContainText('Đồng bộ dữ liệu cũng bật hoặc tắt theo bản này')
+    await expect(confirm(page)).toContainText('danh sách dữ liệu chỉ nằm trên thiết bị không mất tên nào')
   })
 
   test('asks what it means when the old version names another customer', async ({ page }) => {

@@ -33,6 +33,8 @@ export const shortSha = (commit: string) => commit.slice(0, 7)
 
 /** How the version came to be: what the hub did, or where it came from. */
 export function versionOrigin(slug: string, version: PageVersion): string {
+  // The hub writes these commits too, with the words of a publish.
+  if (version.source === 'app-build') return SOURCE_LABELS['app-build']
   const { action } = versionText(slug, version)
   return action ? HUB_ACTION_LABELS[action] : label(SOURCE_LABELS, version.source)
 }

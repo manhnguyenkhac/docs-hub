@@ -44,6 +44,7 @@ const link = (id: number, label: string, fields: Partial<Link> = {}): Link => ({
 interface Access {
   visibility: string
   hasPassword: boolean
+  url: string | null
   links: Link[]
 }
 
@@ -62,6 +63,7 @@ interface Hub {
 }
 
 const PASSWORD = 'abcd-efgh-2345'
+const PAGE_URL = 'https://cai-dat.pages.test/'
 const SHARE_URL = `https://cai-dat.pages.test/?k=${'A'.repeat(43)}`
 
 /** The answers of the access API, applied to `hub.access`. */
@@ -90,7 +92,10 @@ function change(hub: Hub, method: string, path: string, body: Record<string, unk
 }
 
 async function openPage(page: Page, access: Partial<Access> = {}): Promise<Hub> {
-  const hub: Hub = { access: { visibility: 'private', hasPassword: false, links: [], ...access }, calls: [] }
+  const hub: Hub = {
+    access: { visibility: 'private', hasPassword: false, url: PAGE_URL, links: [], ...access },
+    calls: [],
+  }
   const base = `/api/pages/${ENTRY.slug}`
   await page.route('**/api/**', (route) => route.fulfill({ status: 404, json: { error: { code: 'not_found' } } }))
   await page.route('**/api/me', (route) => route.fulfill({ json: { name: 'Chủ sở hữu', image: null } }))
@@ -224,6 +229,94 @@ test('makes a page public only after a confirmation', async ({ page }) => {
   await expect(dialog).toBeHidden()
   await expect(level(page)).toHaveText('Mức truy cập: Công khai')
   expect(hub.calls.map(([method, path]) => `${method} ${path}`)).toEqual(['PUT /access', 'PUT /access'])
+})
+
+const address = (page: Page) => section(page).getByText('Địa chỉ của trang')
+const copyAddress = (page: Page) => section(page).getByRole('button', { name: 'Sao chép địa chỉ' })
+const copied = (page: Page) => section(page).getByRole('status').filter({ hasText: 'Đã sao chép.' })
+const DELAY_TEXT = 'Thay đổi có hiệu lực trong khoảng 30 giây.'
+
+for (const [visibility, name] of [
+  ['password', 'Mật khẩu'],
+  ['public', 'Công khai'],
+]) {
+  test(`gives the address of the page at level ${name}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await openPage(page, { visibility, hasPassword: true })
+    await expect(section(page).getByText(PAGE_URL, { exact: true })).toBeVisible()
+    await expectTouchable(copyAddress(page))
+    await copyAddress(page).click()
+    await expect(copied(page)).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(PAGE_URL)
+    await expectNoSidewaysScroll(page)
+  })
+}
+
+test('shares the address and nothing else', async ({ page }) => {
+  await page.addInitScript(() => {
+    const shared: unknown[] = []
+    Object.assign(window, { shared })
+    navigator.share = async (data) => void shared.push(data)
+  })
+  await openPage(page, { visibility: 'public' })
+  await section(page).getByRole('button', { name: 'Chia sẻ địa chỉ' }).click()
+  expect(await page.evaluate(() => (window as unknown as { shared: unknown[] }).shared)).toEqual([{ url: PAGE_URL }])
+})
+
+test('gives no address when the hub does not know it, or when it opens for the owner only', async ({ page }) => {
+  const hub = await openPage(page, { visibility: 'public', url: null })
+  await expect(section(page).getByText('Đổi mức truy cập')).toBeVisible()
+  await expect(address(page)).toHaveCount(0)
+
+  hub.access.url = PAGE_URL
+  await page.reload()
+  await expect(address(page)).toBeVisible()
+  // A private page opens after the hub's sign-in, and a share link carries its own address.
+  for (const name of ['Riêng tư', 'Link chia sẻ']) {
+    await chooseLevel(page, name)
+    await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+    await expect(level(page)).toHaveText(`Mức truy cập: ${name}`)
+    await expect(address(page)).toHaveCount(0)
+  }
+})
+
+test('says next to the address that a change takes a moment', async ({ page }) => {
+  await openPage(page, { visibility: 'private' })
+  await expect(section(page).getByText(DELAY_TEXT)).toBeHidden()
+  await chooseLevel(page, 'Công khai')
+  await section(page).getByRole('button', { name: 'Áp dụng' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Để công khai' }).click()
+  await expect(address(page)).toBeVisible()
+  await expect(section(page).getByText(DELAY_TEXT).filter({ visible: true })).toHaveCount(1)
+  // The open form says it already.
+  await section(page).getByText('Đổi mức truy cập').click()
+  await expect(section(page).getByText(DELAY_TEXT).filter({ visible: true })).toHaveCount(1)
+
+  // The first password changes the level as well.
+  await section(page).getByRole('radio', { name: 'Mật khẩu' }).check()
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  await expect(level(page)).toHaveText('Mức truy cập: Mật khẩu')
+  await expect(section(page).getByText(DELAY_TEXT).filter({ visible: true })).toHaveCount(1)
+})
+
+test('does not say that a password is copied once the address took its place', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openPage(page, { visibility: 'password', hasPassword: true })
+  await section(page).getByRole('button', { name: 'Tạo mật khẩu ngẫu nhiên' }).click()
+  const secret = section(page).getByRole('group', { name: 'Mật khẩu của trang' })
+  const copySecret = secret.getByRole('button', { name: 'Sao chép' })
+  await copySecret.click()
+  await expect(secret.getByRole('status')).toHaveText('Đã sao chép.')
+
+  await copyAddress(page).click()
+  await expect(secret.getByRole('status')).toBeEmpty()
+  await expect(copied(page)).toHaveCount(1)
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(PAGE_URL)
+
+  await copySecret.click()
+  await expect(secret.getByRole('status')).toHaveText('Đã sao chép.')
+  await expect(copied(page)).toHaveCount(1)
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(PASSWORD)
 })
 
 test('generates a password, shows it once and copies it', async ({ page, context }) => {

@@ -69,6 +69,17 @@ node C:/duong-dan/docs-hub/tools/cli/bin/docs-hub.js push ./dist --slug demo
 - `.git` ở thư mục con, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX` được bỏ qua và có thông báo.
 - File đổi nội dung giữa lúc kiểm tra và lúc gửi thì lệnh dừng: thứ được gửi đúng là thứ đã kiểm tra.
 
+## Đăng từ repo ứng dụng
+
+`push --app-commit <commit>` dành cho bản build mà một repo ứng dụng tự đăng, với `<commit>` là mã đủ 40 ký tự của commit đã build:
+
+- Hub ghi nguồn của phiên bản là repo ứng dụng, kèm mã ngắn của commit trong ghi chú.
+- Chỉ cập nhật trang đã có. Lần đầu, chủ sở hữu đăng trang trên hub.
+- Dừng khi có file chứa khoá riêng hoặc chuỗi giống token, vì không ai đọc cảnh báo của một lần chạy tự động. `--allow-secrets` cho đăng, ví dụ khi đó là khoá API web vốn công khai. `push` không có `--app-commit` vẫn chỉ cảnh báo.
+- Thông báo không nêu tiêu đề và khách hàng của trang, vì nhật ký GitHub Actions của repo công khai ai cũng đọc được. Kết quả `--json` vẫn có đủ thông tin trang.
+
+Workflow mẫu và cách cài đặt: [docs/APP-REPO.md](../../docs/APP-REPO.md).
+
 ## Cách `restore` hoạt động
 
 - File và `page.json` của bản cũ trở thành phiên bản mới nhất; bản hiện tại vẫn nằm trong lịch sử. File mà bản cũ không có sẽ bị bỏ khỏi trang.

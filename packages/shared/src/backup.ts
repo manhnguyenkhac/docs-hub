@@ -77,6 +77,11 @@ export interface SnapshotManifest {
   payloadVersion: number | null
   /** The files that joined in this order are the payload. */
   files: string[]
+  /**
+   * Customer of the page at that time, null for none: bringing the data back asks when it is another one now. Left out
+   * when the page was not in the catalog, and in backups from before this field.
+   */
+  customer?: string | null
 }
 
 export function snapshotManifest(
@@ -84,9 +89,11 @@ export function snapshotManifest(
   snapshot: Pick<BackupSnapshot, 'id' | 'createdAt' | 'size' | 'checksum' | 'deviceId'>,
   payloadVersion: number | null,
   files: string[],
+  customer?: string | null,
 ): SnapshotManifest {
   const { id, createdAt, size, checksum, deviceId } = snapshot
-  return { slug, id, createdAt: createdAt ?? NEVER_EDITED, size, checksum, deviceId, payloadVersion, files }
+  const manifest = { slug, id, createdAt: createdAt ?? NEVER_EDITED, size, checksum, deviceId, payloadVersion, files }
+  return customer === undefined ? manifest : { ...manifest, customer }
 }
 
 /** Reads `v` from the start of a payload, which is too large to parse here. */

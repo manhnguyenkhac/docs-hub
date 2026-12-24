@@ -102,6 +102,8 @@ const PROGRESS_TTL_MS = 3 * 24 * 60 * 60 * 1000
 export interface BackupJob {
   slug: string
   snapshot: Omit<BackupSnapshot, 'backedUpAt'>
+  /** SnapshotManifest.customer: a page that changes hands loses its snapshots, so they are this customer's. */
+  customer: string | null | undefined
   progress: BackupProgress
 }
 
@@ -116,15 +118,15 @@ export async function nextBackupJob(db: Db, now: number): Promise<BackupJob | nu
   const row = await db.$client
     .prepare(
       `WITH progress AS (SELECT value, ${json('value')} ->> '$.snapshotId' AS snapshot_id FROM kv_cache WHERE key = ?1)
-        SELECT s.*, g.value AS progress
-        FROM sync_snapshots s LEFT JOIN progress g ON g.snapshot_id = s.id
+        SELECT s.*, g.value AS progress, p.slug IS NOT NULL AS known, p.customer
+        FROM sync_snapshots s LEFT JOIN progress g ON g.snapshot_id = s.id LEFT JOIN pages p ON p.slug = s.slug
         WHERE s.backed_up_at IS NULL AND (g.snapshot_id IS NOT NULL
             OR (${IS_LATEST} AND coalesce(${pageTime('begunAt')}, 0) <= ?2))
           AND s.chunk_count = (SELECT count(*) FROM sync_chunks WHERE snapshot_id = s.id)
         ORDER BY g.snapshot_id IS NULL, ${pageTime('begunAt')}, s.completed_at LIMIT 1`,
     )
     .bind(BACKUP_PROGRESS_KEY, now - BACKUP_INTERVAL_MS)
-    .first<SnapshotRow & { progress: string | null }>()
+    .first<SnapshotRow & { progress: string | null; known: number; customer: string | null }>()
   if (!row) return null
   const saved = row.progress === null ? null : ProgressSchema.safeParse(JSON.parse(row.progress))
   if (saved?.success === false) {
@@ -133,7 +135,7 @@ export async function nextBackupJob(db: Db, now: number): Promise<BackupJob | nu
     throw new Error('Unreadable backup progress')
   }
   const progress = saved?.data ?? { snapshotId: row.id, payloadVersion: null, blobs: [], tries: 0 }
-  return { slug: row.slug, snapshot: toSnapshot(row), progress }
+  return { slug: row.slug, snapshot: toSnapshot(row), customer: row.known ? row.customer : undefined, progress }
 }
 
 /**

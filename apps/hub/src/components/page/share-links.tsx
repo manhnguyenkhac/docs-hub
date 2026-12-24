@@ -54,7 +54,7 @@ export function ShareLinks({ access }: { access: PageAccess }) {
     <div
       ref={card}
       tabIndex={-1}
-      className="rounded-2xl border border-border bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+      className="rounded-2xl border border-border bg-card p-4 focus-visible:outline-2 focus-visible:outline-foreground"
     >
       <h3 className="font-semibold text-base">Link chia sẻ</h3>
       {!enabled && (

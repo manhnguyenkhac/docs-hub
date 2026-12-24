@@ -27,6 +27,11 @@ it('names a version and says where it came from', () => {
   ])
   const pushed = { ...version('b', ''), source: 'push' } as const
   expect([versionName('thu', pushed), versionOrigin('thu', pushed)]).toEqual(['bbbbbbb', 'Push từ máy tính'])
+  const built = { ...version('c', 'publish(thu): Build từ commit 1a2b3c4'), source: 'app-build' } as const
+  expect([versionName('thu', built), versionOrigin('thu', built)]).toEqual([
+    'Build từ commit 1a2b3c4',
+    'Build từ repo ứng dụng',
+  ])
 })
 
 it('versionOptions tells apart the versions that would read the same', () => {

@@ -1098,15 +1098,14 @@ test('keeps typed text across a reload, but not the pasted page', async ({ page 
   await expect(page.getByText('Đã giữ lại thông tin')).toBeHidden()
 })
 
-test('cannot turn on data sync for a new page, and says why', async ({ page }) => {
+test('explains data sync for a new page in the words of the owner', async ({ page }) => {
   await mockApi(page)
   await page.goto('/publish')
-  await page.getByText('Nâng cao: file mở đầu tiên').click()
+  await page.getByText('Đồng bộ dữ liệu giữa các thiết bị').click()
   const sync = page.getByLabel('Đồng bộ dữ liệu trình duyệt')
-  await expect(sync).toBeDisabled()
-  await expect(sync).toHaveAccessibleDescription(
-    /^Chưa bật được từ hub: hub chưa có cách chọn những dữ liệu không được đồng bộ\./,
-  )
+  await expect(sync).toBeEnabled()
+  await expect(sync).toHaveAccessibleDescription(/^Dành cho trang có lưu dữ liệu bạn nhập:/)
+  await sync.check()
   // Task numbers mean nothing to the owner.
   await expect(page.getByRole('main')).not.toContainText(/T\d\.\d/)
 })

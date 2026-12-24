@@ -1,7 +1,7 @@
 // Deploy-time injection of the data sync script into page HTML (docs/ARCHITECTURE.md §4.3, D-14, D-21, D-42).
 // Works on raw bytes only: page bytes are kept exactly (D-40), whatever their encoding, and a scan of the
 // document prologue is enough to find where <head> starts, so no HTML parser is needed.
-import { type PageMeta, SYNC_SCRIPT_FILE, syncExcludeAttribute } from '@docs-hub/shared'
+import { isUnsupportedEncoding, type PageMeta, SYNC_SCRIPT_FILE, syncExcludeAttribute } from '@docs-hub/shared'
 
 /** The script tag for a page, with `syncExclude` of its page.json; ASCII whatever that contains. */
 export const syncScriptTag = (exclude?: PageMeta['syncExclude']) =>
@@ -92,20 +92,6 @@ function insertionPoint(bytes: Buffer): number {
       return i
     }
   }
-}
-
-/** Bytes needed by isUnsupportedEncoding: callers may pass only this prefix of a file. */
-export const ENCODING_PREFIX_LENGTH = 4
-
-/** True for a UTF-16/UTF-32 file (a UTF-16 BOM, or a NUL in the first 4 bytes). */
-export function isUnsupportedEncoding(prefix: Uint8Array): boolean {
-  const first = prefix[0]
-  const second = prefix[1]
-  return (
-    (first === 0xff && second === 0xfe) ||
-    (first === 0xfe && second === 0xff) ||
-    prefix.subarray(0, ENCODING_PREFIX_LENGTH).includes(0x00)
-  )
 }
 
 /**

@@ -85,6 +85,23 @@ export function checkSiteFiles(
   return problems
 }
 
+/** Bytes needed by isUnsupportedEncoding: callers may pass only this prefix of a file. */
+export const ENCODING_PREFIX_LENGTH = 4
+
+/**
+ * True for a UTF-16/UTF-32 file (a UTF-16 BOM, or a NUL in the first 4 bytes). The ASCII tag of sync.js does not fit into
+ * such an HTML file, so prepare-site refuses it on a page with `sync: true`.
+ */
+export function isUnsupportedEncoding(prefix: Uint8Array): boolean {
+  const first = prefix[0]
+  const second = prefix[1]
+  return (
+    (first === 0xff && second === 0xfe) ||
+    (first === 0xfe && second === 0xff) ||
+    prefix.subarray(0, ENCODING_PREFIX_LENGTH).includes(0x00)
+  )
+}
+
 /** The problem in Vietnamese, for the publish screen and the CLI. */
 export function siteProblemMessage(problem: SiteProblem): string {
   const path = problem.path ?? ''

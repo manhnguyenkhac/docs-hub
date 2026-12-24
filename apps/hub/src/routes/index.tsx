@@ -109,7 +109,8 @@ function CatalogScreen() {
       <CatalogHeader />
       <search className="mt-4 block">
         <SearchBox value={query} onChange={setQuery} />
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        {/* Side by side at the usual text size, one below the other when larger text leaves no room for their values. */}
+        <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,5.5rem),1fr))] gap-2">
           <FilterSelect
             label="Loại"
             value={search.type}
@@ -334,7 +335,7 @@ function FilterSelect({
         id={id}
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value || undefined)}
-        className="h-11 w-full min-w-0 truncate rounded-xl border border-border bg-input/30 px-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
+        className="h-11 w-full min-w-0 truncate rounded-xl border border-border bg-input/30 px-2 text-sm focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
       >
         <option value="">{allLabel}</option>
         {options.map(([optionValue, optionLabel]) => (

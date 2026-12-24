@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import { type BackupProgress, backupFileName, buildBackup, INCOMPLETE_FILE } from './api-backup'
 
-const CATALOG = { pages: [{ slug: 'so-tay', title: 'Sổ tay' }] }
+const CATALOG = { pages: [{ slug: 'so-tay', title: 'Sổ tay', customer: 'Khách A' }] }
 const ACCESS = { pages: [{ slug: 'so-tay', visibility: 'private' as const, hasPassword: false, links: [] }] }
 const utf8 = (text: string) => new TextEncoder().encode(text)
 const signal = new AbortController().signal
@@ -82,7 +82,10 @@ describe('buildBackup', () => {
       deviceId: 'may-tinh',
       payloadVersion: 1,
       files: ['payload.json'],
+      customer: 'Khách A',
     })
+    // Not in the catalog: nobody knows whose it was.
+    expect(JSON.parse(files['snapshots/cai-dat/manifest.json'] ?? '')).not.toHaveProperty('customer')
     expect(JSON.parse(files['access.json'] ?? '')).toEqual(ACCESS)
     expect(JSON.parse(files['catalog.json'] ?? '')).toEqual(CATALOG.pages)
     const bytesTotal = first.snapshot.size + second.snapshot.size

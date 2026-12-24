@@ -2,7 +2,7 @@ import { notifyManager } from '@tanstack/react-query'
 import { useCallback, useEffect, useState } from 'react'
 
 /** Whether the focus is nowhere the owner can see: on <body>, or on an element that is gone or hidden. */
-function focusLost(): boolean {
+export function focusLost(): boolean {
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || active === document.body) return true
   // A browser without checkVisibility cannot tell: the focus then stays where it is.

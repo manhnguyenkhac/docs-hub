@@ -1,0 +1,117 @@
+name: publish-app
+
+# Reusable workflow (T6.5): publishes the build of an app that lives in its own repository to a page of the hub.
+# tools/cli/app-repo/publish-page.yml is the workflow an app repo copies to call this one; docs/APP-REPO.md is the guide.
+#
+# The job that gets the hub token runs no code of the app: the build arrives as an artifact and is only read. It uses no
+# cache either, because the app's own jobs could have written one. The commands are those of the release the caller names.
+
+on:
+  workflow_call:
+    inputs:
+      slug:
+        description: Slug of the page; the page must exist on the hub
+        type: string
+        required: true
+      hub-url:
+        description: Address of the hub, https://…
+        type: string
+        required: true
+      artifact:
+        description: Name of the artifact of this run that holds the files of the page
+        type: string
+        default: page
+      dry-run:
+        description: Only check and compare, publish nothing
+        type: boolean
+        default: false
+      allow-secrets:
+        description: Publish also when a file seems to hold a private key or a token, such as a web API key meant to be public
+        type: boolean
+        default: false
+    secrets:
+      hub-token:
+        description: API token of the hub with the scope pages:write
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    concurrency:
+      # A run that waits gives way to a newer one: a dry run must not take the place of a publish.
+      group: docs-hub-${{ inputs.dry-run && 'dry-run' || 'publish' }}-${{ inputs.slug }}
+      # A publish that has begun ends: cancelled in the middle, nobody would know whether the version was made.
+      cancel-in-progress: false
+    steps:
+      # pull_request_target and workflow_run also run on the default branch, but for code that anyone may have sent.
+      - name: Accept only a release of docs-hub and the default branch of the app
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ! [[ "$WORKFLOW_REF" =~ @(refs/tags/cli-v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]; then
+            echo "::error::Gọi publish-app.yml bằng một bản phát hành (@cli-vX.Y.Z), không bằng tên nhánh."
+            exit 1
+          fi
+          if [[ "$EVENT" != push && "$EVENT" != workflow_dispatch ]] || [[ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Chỉ đăng khi push vào nhánh mặc định của repo ứng dụng, hoặc khi chạy tay trên nhánh đó."
+            exit 1
+          fi
+      # Before the checkout, which clears its folder first: what the app built never lies among the commands.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: site
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the CLI
+        working-directory: hub
+        run: npm ci --ignore-scripts --omit=dev --workspace @docs-hub/cli --no-audit --no-fund
+      # A run of an older commit, started again by hand or overtaken, would put its build over the newer version. The
+      # queue only orders the runs. `contents: read` is enough for this call.
+      - name: Look for a newer commit of the app
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          tip=$(curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.sha" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/commits/heads/$DEFAULT_BRANCH")
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Không đăng: nhánh $DEFAULT_BRANCH đã có commit mới hơn bản build này. Nếu commit mới nhất không tự chạy (ví dụ có [skip ci]), hãy chạy tay workflow trên nhánh $DEFAULT_BRANCH."
+          fi
+      - name: Publish
+        if: steps.newest.outputs.newest == 'true'
+        working-directory: hub
+        env:
+          DOCS_HUB_URL: ${{ inputs.hub-url }}
+          DOCS_HUB_TOKEN: ${{ secrets.hub-token }}
+          SITE: ${{ github.workspace }}/site
+          SLUG: ${{ inputs.slug }}
+          APP_COMMIT: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          ALLOW_SECRETS: ${{ inputs.allow-secrets }}
+        run: |
+          args=(push "$SITE" --slug "$SLUG" --app-commit "$APP_COMMIT")
+          if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+          if [[ "$ALLOW_SECRETS" == true ]]; then args+=(--allow-secrets); fi
+          node tools/cli/bin/docs-hub.js "${args[@]}"

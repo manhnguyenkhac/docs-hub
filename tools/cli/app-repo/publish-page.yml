@@ -1,0 +1,58 @@
+# Đăng bản build của ứng dụng này thành phiên bản mới của trang trên docs-hub.
+# Chép vào .github/workflows/publish-page.yml của repo ứng dụng rồi sửa những dòng có chữ SỬA.
+# Hướng dẫn: docs/APP-REPO.md trong repo docs-hub.
+
+name: publish-page
+
+on:
+  push:
+    branches: [main] # SỬA nếu nhánh mặc định có tên khác
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Chỉ chạy thử, không đăng
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Lần lượt từng commit. Lần chạy thử xếp hàng riêng, nếu không nó thay chỗ một lần đăng đang chờ.
+concurrency:
+  group: publish-page-${{ inputs.dry-run && 'dry-run' || 'live' }}
+  cancel-in-progress: false
+
+jobs:
+  # Chạy mã của ứng dụng và các thư viện của nó, nên không được nhận secret nào.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test # SỬA hoặc xoá dòng này nếu ứng dụng không có test
+      - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page
+          path: dist # SỬA: thư mục có index.html sau khi build; Angular là dist/<tên>/browser
+          if-no-files-found: error
+          retention-days: 1
+
+  # Không chạy mã của ứng dụng: chỉ đọc các file vừa build rồi gửi lên hub.
+  publish:
+    needs: build
+    # SỬA: OWNER là tài khoản có repo docs-hub; thay dãy số 0 bằng mã commit đủ 40 ký tự của tag ghi ở cuối dòng.
+    uses: OWNER/docs-hub/.github/workflows/publish-app.yml@0000000000000000000000000000000000000000 # cli-v1.0.0
+    with:
+      slug: ten-trang # SỬA: slug của trang trên hub
+      hub-url: ${{ vars.DOCS_HUB_URL }}
+      dry-run: ${{ inputs.dry-run || false }}
+    secrets:
+      hub-token: ${{ secrets.DOCS_HUB_TOKEN }}

@@ -173,6 +173,18 @@ describe('PUT /api/pages/:slug/meta', () => {
     await json(await put({ ...META, title: 'Tên mới' }))
   })
 
+  it('turns sync off, but not on, for a page with files that the hub would not publish', async () => {
+    const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`site/anh/${i}.png`, '1']))
+    const files = { ...many, 'site/khoa.pem': 'x', 'site/ngsw.json': '{}' }
+    await content.push('Trang lớn', { 'cai-dat': { meta: { ...META, sync: true }, files } })
+    await json(await put({ ...META, sync: false }))
+    expect(JSON.parse(content.files()['pages/cai-dat/page.json'] ?? '')).toMatchObject({ sync: false })
+    expect(await errorOf(await put({ ...META, sync: true }))).toMatchObject({ status: 400, code: 'invalid_site' })
+    // Another field that depends on the files is checked all the same.
+    await content.push('Bật lại', { 'cai-dat': { meta: { ...META, sync: true }, files } })
+    expect(await errorOf(await put({ ...META, sync: false, spa: true }))).toMatchObject({ code: 'invalid_site' })
+  })
+
   it.each([
     ['a page that does not exist', 'chua-co', { meta: META, baseTree: UNKNOWN_SHA }, 404, 'page_not_found'],
     ['a missing baseTree', 'cai-dat', { meta: META }, 400, 'bad_request'],

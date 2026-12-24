@@ -5,7 +5,7 @@ import { type ComponentProps, type ReactNode, type Ref, useId, useState } from '
 // Labelled form controls at touch size. Text is 16 px or more, so phones do not zoom in on focus.
 
 const CONTROL =
-  'block w-full min-w-0 rounded-xl border border-border bg-input/30 px-3 text-base outline-none placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2 disabled:opacity-60 aria-invalid:border-destructive'
+  'block w-full min-w-0 rounded-xl border border-border bg-input/30 px-3 text-base placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2 disabled:opacity-60 aria-invalid:border-destructive'
 
 interface FieldProps {
   label: string
@@ -153,13 +153,15 @@ export function SelectField({
 }
 
 export function CheckField({
+  name,
   label,
   hint,
   error,
+  announce,
   checked,
   disabled,
   onChange,
-}: FieldProps & { checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+}: FieldProps & { name?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   const id = useId()
   return (
     <div className="min-w-0">
@@ -167,11 +169,12 @@ export function CheckField({
         <input
           {...described(id, { label, hint, error })}
           id={id}
+          name={name}
           type="checkbox"
           checked={checked}
           disabled={disabled}
           onChange={(event) => onChange(event.target.checked)}
-          className="size-5 shrink-0 accent-foreground outline-none focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
+          className="size-5 shrink-0 accent-foreground focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
         />
         {label}
       </label>
@@ -180,7 +183,9 @@ export function CheckField({
           {hint}
         </p>
       )}
-      <FieldError id={`${id}-error`}>{error}</FieldError>
+      <FieldError id={`${id}-error`} announce={announce}>
+        {error}
+      </FieldError>
     </div>
   )
 }
@@ -210,7 +215,7 @@ export function Disclosure({
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="group min-w-0 rounded-2xl border border-border"
     >
-      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-2 font-medium text-sm outline-none focus-visible:outline-2 focus-visible:outline-foreground [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 rounded-2xl px-4 py-2 font-medium text-sm focus-visible:outline-2 focus-visible:outline-foreground [&::-webkit-details-marker]:hidden">
         <span className="min-w-0">{title}</span>
         <ChevronDown
           aria-hidden="true"

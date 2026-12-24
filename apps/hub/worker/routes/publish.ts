@@ -1,4 +1,5 @@
 import {
+  appBuildText,
   type BlobResponse,
   type CommitResponse,
   checkSiteFiles,
@@ -47,7 +48,9 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
 
   app.post('/commit', async (c) => {
     const body = await jsonBody(c.req.raw, PublishCommitSchema, MAX_COMMIT_BODY_BYTES)
-    const { slug, meta, files, baseTree, note, customerChange, customer, deleteCopiesFor } = body
+    const { slug, meta, files, baseTree, note, customerChange, customer, deleteCopiesFor, appCommit } = body
+    // What the owner publishes in the hub is never an app build. This header alone decides who asks (requireOwner).
+    if (appCommit && c.req.header('authorization') === undefined) throw new ContentError('bad_request')
     const problems = checkSiteFiles(files, meta)
     if (problems.length > 0) throw new ContentError('invalid_site', { problems })
 
@@ -58,7 +61,9 @@ export function publishRoutes(deps: ContentDeps = defaultContentDeps) {
       {
         slug,
         meta,
-        message: hubCommitMessage('publish', slug, note || meta.title),
+        message: appCommit
+          ? hubCommitMessage('publish', slug, appBuildText(appCommit, note), appCommit)
+          : hubCommitMessage('publish', slug, note || meta.title),
         customerChange,
         customer,
         deleteCopiesFor,

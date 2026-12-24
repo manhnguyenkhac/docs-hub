@@ -94,7 +94,7 @@ function VersionSelect({
         value={value ?? ''}
         aria-describedby={chosen ? detailId : undefined}
         onChange={(event) => onChange(event.target.value)}
-        className="h-12 w-full min-w-0 truncate rounded-xl border border-border bg-input/30 px-3 text-sm outline-none focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
+        className="h-12 w-full min-w-0 truncate rounded-xl border border-border bg-input/30 px-3 text-sm focus-visible:outline-2 focus-visible:outline-foreground focus-visible:outline-offset-2"
       >
         {value === undefined && (
           <option value="" disabled>

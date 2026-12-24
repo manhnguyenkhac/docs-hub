@@ -11,11 +11,13 @@ const LINE_BREAKERS = /[\p{Cc}\u2028\u2029]+/gu
 
 /**
  * `publish(<slug>): <text>` and the source trailer; parseHubMessage of @docs-hub/shared reads the first line back.
- * `text` is user input: it stays on that line whatever it is.
+ * `text` is user input: it stays on that line whatever it is. `appCommit`, a full SHA (checked by the contract), makes
+ * it the version of an app build.
  */
-export function hubCommitMessage(action: HubAction, slug: string, text: string): string {
+export function hubCommitMessage(action: HubAction, slug: string, text: string, appCommit?: string): string {
   const line = text.replace(LINE_BREAKERS, ' ').replace(SKIP_CI, '($1)').trim()
-  return `${action}(${slug}): ${line}\n\n${SOURCE_TRAILER}: hub\n`
+  const origin = appCommit === undefined ? 'hub' : `app-build\nApp-Commit: ${appCommit}`
+  return `${action}(${slug}): ${line}\n\n${SOURCE_TRAILER}: ${origin}\n`
 }
 
 /** The `Key: value` lines of the last paragraph (a message of one paragraph has no trailers). */
@@ -30,14 +32,20 @@ function trailers(message: string): Map<string, string> {
   return found
 }
 
+/** Whose version a commit made by the hub is; null for any other commit. */
+function hubSource(message: string): 'hub' | 'app-build' | null {
+  const source = trailers(message).get(SOURCE_TRAILER.toLowerCase())
+  return source === 'hub' || source === 'app-build' ? source : null
+}
+
 /** The page a commit made by the hub changed (a hub commit changes one page only), or null for any other commit. */
 export function hubCommitSlug(message: string): string | null {
   const slug = parseHubMessage(message)?.slug
-  return slug && trailers(message).get(SOURCE_TRAILER.toLowerCase()) === 'hub' ? slug : null
+  return slug && hubSource(message) ? slug : null
 }
 
 export interface CommitOrigin {
-  /** null when the message does not say: a push from a computer, or an app build. */
+  /** null when the message does not say: a push from a computer. */
   source: VersionSource | null
   /** When the content was first deployed, for versions imported from Vercel (D-46); epoch ms. */
   deployedAt: number | null
@@ -45,7 +53,7 @@ export interface CommitOrigin {
 
 /** What the trailers say about one commit of `slug`. */
 export function commitOrigin(slug: string, message: string): CommitOrigin {
-  if (hubCommitSlug(message) === slug) return { source: 'hub', deployedAt: null }
+  if (hubCommitSlug(message) === slug) return { source: hubSource(message), deployedAt: null }
   const found = trailers(message)
   if (!found.has('vercel-deployment')) return { source: null, deployedAt: null }
   const deployedAt = Date.parse(found.get('deployed-at') ?? '')

@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
   type AccessReset,
+  appBuildText,
   type CatalogPage,
   type CatalogVisibility,
   type CustomerChange,
@@ -30,6 +31,7 @@ export const TEST_TOKEN = 'dhp_fake-token-for-tests-only'
 interface StoredVersion {
   commit: string
   message: string
+  source: PageVersion['source']
   meta: PageMeta
   files: { path: string; sha: string; size: number }[]
 }
@@ -148,10 +150,11 @@ export class FakeHub {
     return sha
   }
 
-  #write(slug: string, meta: PageMeta, files: StoredVersion['files'], message: string): string {
+  #write(slug: string, meta: PageMeta, files: StoredVersion['files'], message: string, isAppBuild = false): string {
     const commit = sha1(`commit ${this.#commits++}`)
+    const source = isAppBuild ? 'app-build' : 'hub'
     this.store(pageJson(meta))
-    this.pages.set(slug, [...(this.pages.get(slug) ?? []), { commit, message, meta, files }])
+    this.pages.set(slug, [...(this.pages.get(slug) ?? []), { commit, message, source, meta, files }])
     return commit
   }
 
@@ -225,7 +228,7 @@ export class FakeHub {
           commit: version.commit,
           message: version.message,
           createdAt: '2026-11-05T02:30:00.000Z',
-          source: 'hub',
+          source: version.source,
           deployStatus: 'live',
           current: version === current && !this.uncatalogued.has(slug),
         }),
@@ -244,7 +247,7 @@ export class FakeHub {
     slug: string,
     { meta, files }: Pick<StoredVersion, 'meta' | 'files'>,
     message: string,
-    asked: Pick<PublishCommit, 'customerChange' | 'customer' | 'deleteCopiesFor'>,
+    asked: Pick<PublishCommit, 'customerChange' | 'customer' | 'deleteCopiesFor' | 'appCommit'>,
     isRestore = false,
   ): Answer {
     const current = this.pages.get(slug)?.at(-1)
@@ -263,7 +266,8 @@ export class FakeHub {
     this.missingExclusions.delete(slug)
     this.lostNotes.delete(slug)
     const syncExclude = withExclusions(meta.syncExclude, kept)
-    const commit = this.#write(slug, { ...meta, ...(syncExclude && { syncExclude }) }, files, message)
+    const full = { ...meta, ...(syncExclude && { syncExclude }) }
+    const commit = this.#write(slug, full, files, message, asked.appCommit !== undefined)
     const answer = this.#committed(commit, moved)
     return { status: 200, body: { ...answer, ...(kept.length > 0 && { keptExclusions: kept }) } }
   }
@@ -271,7 +275,7 @@ export class FakeHub {
   #commit(body: unknown): Answer {
     const request = PublishCommitSchema.safeParse(body)
     if (!request.success) return refuse(400, 'bad_request')
-    const { slug, meta, files, baseTree, note } = request.data
+    const { slug, meta, files, baseTree, note, appCommit } = request.data
     const problems = checkSiteFiles(files, meta)
     if (problems.length > 0) return refuse(400, 'invalid_site', { problems })
     const current = this.pages.get(slug)?.at(-1)
@@ -279,7 +283,8 @@ export class FakeHub {
     if (baseTree !== null && !current) return refuse(404, 'page_not_found')
     if (baseTree !== null && current && this.#tree(current).sha !== baseTree) return refuse(409, 'page_changed')
     if (files.some((file) => !this.blobs.has(file.sha))) return refuse(422, 'unknown_blob')
-    return this.#newVersion(slug, { meta, files }, note ?? 'Cập nhật', request.data)
+    const message = appCommit ? appBuildText(appCommit, note) : (note ?? 'Cập nhật')
+    return this.#newVersion(slug, { meta, files }, message, request.data)
   }
 
   #committed(commit: string, changedHands: boolean) {

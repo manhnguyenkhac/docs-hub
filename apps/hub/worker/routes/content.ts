@@ -35,9 +35,12 @@ async function siteFiles(repo: PageRepo, siteTree: string | null): Promise<SiteF
   return listing.tree.filter(({ type }) => type === 'blob').map(({ path, size }) => ({ path, size: size ?? 0 }))
 }
 
-/** The rules for `site/` that depend on page.json, checked only when one of the fields they read changes. */
+/**
+ * The rules for `site/` that depend on page.json, checked only when one of the fields they read changes. Turning sync off
+ * breaks none of them, and has to work for a page with any problem: the owner may have to stop an upload.
+ */
 async function checkSiteRules(repo: PageRepo, meta: PageMeta, current: PageFolder, before: PageMeta | null) {
-  if (before && before.entry === meta.entry && before.spa === meta.spa && before.sync === meta.sync) return
+  if (before && before.entry === meta.entry && before.spa === meta.spa && (before.sync || !meta.sync)) return
   const problems = checkSiteFiles(await siteFiles(repo, current.siteTree), meta)
   if (problems.length > 0) throw new ContentError('invalid_site', { problems })
 }

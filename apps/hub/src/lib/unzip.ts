@@ -125,6 +125,44 @@ function listEntries(archive: Uint8Array, limits: typeof UNZIP_LIMITS): Entry[] 
   return entries.map(({ index, ...entry }) => ({ ...entry, crc: crcs[index] as number }))
 }
 
+/** What fflate made of an entry, when that is what the directory says. */
+function checkedBytes(unpacked: Record<string, Uint8Array>, { path, name, size, crc }: Entry): Uint8Array<ArrayBuffer> {
+  const bytes = Object.hasOwn(unpacked, name) ? unpacked[name] : undefined
+  if (bytes?.byteLength !== size) throw new UnzipError('unreadable', path)
+  if (crc32(bytes) !== crc) throw new UnzipError('corrupt', path)
+  return bytes as Uint8Array<ArrayBuffer>
+}
+
+const asUnzipError = (error: unknown) => (error instanceof UnzipError ? error : new UnzipError('unreadable'))
+
+export interface ArchiveFile {
+  path: string
+  /** Bytes once unpacked. */
+  size: number
+  /** Unpacks this file alone; rejects with UnzipError when it is damaged. */
+  read(): Promise<Uint8Array<ArrayBuffer>>
+}
+
+/** The files of any archive, without unpacking them; throws UnzipError. */
+export function openArchive(archive: Uint8Array, limits = UNZIP_LIMITS): ArchiveFile[] {
+  if (archive.byteLength > limits.archiveBytes) throw new UnzipError('archive_too_large')
+  try {
+    return listEntries(archive, limits).map((entry) => ({
+      path: entry.path,
+      size: entry.size,
+      async read() {
+        try {
+          return checkedBytes(unzipSync(archive, { filter: ({ name }) => name === entry.name }), entry)
+        } catch (error) {
+          throw asUnzipError(error)
+        }
+      },
+    }))
+  } catch (error) {
+    throw asUnzipError(error)
+  }
+}
+
 /** The files of a page zip, cleaned; throws UnzipError before anything is unpacked when a limit is exceeded. */
 export function unzipSite(
   archive: Uint8Array,
@@ -145,17 +183,11 @@ export function unzipSite(
     const wanted = new Set(files.map((file) => file.name))
     const unpacked = unzipSync(archive, { filter: (file) => wanted.has(file.name) })
     return {
-      files: files.map(({ path, name, size, crc }) => {
-        const bytes = Object.hasOwn(unpacked, name) ? unpacked[name] : undefined
-        if (bytes?.byteLength !== size) throw new UnzipError('unreadable', path)
-        if (crc32(bytes) !== crc) throw new UnzipError('corrupt', path)
-        return { path, bytes: bytes as Uint8Array<ArrayBuffer> }
-      }),
+      files: files.map((file) => ({ path: file.path, bytes: checkedBytes(unpacked, file) })),
       skipped,
     }
   } catch (error) {
-    if (error instanceof UnzipError) throw error
-    throw new UnzipError('unreadable')
+    throw asUnzipError(error)
   }
 }
 

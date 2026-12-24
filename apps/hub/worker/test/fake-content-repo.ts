@@ -300,8 +300,8 @@ export function createFakeContentRepo(
   })
 
   api.post('/git/blobs', async (c) => {
-    const body: { content?: unknown; encoding?: unknown } = await c.req.json().catch(() => ({}))
-    if (typeof body.content !== 'string') return invalid(c, 'Invalid request.')
+    const body = await c.req.json<{ content?: unknown; encoding?: unknown }>().catch(() => null)
+    if (typeof body?.content !== 'string') return invalid(c, 'Invalid request.')
     let bytes: Uint8Array
     try {
       bytes = body.encoding === 'base64' ? base64Decode(body.content) : encoder.encode(body.content)

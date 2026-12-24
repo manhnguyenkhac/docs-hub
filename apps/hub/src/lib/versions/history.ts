@@ -21,6 +21,14 @@ export function previousVersion(versions: PageVersion[], commit: string): PageVe
   return index === -1 ? undefined : versions[index + 1]
 }
 
+const NEWEST_SHOWN = 5
+
+/** How many versions a folded history shows: the newest ones, down to the oldest whose commit is in `keep`. */
+export function newestCount(versions: PageVersion[], keep: unknown[]): number {
+  const lastKept = versions.findLastIndex(({ commit }) => keep.includes(commit))
+  return Math.min(versions.length, Math.max(NEWEST_SHOWN, lastKept + 1))
+}
+
 /** What became of the deploy of one version. */
 export type DeployState = 'waiting' | 'live' | 'failed' | 'replaced'
 

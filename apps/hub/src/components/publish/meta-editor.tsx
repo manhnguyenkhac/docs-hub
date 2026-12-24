@@ -1,11 +1,10 @@
 import {
   type CatalogPage,
   type CustomerChange,
-  checkSiteFiles,
+  excludedNames,
+  namesWithout,
   type PageMeta,
   type PageMetaResponse,
-  type SiteProblemCode,
-  siteProblemMessage,
 } from '@docs-hub/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
@@ -27,10 +26,13 @@ import {
   sameDraft,
 } from '@/lib/meta-form'
 import { errorCode, errorMessage, failureMessage } from '@/lib/publish-errors'
+import { siteErrorsOf } from '@/lib/site-errors'
 import { entryOptions } from '@/lib/site-files'
+import { excludeOf, listedNames, namesAfter } from '@/lib/sync-exclusions'
+import { useCopiesQuestion } from '@/lib/use-copies-question'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { catalogValues, conflictText } from './catalog-values'
-import { DeleteCopies } from './delete-copies'
+import { CopiesQuestion } from './copies-question'
 import { MetaFields } from './meta-fields'
 
 interface EditorProps {
@@ -39,6 +41,8 @@ interface EditorProps {
   onSaved: (message: string, commit?: string) => void
   /** Closes without saving; `note` when the owner should know what became of the text. */
   onCancel: (note?: string) => void
+  /** Opens at the data sync instead of the first field. */
+  startAtSync?: boolean
 }
 
 /** Edits page.json in place: reads it from the content repo first, because the catalog can be a few seconds behind. */
@@ -72,14 +76,6 @@ export function MetaEditor(props: EditorProps) {
   )
 }
 
-/** Site rules that a change of page.json alone can break, and the field to fix. */
-const PROBLEM_FIELDS: Partial<Record<SiteProblemCode, MetaField>> = {
-  entry_missing: 'entry',
-  spa_entry: 'spa',
-  spa_not_found_page: 'spa',
-  sync_service_worker: 'sync',
-}
-
 function saveFailure(error: unknown, maybeSaved: boolean): string {
   const code = errorCode(error)
   if (code === 'commit_unknown') {
@@ -96,14 +92,23 @@ function saveFailure(error: unknown, maybeSaved: boolean): string {
   return failureMessage(error)
 }
 
-function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { initialBase: PageMetaResponse }) {
+const sameList = (a: PageMeta, b: PageMeta) =>
+  excludedNames(a.syncExclude).join('\n') === excludedNames(b.syncExclude).join('\n')
+
+function MetaForm({
+  page,
+  onSaved,
+  onCancel,
+  startAtSync = false,
+  initialBase,
+}: EditorProps & { initialBase: PageMetaResponse }) {
   const { slug } = page
   const gone = page.visibility === 'gone'
   const queryClient = useQueryClient()
   const pages = useQuery(pagesQuery).data?.pages
   const key = metaDraftKey(slug)
   const [base, setBase] = useState(initialBase)
-  const saved = useMemo(() => draftOf(base.meta), [base])
+  const saved = useMemo(() => draftOf(base.meta, base.missingExclusions), [base])
   /** Typed on an earlier visit, moved onto the version read now. */
   const [restored] = useState(() => {
     const stored = loadDraft(key)
@@ -124,18 +129,18 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     else saveDraft(key, { draft, saved })
   }, [draft, saved, key])
 
-  const parsed = useMemo(() => parseDraft(draft, base.meta), [draft, base])
-  // Only what this change breaks: a page pushed from a computer may have more files than the hub publishes.
-  const siteErrors = useMemo(() => {
-    const errors: FieldErrors = {}
+  const parsed = useMemo(() => parseDraft(draft, base.meta, base.missingExclusions), [draft, base])
+  /** Nothing to commit. When page.json has lost names of its `syncExclude`, saving puts them back (the hub does). */
+  const unchanged = sameDraft(draft, saved) && !base.missingExclusions
+  /** The names on `syncExclude` now, and after saving. */
+  const listed = useMemo(() => listedNames(base.meta, base.missingExclusions), [base])
+  const excluded = useMemo(() => namesAfter(draft.syncExclude.names, draft.sync, listed), [draft, listed])
+  const siteErrors = useMemo((): FieldErrors => {
     const { entry, spa, sync } = draft
-    if (!files || (entry === saved.entry && spa === saved.spa && sync === saved.sync)) return errors
-    for (const problem of checkSiteFiles(files, { entry, spa, sync, syncExclude: base.meta.syncExclude })) {
-      const field = PROBLEM_FIELDS[problem.code]
-      if (field) errors[field] ??= siteProblemMessage(problem)
-    }
-    return errors
-  }, [draft, files, saved, base])
+    return files
+      ? siteErrorsOf(files, { entry, spa, sync, syncExclude: excludeOf(excluded, base.meta) }, base.meta)
+      : {}
+  }, [draft, excluded, files, base])
   const errors: FieldErrors = { ...siteErrors, ...parsed.errors }
   const invalid = Object.keys(errors) as MetaField[]
   const names = customerNames(draft, base.meta)
@@ -143,18 +148,10 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const unanswered = names !== null && answer === null
   const blockers = new Set<MetaField>([...invalid, ...(unanswered ? (['customer'] as const) : [])])
 
-  // The form cannot change the list of what is never uploaded, but the hub may have no note of it: then it asks (409).
-  const [exclusions, setExclusions] = useState<readonly string[]>([])
-  /** The names the owner agreed to; for others the question comes again. */
-  const [agreed, setAgreed] = useState<readonly string[] | null>(null)
-  const isAgreed = agreed === exclusions
+  const copies = useCopiesQuestion(base, { sync: draft.sync, names: excluded })
   // The copies of a page that goes to another customer are deleted in any case.
-  const needsConsent = exclusions.length > 0 && answer !== 'transfer'
+  const needsConsent = copies.names.length > 0 && !unchanged && answer !== 'transfer'
   const [missingConsent, setMissingConsent] = useState(false)
-  const consent = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (exclusions.length > 0) consent.current?.focus()
-  }, [exclusions])
 
   /**
    * The version whose change got no clear answer, with the answer about the customer sent for it: it may have been
@@ -167,8 +164,13 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
   const finish = (meta: PageMeta, change: CustomerChange | null, note: string | null, commit?: string) => {
     clearDraft(key)
     showMetaInCatalog(queryClient, slug, meta, change)
-    const said = note ? ` ${note}` : ''
-    if (gone) return onSaved(`Đã lưu. Trang vẫn ở trạng thái Đã gỡ.${said}`)
+    if (gone) return onSaved(`Đã lưu. Trang vẫn ở trạng thái Đã gỡ.${note ? ` ${note}` : ''}`)
+    // A list that is short of names stops the sync until the version that has them is online.
+    const waits = meta.sync && !(base.meta.sync && sameList(meta, base.meta))
+    const said = [note, waits && 'Dữ liệu của trang được đồng bộ từ lần mở trang đầu tiên sau khi bản này lên mạng.']
+      .filter(Boolean)
+      .map((text) => ` ${text}`)
+      .join('')
     // Without the commit the section cannot follow the deploy.
     onSaved(`Đã lưu.${said}${commit ? '' : ' Trang cập nhật sau ít phút.'}`, commit)
   }
@@ -179,14 +181,14 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
       const meta = parsed.meta
       // Without a network nothing is sent, so the screen can say so instead of "not known".
       const { commit, accessReset } = await whenOnline(() =>
-        updatePageMeta(slug, meta, base.tree, sent, sent && names, agreed && [...agreed]),
+        updatePageMeta(slug, meta, base.tree, sent, sent && names, needsConsent ? copies.names : null),
       )
       return { meta: parsed.meta, change: sent, commit, accessReset }
     },
     onSuccess: ({ meta, change, commit, accessReset }) =>
       finish(meta, catalogChange(change, accessReset), accessReset ? accessResetText(accessReset, gone) : null, commit),
     onError: (error, sent) => {
-      if (error instanceof ApiError && error.code === 'copies_deletion_required') setExclusions(error.exclusions)
+      if (error instanceof ApiError && error.code === 'copies_deletion_required') copies.onAsked(error.exclusions)
       if (errorCode(error) !== 'commit_unknown') return
       const tree = base.tree
       setUnclear((first) =>
@@ -197,21 +199,21 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     },
   })
   const code = save.isError ? errorCode(save.error) : null
-  /** The last attempt ended in the question about the copies, so it wrote nothing. */
-  const wasAsked = code === 'copies_deletion_required' && exclusions.length > 0
+  /** The last attempt ended in the question about the copies, so it wrote nothing; the owner may have dealt with it since. */
+  const wasAsked = code === 'copies_deletion_required' && copies.asked !== null
   const outdated = code === 'page_changed' || code === 'commit_unknown' || (code === 'not_sent' && maybeSaved)
 
   const reload = useMutation({
     mutationFn: () => fetchPageMeta(slug),
     onSuccess: (latest) => {
       // As it is written to page.json, without the spaces around it.
-      const wanted = parseDraft(draft, latest.meta).meta
+      const wanted = parseDraft(draft, latest.meta, latest.missingExclusions).meta
       if (unclear?.tree === base.tree && wanted && sameDraft(draftOf(wanted), draftOf(latest.meta))) {
         // Saved by an unclear attempt, with the answer sent then: the hub's own answer about the access is lost.
         const sent = unclear.answer
         return finish(latest.meta, sent, sent && unclearChangeText(sent, answer, gone, !unclear.mixed))
       }
-      const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
+      const rebased = rebaseDraft(draft, saved, draftOf(latest.meta, latest.missingExclusions))
       setBase(latest)
       setDraft(rebased.draft)
       setReloadNote(
@@ -226,19 +228,20 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
     if (attempts > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [attempts])
   // The editor replaced the button that opened it.
-  useEffect(() => form.current?.querySelector<HTMLElement>('input')?.focus(), [])
+  useEffect(() => {
+    if (!startAtSync) form.current?.querySelector<HTMLElement>('input')?.focus()
+  }, [startAtSync])
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (save.isPending) return
-    const lacksConsent = needsConsent && !isAgreed
+    if (unchanged) return onCancel()
+    const lacksConsent = needsConsent && !copies.isAgreed
     setMissingConsent(lacksConsent)
     if (blockers.size > 0 || lacksConsent) {
       setAttempts((count) => count + 1)
       return
     }
-    // Nothing to commit, unless page.json has lost names of its `syncExclude`: the hub puts them back.
-    if (sameDraft(draft, saved) && !base.missingExclusions) return onCancel()
     setReloadNote(null)
     reload.reset()
     save.mutate(answer)
@@ -259,20 +262,20 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
           projects={projects}
           customers={customers}
           entries={files && entryOptions(files.map((file) => file.path))}
+          paths={files?.map((file) => file.path) ?? null}
+          lost={base.missingExclusions}
           unfolded
+          startAtSync={startAtSync}
         />
-        {needsConsent && (
-          <div className="mt-4">
-            <DeleteCopies
-              ref={consent}
-              title={`${wasAsked ? 'Chưa ghi gì. ' : ''}Hub chưa ghi nhận những dữ liệu này của trang là chỉ nằm trên thiết bị, không gửi lên hub:`}
-              names={exclusions}
-              agreed={isAgreed}
-              onChange={(yes) => setAgreed(yes ? exclusions : null)}
-              missing={missingConsent && !isAgreed}
-            />
-          </div>
-        )}
+        <div className={needsConsent ? 'mt-4' : undefined}>
+          <CopiesQuestion
+            question={copies}
+            show={needsConsent}
+            added={namesWithout(excluded, listed)}
+            wasAsked={wasAsked}
+            missing={missingConsent}
+          />
+        </div>
       </fieldset>
       <p role="status" className="text-sm empty:sr-only">
         {reloadNote}
@@ -303,10 +306,11 @@ function MetaForm({ page, onSaved, onCancel, initialBase }: EditorProps & { init
         <Button type="submit" className="min-h-11 px-5" disabled={save.isPending}>
           {save.isPending ? 'Đang lưu…' : 'Lưu thông tin'}
         </Button>
-        {needsConsent && wasAsked && (
+        {needsConsent && !maybeSaved && (
           <Button
             variant="outline"
             className="min-h-11 px-4"
+            disabled={save.isPending}
             onClick={() =>
               onCancel(
                 'Chưa lưu và chưa xoá gì. Phần bạn đã sửa được giữ lại trong tab này: bấm “Sửa thông tin” để làm tiếp.',

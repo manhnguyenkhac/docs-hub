@@ -22,6 +22,13 @@ it('keeps typed text per page and forgets it when told to', () => {
   expect(loadDraft(publishDraftKey(null), () => store)).toBeNull()
 })
 
+it('reads a draft that was kept before the form had the list of what stays on the device', () => {
+  const store = memory()
+  const { syncExclude: _, ...older } = { ...EMPTY_DRAFT, title: 'Đang gõ' }
+  store.setItem('k', JSON.stringify({ draft: older, saved: older }))
+  expect(loadDraft('k', () => store)?.draft).toEqual({ ...EMPTY_DRAFT, title: 'Đang gõ' })
+})
+
 it('ignores stored text it cannot read and a browser without storage', () => {
   const store = memory()
   for (const value of ['{', '{"draft":{"title":1}}', 'null']) {

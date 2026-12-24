@@ -12,6 +12,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DisclosureSummary } from '@/components/disclosure-summary'
 import { ErrorAlert } from '@/components/error-alert'
 import { CHOICE_CLASS } from '@/components/form-styles'
+import { PageAddress } from '@/components/page/page-address'
 import { PasswordForm } from '@/components/page/password-form'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,6 +28,8 @@ import {
 import { useFocusLater } from '@/lib/use-focus-later'
 
 type Level = SetVisibility['visibility']
+
+const DELAY_TEXT = 'Thay đổi có hiệu lực trong khoảng 30 giây.'
 
 const LEVELS: Record<Level, { icon: LucideIcon; text: string }> = {
   private: { icon: Lock, text: 'Chỉ bạn xem được, sau khi đăng nhập docs-hub.' },
@@ -57,6 +60,8 @@ export function AccessLevel({
   const [open, setOpen] = useState(false)
   const [chosen, setChosen] = useState<Level>(current)
   const [asking, setAsking] = useState(false)
+  /** The level was changed on this screen. */
+  const [changed, setChanged] = useState(false)
   const change = useMutation({
     mutationFn: (level: Level) =>
       sendChecked(
@@ -66,6 +71,7 @@ export function AccessLevel({
       ),
     onSuccess: (next) => {
       storeAccess(queryClient, next)
+      setChanged(true)
       setOpen(false)
       setAsking(false)
       // The button that was pressed is hidden in the closed disclosure.
@@ -86,13 +92,16 @@ export function AccessLevel({
     <div
       ref={ref}
       tabIndex={-1}
-      className="rounded-2xl border border-border bg-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-foreground"
+      className="rounded-2xl border border-border bg-card p-4 focus-visible:outline-2 focus-visible:outline-foreground"
     >
       <p className="flex items-center gap-2 font-medium">
         <Icon aria-hidden="true" className="size-5 shrink-0" />
         {VISIBILITY_LABELS[current]}
       </p>
       <p className="mt-1 text-muted-foreground text-sm">{text}</p>
+      {access.url && (current === 'password' || current === 'public') && <PageAddress url={access.url} />}
+      {/* The form below says it too, but closes with the change. */}
+      {changed && !open && <p className="mt-2 text-sm">{DELAY_TEXT}</p>}
 
       <details
         className="mt-2"
@@ -138,6 +147,7 @@ export function AccessLevel({
             <PasswordForm
               slug={page.slug}
               onCreated={(password) => {
+                setChanged(true)
                 setOpen(false)
                 onPassword(password)
               }}
@@ -163,7 +173,7 @@ export function AccessLevel({
             </Button>
           </>
         )}
-        <p className="mt-2 text-muted-foreground text-xs">Thay đổi có hiệu lực trong khoảng 30 giây.</p>
+        <p className="mt-2 text-muted-foreground text-xs">{DELAY_TEXT}</p>
       </details>
       {/* Outside the disclosure: an error stays in sight when it is closed and opened again. */}
       <ErrorAlert message={asking ? null : error} className="mt-3 empty:mt-0" />

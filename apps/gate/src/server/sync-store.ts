@@ -8,12 +8,12 @@ import { SYNC_EXCLUDE_PREFIX } from '@docs-hub/shared/sync-exclude'
 import {
   SYNC_KEEP_SNAPSHOTS,
   SYNC_KEEP_UNEDITED,
+  SYNC_PAGE_BUDGET_BYTES,
   type SyncSnapshotInfo,
   type SyncUploadMeta,
 } from '../sync-protocol.ts'
 
-/** Snapshots of one page, unfinished uploads included. Above it the page's oldest ones make room. */
-export const PAGE_BUDGET_BYTES = 60_000_000
+export const PAGE_BUDGET_BYTES = SYNC_PAGE_BUDGET_BYTES
 /** Snapshots of all pages (D1 Free: 500 MB per database). Above it uploads are refused; nothing is deleted for them. */
 export const TOTAL_BUDGET_BYTES = 300_000_000
 /** An upload without its last chunk after this long is given up. */

@@ -12,10 +12,10 @@ import { label } from '@/lib/catalog-labels'
 import { type FieldErrors, META_FIELD_LABELS, type MetaDraft, type MetaField } from '@/lib/meta-form'
 import { CustomerChoice } from './customer-choice'
 import { CheckField, Disclosure, SelectField, TextAreaField, TextField } from './field'
-import { Notice } from './notice'
+import { SyncFields } from './sync-fields'
 
 const OPTIONAL_FIELDS: MetaField[] = ['customer', 'summary', 'tags', 'appliesTo', 'verifiedAt']
-const ADVANCED_FIELDS: MetaField[] = ['entry', 'spa', 'sync']
+const ADVANCED_FIELDS: MetaField[] = ['entry', 'spa']
 
 const TYPE_OPTIONS = PAGE_TYPES.map((type) => [type, label(TYPE_LABELS, type)] as const)
 const STATUS_OPTIONS = PAGE_STATUSES.map((status) => [status, label(STATUS_LABELS, status)] as const)
@@ -41,8 +41,11 @@ export function MetaFields({
   projects,
   customers,
   entries,
+  paths,
+  lost = [],
   address,
   unfolded = false,
+  startAtSync = false,
 }: {
   draft: MetaDraft
   onChange: (changes: Partial<MetaDraft>) => void
@@ -56,9 +59,15 @@ export function MetaFields({
   customers: readonly string[]
   /** HTML files to pick the entry from; null when the files are not known. */
   entries: readonly string[] | null
+  /** Every file of the page; null when they are not known. */
+  paths: readonly string[] | null
+  /** Names that page.json has lost from its `syncExclude` (PageMetaResponse.missingExclusions). */
+  lost?: readonly string[] | undefined
   /** The address field of a new page, shown under the title. */
   address?: ReactNode
   unfolded?: boolean
+  /** The owner came to change the data sync. */
+  startAtSync?: boolean
 }) {
   const text = (field: 'title' | 'project' | 'customer' | 'summary' | 'tags' | 'appliesTo' | 'verifiedAt') => ({
     label: META_FIELD_LABELS[field],
@@ -66,14 +75,13 @@ export function MetaFields({
     error: errors[field],
     onChange: (value: string) => onChange({ [field]: value }),
   })
-  // Turning data sync on needs the exclusions of T5.6 first; a page that has it may only turn it off.
-  const syncAllowed = saved?.sync === true
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <TextField {...text('title')} required enterKeyHint="next" />
       {address}
-      <div className="grid grid-cols-2 gap-3">
+      {/* Side by side, or one below the other when larger text leaves no room for their values. */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-3">
         <SelectField
           label={META_FIELD_LABELS.type}
           value={draft.type}
@@ -157,28 +165,18 @@ export function MetaFields({
             error={errors.spa}
             onChange={(spa) => onChange({ spa })}
           />
-          <CheckField
-            label="Đồng bộ dữ liệu trình duyệt"
-            hint={
-              syncAllowed
-                ? 'Hub sao lưu dữ liệu ứng dụng lưu trên trình duyệt và đồng bộ giữa các thiết bị.'
-                : 'Chưa bật được từ hub: hub chưa có cách chọn những dữ liệu không được đồng bộ. Dữ liệu trang ghi trên trình duyệt vẫn nằm riêng ở từng thiết bị.'
-            }
-            checked={draft.sync}
-            disabled={!syncAllowed}
-            error={errors.sync}
-            onChange={(sync) => onChange({ sync })}
-          />
-          <div aria-live="polite" className="empty:hidden">
-            {syncAllowed && !draft.sync && (
-              <Notice tone="warning">
-                Sau khi lưu, hub ngừng sao lưu và đồng bộ dữ liệu của trang này giữa các thiết bị, và không bật lại được
-                từ hub.
-              </Notice>
-            )}
-          </div>
         </div>
       </Disclosure>
+
+      <SyncFields
+        draft={draft}
+        onChange={onChange}
+        errors={errors}
+        saved={saved}
+        lost={lost}
+        paths={paths}
+        startHere={startAtSync}
+      />
     </div>
   )
 }

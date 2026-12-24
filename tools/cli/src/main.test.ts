@@ -671,6 +671,132 @@ describe('docs-hub push', () => {
   })
 })
 
+describe('docs-hub push --app-commit (a build of an app repository)', () => {
+  const APP_COMMIT = '1a2b3c4d'.repeat(5)
+  const build = (...args: string[]) => cli(['push', 'dist', '--slug', 'demo', '--app-commit', APP_COMMIT, ...args])
+
+  it('publishes a version that is listed as an app build and names the commit of the app', async () => {
+    hub.seed('demo', { title: 'Ứng dụng', customer: 'Khách A' }, { 'index.html': 'cũ' })
+    write('dist', { 'index.html': 'mới', 'main.js': '1' })
+    const result = await build()
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain(`Đã ghi phiên bản ${hub.pages.get('demo')?.at(-1)?.commit}`)
+    expect(hub.content('demo')).toEqual({ 'index.html': 'mới', 'main.js': '1' })
+    const { versions } = (await cli(['versions', 'demo', '--json'])).json()
+    expect(versions[0]).toMatchObject({ source: 'app-build', message: 'Build từ commit 1a2b3c4' })
+    expect((await cli(['versions', 'demo'])).stdout).toMatch(/Build từ repo app .+Build từ commit 1a2b3c4/)
+  })
+
+  it('succeeds without a new version when the build is the same', async () => {
+    hub.seed('demo', {}, { 'index.html': 'a' })
+    write('dist', { 'index.html': 'a' })
+    const result = await build()
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('Không có gì thay đổi')
+    expect(hub.writes).toEqual([])
+  })
+
+  it('leaves the first publish to the owner', async () => {
+    write('dist', { 'index.html': 'a' })
+    const result = await build(...NEW_PAGE)
+    expect(result).toMatchObject({ code: 1, stdout: '' })
+    expect(result.stderr).toContain('Hub chưa có trang với slug này. Lần đầu, chủ sở hữu đăng trang trên hub')
+    expect(hub.writes).toEqual([])
+  })
+
+  it('says the same when only the hub sees that the page is gone', async () => {
+    hub.seed('demo', {}, { 'index.html': 'a' })
+    write('dist', { 'index.html': 'b' })
+    const body = { error: { code: 'page_not_found', message: 'x' } }
+    hub.overrides.set('POST /api/publish/commit', { status: 404, body })
+    const result = await build()
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('Lần đầu, chủ sở hữu đăng trang trên hub')
+  })
+
+  const pageJson = (more: object) =>
+    JSON.stringify({ title: 'Từ repo', type: 'app', project: 'Dự án A', status: 'active', ...more })
+
+  it('stops for another customer', async () => {
+    hub.seed('demo', { customer: 'Khách A' }, { 'index.html': 'a' })
+    write('dist', { 'page.json': pageJson({ customer: 'Khách B' }), 'site/index.html': 'b' })
+    const result = await build('--json')
+    expect(result.code).toBe(1)
+    expect(result.json().error).toMatchObject({
+      code: 'customer_change_required',
+      message: expect.stringContaining('repo ứng dụng không được đổi khách hàng'),
+    })
+    expect(hub.writes).toEqual([])
+  })
+
+  it('stops before a new name on syncExclude deletes the copies on the hub, and names it', async () => {
+    hub.seed('demo', { sync: true }, { 'index.html': 'a' })
+    hub.copies.add('demo')
+    write('dist', {
+      'page.json': pageJson({ sync: true, syncExclude: { localStorage: ['pin'] } }),
+      'site/index.html': 'b',
+    })
+    const result = await build()
+    expect(result.code).toBe(1)
+    expect(result.stderr).toMatch(/cần chủ sở hữu đồng ý.+\n {2}- localStorage:pin\n$/)
+    expect(hub.writes).toEqual([])
+  })
+
+  it.each([
+    ['a new version', { customer: 'Khách A' }, []],
+    ['a dry run', { customer: 'Khách A' }, ['--dry-run']],
+    ['a refusal', { customer: 'Khách B' }, []],
+    ['the dry run of a refusal', { customer: 'Khách B' }, ['--dry-run']],
+  ])('keeps the title and the customers of the page out of the log of %s', async (_case, more, args) => {
+    hub.seed('demo', { title: 'Tên nội bộ', customer: 'Khách A' }, { 'index.html': 'a' })
+    write('dist', { 'page.json': pageJson(more), 'site/index.html': 'b', 'site/khoa.txt': KEY_BAIT })
+    const { stdout, stderr } = await build('--allow-secrets', ...args)
+    expect(stdout + stderr).not.toMatch(/Tên nội bộ|Khách [AB]/)
+    // What the owner has to look at is still there.
+    expect(stdout + stderr).toMatch(/Quyền xem: Riêng tư\n.*~ index\.html\n.*! .*khoa\.txt/s)
+  })
+
+  it('stops when a file seems to hold a secret and lists each such file once, until that is allowed', async () => {
+    hub.seed('demo', {}, { 'index.html': 'a' })
+    write('dist', {
+      'index.html': 'b',
+      'khoa.txt': `${KEY_BAIT} ${SCANNER_BAIT}`,
+      'main.js': SCANNER_BAIT,
+      'ghi-chu.txt': PRIVATE_ADDRESS,
+      'tai-lieu.pdf': '%PDF',
+    })
+    const stopped = await build('--json')
+    expect(stopped.code).toBe(1)
+    expect(stopped.json().error).toMatchObject({ code: 'secrets_found', details: ['khoa.txt', 'main.js'] })
+    expect(hub.writes).toEqual([])
+    expect((await build()).stderr).toMatch(/--allow-secrets.+\n {2}- khoa\.txt\n {2}- main\.js\n$/)
+    // Nothing is published here, so nothing has to stop.
+    expect((await build('--dry-run')).code).toBe(0)
+
+    expect((await build('--allow-secrets')).code).toBe(0)
+    expect(hub.pages.get('demo')).toHaveLength(2)
+    expect(await build()).toMatchObject({ code: 0, stdout: expect.stringContaining('Không có gì thay đổi') })
+  })
+
+  it('publishes with an address or a file that nobody could look into, as before', async () => {
+    hub.seed('demo', {}, { 'index.html': 'a' })
+    write('dist', { 'index.html': PRIVATE_ADDRESS, 'tai-lieu.pdf': '%PDF' })
+    expect((await build()).code).toBe(0)
+  })
+
+  it('names no customer when the hub is the one that asks', async () => {
+    hub.seed('demo', {}, { 'index.html': 'a' })
+    write('dist', { 'index.html': 'b' })
+    const customer = { from: 'Khách A', to: null }
+    const body = { error: { code: 'customer_change_required', message: 'x', customer } }
+    hub.overrides.set('POST /api/publish/commit', { status: 409, body })
+    const result = await build()
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('Sửa khách hàng trên hub')
+    expect(result.stderr).not.toContain('Khách A')
+  })
+})
+
 describe('data that is never uploaded (syncExclude)', () => {
   const PIN = 'localStorage:pin'
   const CACHE = 'indexedDB:cache'
@@ -1152,6 +1278,8 @@ describe('the command line', () => {
     ['an invalid slug', ['push', '.', '--slug', '../x'], `Slug không hợp lệ: 1–${MAX_SLUG_LENGTH} ký tự`],
     ['a slug that is too long', ['push', '.', '--slug', 'a'.repeat(MAX_SLUG_LENGTH + 1)], 'Slug không hợp lệ'],
     ['a missing folder', ['push', 'khong-co', '--slug', 'demo'], 'Không có thư mục'],
+    ['a short commit of the app', ['push', '.', '--slug', 'demo', '--app-commit', '1a2b3c4'], 'đủ 40 ký tự'],
+    ['a leave for secrets outside an app build', ['push', '.', '--slug', 'demo', '--allow-secrets'], '--app-commit'],
   ])('explains %s', async (_name, args, message) => {
     const result = await cli(args)
     expect(result).toMatchObject({ code: 2, stdout: '' })

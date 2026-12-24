@@ -53,13 +53,19 @@ describe('GET /api/pages/:slug/snapshots', () => {
       const row = { key: `${SYNC_EXCLUDE_PREFIX}so-tay`, value }
       await db.insert(kvCache).values(row).onConflictDoUpdate({ target: kvCache.key, set: { value } })
     }
+    const exclusions = ['localStorage:pin']
     expect(await list()).toEqual({ sync: true, snapshots: [] })
-    for (const value of ['{"names":["localStorage:pin"],"fingerprint":"0"}', '{', '[]', 'null']) {
+    for (const value of ['{"names":[],"fingerprint":""}', '{', '[]', 'null']) {
       await note(value)
       expect(await list(), value).toEqual({ sync: true, snapshots: [] })
     }
+    await note('{"names":["localStorage:pin"],"fingerprint":"0"}')
+    expect(await list()).toEqual({ sync: true, exclusions, snapshots: [] })
     await note('{"names":["localStorage:pin"],"fingerprint":"0","missing":["localStorage:pin"]}')
-    expect(await list()).toEqual({ sync: true, missingExclusions: ['localStorage:pin'], snapshots: [] })
+    expect(await list()).toEqual({ sync: true, exclusions, missingExclusions: exclusions, snapshots: [] })
+    // The list of a page that does not sync now is the one it starts with later.
+    await db.update(pages).set({ sync: false })
+    expect(await list()).toEqual({ sync: false, exclusions, snapshots: [] })
   })
 
   it('lists the complete copies of the page, the one in use first, without their data', async () => {

@@ -47,6 +47,19 @@ export function describePlan(
   ]
 }
 
+/**
+ * The same for a build that an app repository publishes: anyone can read the log of a public repo, so without the title
+ * and the customer that the hub has for the page.
+ */
+export function describeAppBuild(plan: PublishPlan, limit: number): string[] {
+  return [
+    `Phiên bản mới của "${plan.slug}"`,
+    ...accessLine(plan),
+    ...changeLines(plan, limit),
+    ...warningLines(plan, 'đăng', limit),
+  ]
+}
+
 /** The same for an older version that comes back. */
 export function describeRestore(
   plan: RestorePlan,

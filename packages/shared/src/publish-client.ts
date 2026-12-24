@@ -59,6 +59,8 @@ export interface PublishOptions {
   customer?: CustomerNames | undefined
   /** New names on `syncExclude` for which the owner agreed that the hub deletes the page's copies (publish.ts). */
   deleteCopiesFor?: string[] | undefined
+  /** The commit of the app repository that built the files (publish.ts); needs an API token. */
+  appCommit?: string | undefined
   /** Gets the hub's answer to the commit, with `accessReset` for a page that changed hands. */
   onCommitted?: (answer: CommitResponse) => void
   onProgress?: (progress: PublishProgress) => void
@@ -312,6 +314,7 @@ export async function publishPage(options: PublishOptions): Promise<string> {
     ...(customerChange ? { customerChange } : {}),
     ...(options.customer ? { customer: options.customer } : {}),
     ...(options.deleteCopiesFor ? { deleteCopiesFor: options.deleteCopiesFor } : {}),
+    ...(options.appCommit ? { appCommit: options.appCommit } : {}),
   })
   // A commit whose answer got lost may exist: it is never repeated blindly, only when GitHub said "busy" before it.
   const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }

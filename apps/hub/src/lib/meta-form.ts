@@ -8,12 +8,17 @@ import {
   PAGE_TYPES,
   type PageMeta,
   PageMetaSchema,
+  SYNC_EXCLUDE_MAX_PATTERN_LENGTH,
+  SYNC_EXCLUDE_MAX_PATTERNS,
   viFold,
 } from '@docs-hub/shared'
 import { z } from 'zod'
+import { excludeOf, listedNames, mergeNames, namesAfter } from './sync-exclusions'
 
 // The page.json form as text: what the inputs hold, how it becomes valid metadata, and how typed text survives a
 // version that changed underneath. Shared by the publish screen and the metadata section.
+
+const NO_EXCLUSIONS = { names: [], typed: '', kind: 'localStorage' as const }
 
 export const MetaDraftSchema = z.object({
   title: z.string(),
@@ -29,6 +34,11 @@ export const MetaDraftSchema = z.object({
   entry: z.string(),
   spa: z.boolean(),
   sync: z.boolean(),
+  /** What stays on the device (sync-exclusions.ts): the list, and a name that is typed but not added to it yet. */
+  syncExclude: z
+    .object({ names: z.array(z.string()), typed: z.string(), kind: z.enum(['localStorage', 'indexedDB']) })
+    // Missing in a draft that this tab kept from before the field.
+    .default(NO_EXCLUSIONS),
 })
 export type MetaDraft = z.infer<typeof MetaDraftSchema>
 export type MetaField = keyof MetaDraft
@@ -47,6 +57,7 @@ export const META_FIELD_LABELS: Record<MetaField, string> = {
   entry: 'File mở đầu tiên',
   spa: 'Ứng dụng một trang',
   sync: 'Đồng bộ dữ liệu',
+  syncExclude: 'Dữ liệu chỉ nằm trên thiết bị',
 }
 
 export const EMPTY_DRAFT: MetaDraft = {
@@ -62,9 +73,11 @@ export const EMPTY_DRAFT: MetaDraft = {
   entry: 'index.html',
   spa: false,
   sync: false,
+  syncExclude: NO_EXCLUSIONS,
 }
 
-export function draftOf(meta: PageMeta): MetaDraft {
+/** `lost`: names in force that page.json lacks (PageMetaResponse.missingExclusions). */
+export function draftOf(meta: PageMeta, lost?: readonly string[]): MetaDraft {
   return {
     title: meta.title,
     type: meta.type,
@@ -78,6 +91,7 @@ export function draftOf(meta: PageMeta): MetaDraft {
     entry: meta.entry,
     spa: meta.spa,
     sync: meta.sync,
+    syncExclude: { ...NO_EXCLUSIONS, names: listedNames(meta, lost) },
   }
 }
 
@@ -98,12 +112,23 @@ const REQUIRED_MESSAGES: FieldErrors = {
   entry: 'Chọn một file .html; tên file không được có các ký tự \\ : ? #',
 }
 
-/** Valid metadata, or one Vietnamese message per field that is not. `saved` keeps what the form does not show. */
+/** Messages of the fields that hold lists, whichever of their limits is passed. */
+const LIST_MESSAGES: FieldErrors = {
+  tags: 'Tối đa 20 thẻ, mỗi thẻ tối đa 40 ký tự; cách nhau bằng dấu phẩy.',
+  syncExclude: `Mỗi loại tối đa ${SYNC_EXCLUDE_MAX_PATTERNS} tên, mỗi tên tối đa ${SYNC_EXCLUDE_MAX_PATTERN_LENGTH} ký tự.`,
+}
+
+/**
+ * Valid metadata, or one Vietnamese message per field that is not. `saved` keeps what the form does not show; `lost` as
+ * for draftOf().
+ */
 export function parseDraft(
   draft: MetaDraft,
   saved: PageMeta | null,
+  lost: readonly string[] = [],
 ): { meta: PageMeta; errors: null } | { meta: null; errors: FieldErrors } {
   const optional = (value: string) => value.trim() || undefined
+  const names = namesAfter(draft.syncExclude.names, draft.sync, listedNames(saved, lost))
   const fields = {
     $schema: saved?.$schema,
     title: draft.title,
@@ -118,28 +143,37 @@ export function parseDraft(
     entry: draft.entry.trim(),
     spa: draft.spa,
     sync: draft.sync,
-    syncExclude: saved?.syncExclude,
+    // With the lost names: page.json then says itself whether a save with a lost answer went through.
+    syncExclude: excludeOf(names, saved),
   }
   // Optional fields left blank are absent from page.json, not empty.
   const parsed = PageMetaSchema.safeParse(
     Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
   )
-  if (parsed.success) return { meta: parsed.data, errors: null }
+  // Saved without it, the page would upload what the owner is about to keep back, or the hub would keep its copies.
+  const isUnfinished = (draft.sync || saved?.sync) && draft.syncExclude.typed.trim() !== ''
+  if (parsed.success && !isUnfinished) return { meta: parsed.data, errors: null }
   const errors: FieldErrors = {}
-  for (const issue of parsed.error.issues) {
+  for (const issue of parsed.error?.issues ?? []) {
     const field = issue.path[0] as MetaField
     errors[field] ??=
-      field === 'tags'
-        ? 'Tối đa 20 thẻ, mỗi thẻ tối đa 40 ký tự; cách nhau bằng dấu phẩy.'
-        : issue.code === 'too_big'
-          ? `Dài quá: tối đa ${issue.maximum} ký tự.`
-          : (REQUIRED_MESSAGES[field] ?? 'Giá trị không hợp lệ.')
+      LIST_MESSAGES[field] ??
+      (issue.code === 'too_big'
+        ? `Dài quá: tối đa ${issue.maximum} ký tự.`
+        : (REQUIRED_MESSAGES[field] ?? 'Giá trị không hợp lệ.'))
   }
+  if (isUnfinished) errors.syncExclude ??= 'Tên này chưa vào danh sách. Bấm “Thêm tên”, hoặc xoá chữ trong ô.'
   return { meta: null, errors }
 }
 
+/** The kind of storage that is chosen for the next name is no change by itself. */
+const asText = ({ names, typed }: MetaDraft['syncExclude']) => JSON.stringify([names.toSorted(), typed])
+
+const sameField = (field: MetaField, a: MetaDraft, b: MetaDraft) =>
+  field === 'syncExclude' ? asText(a.syncExclude) === asText(b.syncExclude) : a[field] === b[field]
+
 export function sameDraft(a: MetaDraft, b: MetaDraft): boolean {
-  return (Object.keys(a) as MetaField[]).every((field) => a[field] === b[field])
+  return (Object.keys(a) as MetaField[]).every((field) => sameField(field, a, b))
 }
 
 /**
@@ -151,9 +185,20 @@ export function rebaseDraft(
   saved: MetaDraft,
   current: MetaDraft,
 ): { draft: MetaDraft; conflicts: MetaField[] } {
-  const typed = (Object.keys(draft) as MetaField[]).filter((field) => draft[field] !== saved[field])
+  // The list is merged name by name, so it is never in conflict.
+  const { syncExclude, ...texts } = draft
+  const merged = mergeNames(syncExclude.names, saved.syncExclude.names, current.syncExclude.names)
+  // Who is turning sync on decided it with this list on the screen: a name that went meanwhile stays on it.
+  const wanted = draft.sync && !saved.sync ? namesAfter(syncExclude.names, true, merged) : merged
+  const sync = draft.sync === saved.sync ? current.sync : draft.sync
+  const names = namesAfter(wanted, sync, current.syncExclude.names)
+  const typed = (Object.keys(texts) as (keyof typeof texts)[]).filter((field) => draft[field] !== saved[field])
   return {
-    draft: { ...current, ...Object.fromEntries(typed.map((field) => [field, draft[field]])) },
+    draft: {
+      ...current,
+      ...Object.fromEntries(typed.map((field) => [field, draft[field]])),
+      syncExclude: { ...syncExclude, names },
+    },
     conflicts: typed.filter((field) => current[field] !== saved[field] && current[field] !== draft[field]),
   }
 }

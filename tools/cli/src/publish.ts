@@ -48,6 +48,8 @@ export interface PublishInput {
   pageJson?: unknown
   meta?: MetaOverrides
   note?: string | undefined
+  /** The commit of the app repository that built the files: the hub lists the version as `app-build`. */
+  appCommit?: string | undefined
 }
 
 /** Everything checked and compared, nothing sent yet. */
@@ -60,6 +62,7 @@ export interface PublishPlan extends VersionPlan {
   /** Publishing would only repeat the current version. */
   upToDate: boolean
   note: string | undefined
+  appCommit: string | undefined
 }
 
 export function checkSlug(slug: string): void {
@@ -116,6 +119,7 @@ export async function planPublish(hub: HubClient, input: PublishInput): Promise<
       !Object.hasOwn(input.pageJson as object, 'customer'),
     upToDate,
     note,
+    appCommit: input.appCommit,
   }
 }
 
@@ -196,6 +200,7 @@ export async function executePublish(
       files: plan.files,
       base: plan.base,
       ...(plan.note === undefined ? {} : { note: plan.note }),
+      appCommit: plan.appCommit,
       ...(options.signal ? { signal: options.signal } : {}),
       ...asked,
       beforeCommit: () => stopWhenShared(hub, plan),

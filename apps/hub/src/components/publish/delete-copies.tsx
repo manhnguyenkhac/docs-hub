@@ -1,21 +1,29 @@
 import { type Ref, useId } from 'react'
 import { CHOICE_CLASS } from '@/components/form-styles'
+import { EXCLUSION_KINDS, splitName, unseenIn } from '@/lib/sync-exclusions'
 import { FieldError } from './field'
 
-const KINDS = { localStorage: 'khoá localStorage', indexedDB: 'cơ sở dữ liệu IndexedDB' } as const
+/** A name with its kind of storage. Spaces around it and hidden characters belong to the name, and nobody would see them. */
+export function ExclusionName({ name }: { name: string }) {
+  const { kind, text } = splitName(name)
+  const unseen = unseenIn(text)
+  return (
+    <>
+      <bdi className="whitespace-pre-wrap font-mono">{text}</bdi> ({EXCLUSION_KINDS[kind]}
+      {unseen && `, ${unseen}`})
+    </>
+  )
+}
 
 /** Names on `syncExclude` of a page, as the hub's answers write them: `localStorage:pin`. */
 export function ExclusionNames({ names }: { names: readonly string[] }) {
   return (
     <ul className="my-2 list-disc pl-5 [overflow-wrap:anywhere]">
-      {names.map((name) => {
-        const kind = name.startsWith('indexedDB:') ? 'indexedDB' : 'localStorage'
-        return (
-          <li key={name}>
-            <bdi className="font-mono">{name.slice(kind.length + 1)}</bdi> ({KINDS[kind]})
-          </li>
-        )
-      })}
+      {names.map((name) => (
+        <li key={name}>
+          <ExclusionName name={name} />
+        </li>
+      ))}
     </ul>
   )
 }

@@ -1,9 +1,10 @@
 /// <reference types="vite/client" />
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { createDb, pages, pageVersions } from '@docs-hub/db'
+import { ACCESS_KINDS, accessLog, createDb, pages, pageVersions } from '@docs-hub/db'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import hubConfig from '../../wrangler.jsonc?raw'
+import { CookieJar } from '../test/auth-flow.ts'
 import demo, { type DemoEnv } from './index.ts'
 import { SAMPLE_PAGES } from './sample-pages.ts'
 
@@ -85,6 +86,12 @@ describe('the demo', () => {
     expect(new Set(versions.map(({ status }) => status))).toEqual(new Set(['live']))
   })
 
+  it('has visits of every kind to look at', async () => {
+    await get(`${HUB}/api/health`)
+    const kinds = await createDb(env.DB).select({ kind: accessLog.kind }).from(accessLog)
+    expect(new Set(kinds.map(({ kind }) => kind))).toEqual(new Set(ACCESS_KINDS))
+  })
+
   it('puts the gate in front of every page', async () => {
     const open = await get('http://vuon-rau.localhost:5186/')
     expect(await open.text()).toContain('Vườn rau trên sân thượng')
@@ -101,6 +108,23 @@ describe('the demo', () => {
     expect(url.startsWith(`${HUB}/login/oauth/authorize?`)).toBe(true)
     expect(new URL((await get(url)).headers.get('Location') ?? '').pathname).toBe('/api/auth/callback/github')
     expect(await (await get(`${HUB}/assets/index.js`)).text()).toBe(`open("${HUB}/login/oauth/authorize")`)
+  })
+
+  it('answers the owner with the addresses of its own pages', async () => {
+    const jar = new CookieJar()
+    const visit = async (url: string, init: RequestInit & { headers?: Record<string, string> } = {}) => {
+      const response = await get(url, { ...init, headers: { ...init.headers, Cookie: jar.header() } })
+      jar.store(response)
+      return response
+    }
+    const body = JSON.stringify({ provider: 'github', callbackURL: '/', errorCallbackURL: '/login' })
+    const headers = { 'Content-Type': 'application/json', Origin: HUB }
+    const started = await visit(`${HUB}/api/auth/sign-in/social`, { method: 'POST', headers, body })
+    const authorized = await visit((await started.json<{ url: string }>()).url)
+    await visit(authorized.headers.get('Location') ?? '')
+
+    const access = await visit(`${HUB}/api/pages/vuon-rau/access`)
+    expect(await access.json()).toMatchObject({ url: 'http://vuon-rau.localhost:5186/' })
   })
 
   it('never reaches the network', async () => {

@@ -130,6 +130,9 @@
 - [~] **T4.7** Token API (tạo, hiện một lần, thu hồi) + CLI `docs-hub push`. #46
       Xong khi: `npx --no -- docs-hub push ./dir --slug demo` từ máy tạo phiên bản mới; token đã thu hồi bị từ chối. (Lệnh đổi theo D-62: `npx docs-hub` có thể tải nhầm gói trên npm.)
       Đã kiểm với hub giả (D-58, D-69): `tools/cli/src/bin.test.ts` (tiến trình thật tạo phiên bản mới; token bị từ chối thì không gửi gì), `main.test.ts`, `restore.test.ts`, `routes/tokens.test.ts` và `e2e/settings.spec.ts` (tạo, hiện một lần, thu hồi), `e2e/fullstack.spec.ts` (token đăng được trang tới khi bị thu hồi). Còn lại: hub production và GitHub thật (T2.9).
+- [~] **T4.8** Màn hình nhật ký truy cập: ai đã mở trang, ai bị từ chối. #61
+      Xong khi: trên khung iPhone, chủ xem được nhật ký của một trang và của mọi trang, lọc được lượt bị từ chối; API không vượt 10 ms CPU.
+      Đã kiểm (D-78): `e2e/access-log.spec.ts` (API giả), `routes/access-log.test.ts` (D1 trong workerd: lọc, phân trang, token bị từ chối, không lộ `ip_hash`, số hàng phải đọc), `gate-flow.test.ts` (gate thật ghi, hub thật đọc). Còn lại: đo CPU khi máy rảnh (`measure:cpu -- access-log`) và trên production (T3.7).
 
 ## M5 — Dữ liệu ứng dụng
 
@@ -146,19 +149,28 @@
 - [~] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu. #49
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
       Đã kiểm (D-66, D-68): `worker/backup/run.test.ts` (repo giả: commit sau khi snapshot đổi, hai bản 20 MB liên tiếp xong dưới 24 giờ), `worker/cron/index.test.ts`, `routes/backup.test.ts`, `e2e/backup.spec.ts` (tải zip, zip thiếu trang). Còn lại: `docs-hub-backup` thật (T1.6) và CPU trên production (T3.7).
-- [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
+- [~] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7). #67
       Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
+      Đã kiểm (D-82): cỡ snapshot, thời gian và lần khựng dài nhất với 25 tới 135 ảnh bịa; trang báo cho chủ khi dữ liệu quá 20 MB (`e2e/sync-client.spec.ts`, `loop.test.ts`). Còn lại: CPU của gate trên production (T3.7) và điện thoại thật.
 - [~] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json`, `syncExclude` (D-74, chủ duyệt 22/12/2026; ARCHITECTURE §4.6 "Loại trừ"). Đổi danh sách loại trừ thì xoá snapshot cũ của trang, vì chúng còn chứa phần vừa loại trừ. Phải xong trước khi bật `sync: true` cho bất kỳ trang nào. #57
       Xong khi: unit test `page.json` có và không có trường mới, giá trị được escape trong thuộc tính; e2e `sync.js` bỏ qua đúng khoá/DB được khai báo.
       Đã kiểm (D-74): `prepare-site` có và không có trường, escape trong thuộc tính; `sync-exclude.test.ts` (shared, hub), `exclusions.test.ts`, CLI và MCP; gate với D1 trong workerd (`sync.test.ts`, `sync-upload.test.ts`); mô hình nhiều máy `devices.test.ts`; e2e `meta`, `versions`, `snapshots`, `sync-client`, `sync-restore`, `sync-double`. Còn lại: schema và hướng dẫn trong `docs-hub-content`, `docs/SETUP.md` "Cập nhật về sau" bước 8 trên gate thật. Chỉ P1, P5, P7 có thể cần khai: P3 thành trang chỉ đọc, P8 không cần đồng bộ.
+- [~] **T5.7** Bật, tắt đồng bộ và khai dữ liệu không gửi lên hub ngay trong hub (F6, D-80). #65
+      Xong khi: e2e hai khung điện thoại: bật và tắt đồng bộ của một trang, thêm và bỏ tên, hai câu trả lời khi hub đang giữ bản dữ liệu; tắt được đồng bộ cả khi trang có lỗi file. Trên hub thật: khai một tên ở trang thử, deploy xong thì dữ liệu mang tên đó không có trong bản mới.
+      Đã kiểm: `e2e/sync-fields.spec.ts`, `content.test.ts`, `meta-form.test.ts`, `site-errors.test.ts`. Còn lại: cả chuỗi hub → deploy → gate thật.
+- [~] **T5.8** Nạp lại dữ liệu của một trang từ bản sao lưu (US7, D-81). #64
+      Xong khi: tải ZIP từ hub, hub mất mọi bản của trang, nạp ZIP thì thiết bị mới nhận lại đúng dữ liệu; tên đã loại trừ không quay về; dữ liệu của khách hàng cũ phải xác nhận mới nạp được. CPU mỗi mảnh dưới 10 ms trên production.
+      Đã kiểm: `routes/snapshots-import.test.ts` (D1 trong workerd), `e2e/backup-import.spec.ts` (hub, gate và `sync.js` thật trên máy). Còn lại: CPU trên production (T3.7) và file ZIP tải từ repo `docs-hub-backup` thật.
 
 ## M6 — Chuyển 8 trang
 
 - [~] **T6.1** Nhập lịch sử deploy còn lưu trên Vercel thành commit theo ngày thật. #22
       Lưu ý: lịch sử chỉ còn trên Vercel ở P1 (12 bản cũ, 24/11–07/12/2026, kiểm lại ngày 10/12) và P3 (4 bản cũ, ngày 18/11/2026); P7, P8 có lịch sử trong Git, các trang khác chỉ có một bản. Bản cũ hơn 30 ngày có thể bị xoá dần → lấy trước 18/12/2026.
-      Cách làm (D-46): `npm run vercel-history -w @docs-hub/migrate -- --page ../docs-hub-content/pages/<slug>` trên một nhánh của repo nội dung, merge bằng merge commit (không squash). Phần nạp `page_versions` nguồn `import` (đọc trailer `Vercel-Deployment`/`Deployed-At` trong `git log`) làm khi hub có D1 production; task giữ `[~]` tới lúc đó.
-      Xong khi: mỗi trang có ít nhất một phiên bản nguồn `import`.
-- [ ] **T6.2** Trang trợ giúp chuyển dữ liệu: deploy tạm lên project Vercel cũ, đẩy dữ liệu sang hub (cần bạn đồng ý từng project).
+      Cách làm (D-46): `npm run vercel-history -w @docs-hub/migrate -- --page ../docs-hub-content/pages/<slug>` trên một nhánh của repo nội dung, merge bằng merge commit (không squash). Hub đọc nguồn và ngày deploy thẳng từ trailer của commit, không nạp `page_versions` (D-75).
+      Xong khi: danh sách phiên bản mà GitHub trả về cho P1 và P3 trên `main` có đủ các bản cũ (12 và 1); trang không còn bản cũ trên Vercel có commit sao lưu bản đang chạy.
+      Đã kiểm trên nhánh của PR #8 repo nội dung: API của GitHub trả về đủ 12 và 1 bản (trên `main` trước đó: 0 và 0). Còn lại: kiểm lại trên `main` sau khi merge.
+- [~] **T6.2** Chuyển dữ liệu của app sang địa chỉ mới bằng file: đoạn mã chỉ đọc ở địa chỉ cũ, mục **Dữ liệu** ở trang mới (D-76). #63
+      Công cụ và hướng dẫn cho P1, P5 ở PR #9 của repo nội dung; P3 có hướng dẫn xuất riêng, P7 có sẵn xuất và nhập. Còn lại: hub và gate production, rồi chủ chuyển dữ liệu thật.
       Lưu ý: P3 và P7 lưu dữ liệu cả qua API phía server (không chỉ trong trình duyệt); dùng kết quả T1.9.
       Xong khi: với mỗi app có dữ liệu, bạn xác nhận dữ liệu trên địa chỉ mới khớp trên từng thiết bị đang có dữ liệu.
 - [ ] **T6.3** Kiểm tra tính năng từng trang trên địa chỉ mới: mục lục, In/PDF, nút sao chép, theo dõi tiến độ, service worker.
@@ -166,8 +178,9 @@
       Xong khi: checklist P1–P8 trong `INVENTORY.md` đều ✓.
 - [ ] **T6.4** Đặt mức truy cập cho từng trang.
       Xong khi: thử bằng trình duyệt ẩn danh: không mở được trang nội bộ; link chia sẻ cho khách hoạt động.
-- [ ] **T6.5** Repo app riêng (P7, P8): workflow build và commit vào repo nội dung.
+- [~] **T6.5** Repo app riêng (P7, P8): workflow build rồi đăng trang lên hub bằng token API (D-77, hướng dẫn `docs/APP-REPO.md`). #62
       Xong khi: push vào repo app thì trang cập nhật trên địa chỉ mới.
+      Đã kiểm trên máy: `tools/cli/src/app-repo.test.ts` (luật an toàn của workflow; script của workflow chạy với hub giả và một ứng dụng nhỏ; commit cũ không đăng đè), `main.test.ts`, `routes/publish.test.ts`, `catalog/reconcile.test.ts`. Đã kiểm trên GitHub (22/12/2026, một nhánh tạm): gọi bằng mã commit thì bước đầu nhận đúng phiên bản, và từ chối đăng từ nhánh không phải mặc định. Còn lại: tag `cli-v1.0.0`, một lượt đăng trọn vẹn với hub thật (T2.9), rồi P7 và P8.
 - [ ] **T6.6** Thay 8 địa chỉ cũ bằng trang chuyển hướng (cần bạn đồng ý).
       Xong khi: 8 địa chỉ cũ chuyển hướng tới địa chỉ mới; ghi vào `INVENTORY.md`.
 
@@ -181,5 +194,4 @@
 
 - Domain riêng (eu.org được duyệt hoặc domain khác), nếu kiểm chứng gắn được vào Pages branch.
 - Passkey cho chủ sở hữu.
-- Màn hình xem nhật ký truy cập.
 - Tự động cập nhật `gate-ref` khi phát hành gate mới.

@@ -12,7 +12,7 @@ export interface ChosenFile {
 /** Files the operating system or git leaves in a folder (any letter case); they are never part of a page. */
 const LEFTOVERS: ReadonlySet<string> = new Set(['__macosx', '.ds_store', 'thumbs.db', 'desktop.ini', '.git'])
 
-const isHtml = (path: string) => /\.html?$/i.test(path)
+export const isHtml = (path: string) => /\.html?$/i.test(path)
 
 /**
  * Cleans a list of picked or unzipped files: `\` becomes `/`, names become NFC (macOS may store "ả" as two characters
@@ -42,6 +42,13 @@ export function cleanSiteFiles<T extends { path: string }>(files: readonly T[]):
 export function entryOptions(paths: readonly string[]): string[] {
   return paths.filter((path) => PageMetaSchema.shape.entry.safeParse(path).success)
 }
+
+/** By the names that build tools and guides give it. */
+const SERVICE_WORKER = /(?:^|[/_-])(?:sw|service[_-]?worker)(?:[._-][^/]*)?\.m?js$/i
+
+/** A file that is probably the page's own service worker, which may go on showing the HTML it has stored. */
+export const serviceWorkerIn = (paths: readonly string[]): string | undefined =>
+  paths.find((path) => SERVICE_WORKER.test(path))
 
 /** The file that is clearly meant to open first, or null when the owner has to choose. */
 export function suggestEntry(paths: readonly string[]): string | null {

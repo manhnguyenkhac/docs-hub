@@ -8,7 +8,7 @@ import {
   viFold,
 } from '@docs-hub/shared'
 import { BACKUP_PAGE_PREFIX } from '../backup/snapshots.ts'
-import { hubCommitSlug } from '../content/commit-message.ts'
+import { commitOrigin, hubCommitSlug } from '../content/commit-message.ts'
 import { type ContentRepo, ContentRepoError, type PageDir } from './content-repo.ts'
 import {
   type CustomerState,
@@ -136,7 +136,7 @@ function catalogRow(dir: PageDir, meta: PageMeta, source: VersionSource) {
  */
 const RECORDED_VERSION = `SELECT v.id FROM page_versions v
   WHERE v.id = (SELECT max(id) FROM page_versions WHERE slug = json_extract(j.value, '$.slug'))
-    AND v.tree_sha = json_extract(j.value, '$.treeSha') AND (v.deploy_status <> 'pending' OR v.source = 'hub')`
+    AND v.tree_sha = json_extract(j.value, '$.treeSha') AND (v.deploy_status <> 'pending' OR v.source IN ('hub', 'app-build'))`
 
 /** Adds a pending version per row; one already recorded for the commit keeps its source and deploy status. */
 const upsertVersions = (commit: string, message: string, rows: string): Statement => ({
@@ -320,7 +320,8 @@ export interface HubCommit {
 export async function recordHubCommit(db: Db, change: HubCommit, now: number): Promise<{ reset: boolean }> {
   const { slug, commit, treeSha, message, meta, created, transferred = false, seen, names = null } = change
   const isNewFolder = change.isNewFolder ?? created
-  const row = { ...catalogRow({ slug, treeSha }, meta, 'hub'), ...(seen !== undefined && { seen }) }
+  const source = commitOrigin(slug, message).source ?? 'hub'
+  const row = { ...catalogRow({ slug, treeSha }, meta, source), ...(seen !== undefined && { seen }) }
   const json = JSON.stringify([row])
   // The same rule as below (D-41, D-48): a slug that changes hands never keeps the access of the page before it. A row
   // written by a newer commit meanwhile is left as it is, but the owner's word about this one still counts.
@@ -419,7 +420,8 @@ export async function reconcileCatalog(options: ReconcileOptions): Promise<Recon
       const excluded = excludedNames(meta.syncExclude)
       repairs.push({ ...dir, sync: meta.sync, excluded, isRepair: true, seen: seen.get(dir.slug) ?? null })
     } else if (meta) {
-      rows.push({ ...catalogRow(dir, meta, dir.slug === hubSlug ? 'hub' : 'push'), seen: seen.get(dir.slug) ?? null })
+      const source = dir.slug === hubSlug ? commitOrigin(dir.slug, head.message).source : null
+      rows.push({ ...catalogRow(dir, meta, source ?? 'push'), seen: seen.get(dir.slug) ?? null })
     } else {
       invalid.push(dir.slug)
       nextInvalid[dir.slug] = dir.treeSha

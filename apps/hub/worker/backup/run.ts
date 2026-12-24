@@ -58,7 +58,7 @@ async function backUpAccess(db: Db, repo: BackupRepo): Promise<string | null> {
 async function backUpNextChunk(db: Db, repo: BackupRepo, now: number): Promise<string | null> {
   const job = await nextBackupJob(db, now)
   if (!job) return null
-  const { slug, snapshot, progress } = job
+  const { slug, snapshot, customer, progress } = job
   if (progress.tries >= MAX_TRIES) {
     await dropProgress(db, snapshot.id)
     return `${slug} snapshot ${snapshot.id} given up after ${MAX_TRIES} tries`
@@ -76,7 +76,7 @@ async function backUpNextChunk(db: Db, repo: BackupRepo, now: number): Promise<s
 
   const files = blobs.map((sha, i) => ({ ...file, path: `payload-${String(i + 1).padStart(3, '0')}.txt`, sha }))
   const names = files.map(({ path }) => path)
-  const manifest = backupJson(snapshotManifest(slug, snapshot, payloadVersion, names))
+  const manifest = backupJson(snapshotManifest(slug, snapshot, payloadVersion, names, customer))
   let latest: string
   try {
     // A tree of its own replaces the whole folder, so no file of a longer snapshot stays behind.

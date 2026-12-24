@@ -5,13 +5,13 @@ import { sha256Hex } from '@docs-hub/shared'
 import { SYNC_CHUNK_MAX_BYTES } from '../../../gate/src/sync-protocol.ts'
 
 /** Cuts text as sync.js does: rows of at most SYNC_CHUNK_MAX_BYTES that never split a character. */
-export function rowsOf(payload: string): string[] {
+export function rowsOf(payload: string, maxBytes = SYNC_CHUNK_MAX_BYTES): string[] {
   const bytes = new TextEncoder().encode(payload)
   // Without ignoreBOM a row that starts with U+FEFF would lose that character.
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const rows: string[] = []
   for (let start = 0; start < bytes.length; ) {
-    let end = Math.min(start + SYNC_CHUNK_MAX_BYTES, bytes.length)
+    let end = Math.min(start + maxBytes, bytes.length)
     while (end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
     rows.push(decoder.decode(bytes.subarray(start, end)))
     start = end

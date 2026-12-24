@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
-import { UNZIP_LIMITS, UnzipError, unzipBlob, unzipSite } from './unzip'
+import { openArchive, UNZIP_LIMITS, UnzipError, unzipBlob, unzipSite } from './unzip'
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
@@ -92,7 +92,8 @@ describe('unzipSite', () => {
     const content = strToU8('<h1>Xin chào</h1>')
     const stored = zipSync({ 'a/anh.png': strToU8('x'), 'a/index.html': [content, { level: 0 }] })
     const damaged = stored.slice()
-    const at = damaged.lastIndexOf('X'.charCodeAt(0))
+    // Not just the last X: the directory after the content holds the time of packing, which has that byte at times.
+    const at = stored.findIndex((_, i) => text(stored.subarray(i, i + 3)) === 'Xin')
     damaged[at] = 'Y'.charCodeAt(0)
     expect(codeOf(() => unzipSite(stored))).toBe('ok')
     expect(codeOf(() => unzipSite(damaged))).toBe('corrupt index.html')
@@ -151,4 +152,36 @@ it('answers the worker with blobs, or with the error as plain data', async () =>
   expect(reply).toMatchObject({ ok: true, files: [{ path: 'index.html' }], skipped: [] })
   if (reply.ok) expect(await reply.files[0]?.blob.text()).toBe('<p>1</p>')
   expect(await unzipBlob(new Blob(['không phải zip']))).toEqual({ ok: false, code: 'unreadable', path: undefined })
+})
+
+describe('openArchive', () => {
+  const archive = zipSync({ 'a/b.txt': strToU8('một'), 'c.txt': [strToU8('hai'), { level: 0 }] })
+  const failure = (read: Promise<unknown>) =>
+    read.then(
+      () => 'ok',
+      (error) =>
+        codeOf(() => {
+          throw error
+        }),
+    )
+
+  it('lists the files with their folders and unpacks the one that is asked for', async () => {
+    const files = openArchive(archive)
+    expect(files.map(({ path, size }) => [path, size])).toEqual([
+      ['a/b.txt', 5],
+      ['c.txt', 3],
+    ])
+    expect(await Promise.all(files.map(async (file) => text(await file.read())))).toEqual(['một', 'hai'])
+  })
+
+  it('tells a damaged file from the others', async () => {
+    const [damaged, whole] = openArchive(patchDirectory(archive, CRC, 1, 4))
+    expect(await failure(damaged?.read() ?? Promise.resolve())).toBe('corrupt a/b.txt')
+    expect(text((await whole?.read()) ?? new Uint8Array())).toBe('hai')
+  })
+
+  it('refuses what is too large or no archive', () => {
+    expect(codeOf(() => openArchive(archive, { ...UNZIP_LIMITS, archiveBytes: 10 }))).toBe('archive_too_large')
+    expect(codeOf(() => openArchive(strToU8('không phải zip')))).toBe('unreadable')
+  })
 })

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { Archive, ArchiveRestore, Pencil, Upload } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ErrorAlert } from '@/components/error-alert'
 import { MetaEditor } from '@/components/publish/meta-editor'
 import { Section } from '@/components/screen'
@@ -16,6 +16,7 @@ import { META_FIELD_LABELS } from '@/lib/meta-form'
 import { errorCode, failureMessage } from '@/lib/publish-errors'
 import { PROGRESS_TEXT } from '@/lib/versions/labels'
 import { useDeployProgress } from '@/lib/versions/use-followed-versions'
+import { SyncRow } from './sync-row'
 
 /** page.json of the page: what it says, editing it, archiving the page and the way to publish a new version. */
 export function MetaSection({ page }: { page: CatalogPage }) {
@@ -29,19 +30,28 @@ export function MetaSection({ page }: { page: CatalogPage }) {
 function MetaPanel({ page }: { page: CatalogPage }) {
   // Text typed before a reload opens the editor again.
   const [editing, setEditing] = useState(() => loadDraft(metaDraftKey(page.slug)) !== null)
+  /** The owner opened the editor to change the data sync. */
+  const [atSync, setAtSync] = useState(false)
   const [saved, setSaved] = useState<{ text: string; commit?: string | undefined } | null>(null)
   const editButton = useRef<HTMLButtonElement>(null)
+  const syncButton = useRef<HTMLButtonElement>(null)
   const wasEditing = useRef(editing)
   useEffect(() => {
-    if (wasEditing.current && !editing) editButton.current?.focus()
+    if (wasEditing.current && !editing) (atSync ? syncButton : editButton).current?.focus()
     wasEditing.current = editing
-  }, [editing])
+  }, [editing, atSync])
+  const edit = (sync: boolean) => {
+    setSaved(null)
+    setAtSync(sync)
+    setEditing(true)
+  }
 
   return (
     <div className="min-w-0">
       {editing ? (
         <MetaEditor
           page={page}
+          startAtSync={atSync}
           onSaved={(text, commit) => {
             setSaved({ text, commit })
             setEditing(false)
@@ -53,7 +63,9 @@ function MetaPanel({ page }: { page: CatalogPage }) {
         />
       ) : (
         <>
-          <MetaList page={page} />
+          <MetaList page={page}>
+            <SyncRow ref={syncButton} slug={page.slug} onEdit={() => edit(true)} />
+          </MetaList>
           <div className="mt-4 flex flex-wrap gap-2">
             <Link
               to="/publish"
@@ -63,15 +75,7 @@ function MetaPanel({ page }: { page: CatalogPage }) {
               <Upload aria-hidden="true" />
               Đăng phiên bản mới
             </Link>
-            <Button
-              ref={editButton}
-              variant="outline"
-              className="min-h-11 px-4"
-              onClick={() => {
-                setSaved(null)
-                setEditing(true)
-              }}
-            >
+            <Button ref={editButton} variant="outline" className="min-h-11 px-4" onClick={() => edit(false)}>
               <Pencil aria-hidden="true" />
               Sửa thông tin
             </Button>
@@ -92,7 +96,8 @@ function DeployText({ slug, commit }: { slug: string; commit: string }) {
   return ` ${PROGRESS_TEXT[useDeployProgress(slug, commit)]}`
 }
 
-function MetaList({ page }: { page: CatalogPage }) {
+/** `children`: rows with more than a text. */
+function MetaList({ page, children }: { page: CatalogPage; children: ReactNode }) {
   const rows: [string, string | null][] = [
     [META_FIELD_LABELS.type, label(TYPE_LABELS, page.type)],
     [META_FIELD_LABELS.status, label(STATUS_LABELS, page.status)],
@@ -113,6 +118,7 @@ function MetaList({ page }: { page: CatalogPage }) {
           </dd>
         </div>
       ))}
+      {children}
     </dl>
   )
 }
