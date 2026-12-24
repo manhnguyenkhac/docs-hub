@@ -164,6 +164,7 @@ function VersionHistory({ page }: { page: CatalogPage }) {
           slug={slug}
           version={restoring.version}
           gone={gone}
+          isApp={page.type === 'app'}
           open={restoring.open}
           onClose={() => setRestoring({ ...restoring, open: false })}
           onRestored={(commit, note) => setAnswered({ source: restoring.version, commit, note })}

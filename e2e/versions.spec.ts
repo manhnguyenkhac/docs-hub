@@ -622,6 +622,8 @@ test.describe('restore', () => {
     await expect(confirm(page)).toContainText('Một phiên bản mới được tạo')
     await expect(confirm(page)).toContainText('gồm mọi file và cả thông tin mô tả')
     await expect(confirm(page)).not.toContainText(/deploy|page\.json|Hub/)
+    // This page is a runbook: it keeps no data.
+    await expect(confirm(page)).not.toContainText('Đồng bộ')
     await expect(confirm(page)).toContainText('vài phút')
     await confirm(page).getByRole('button', { name: 'Khôi phục' }).click()
 
@@ -679,6 +681,14 @@ test.describe('restore', () => {
     await expect(history(page).getByRole('status')).toHaveText(
       'Đã tạo phiên bản mới từ bản 05/12/2026 08:05. Trang vẫn ở trạng thái Đã gỡ.',
     )
+  })
+
+  test('says that the version of an app brings its own data sync setting', async ({ page }) => {
+    await mockApi(page, {}, { ...ENTRY, type: 'app' })
+    await page.goto(`/pages/${SLUG}`)
+    await restoreButton(page, 1).click()
+    await expect(confirm(page)).toContainText('Đồng bộ dữ liệu cũng bật hoặc tắt theo bản này')
+    await expect(confirm(page)).toContainText('danh sách dữ liệu chỉ nằm trên thiết bị không mất tên nào')
   })
 
   test('asks what it means when the old version names another customer', async ({ page }) => {

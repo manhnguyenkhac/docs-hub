@@ -84,7 +84,7 @@ function FilePanel({ onPick }: { onPick: (files: File[]) => void }) {
 }
 
 /** A native file input that looks like a button: the label is the touch target, the input keeps the keyboard. */
-function FileButton({
+export function FileButton({
   children,
   className,
   onPick,

@@ -153,13 +153,15 @@ export function SelectField({
 }
 
 export function CheckField({
+  name,
   label,
   hint,
   error,
+  announce,
   checked,
   disabled,
   onChange,
-}: FieldProps & { checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+}: FieldProps & { name?: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   const id = useId()
   return (
     <div className="min-w-0">
@@ -167,6 +169,7 @@ export function CheckField({
         <input
           {...described(id, { label, hint, error })}
           id={id}
+          name={name}
           type="checkbox"
           checked={checked}
           disabled={disabled}
@@ -180,7 +183,9 @@ export function CheckField({
           {hint}
         </p>
       )}
-      <FieldError id={`${id}-error`}>{error}</FieldError>
+      <FieldError id={`${id}-error`} announce={announce}>
+        {error}
+      </FieldError>
     </div>
   )
 }

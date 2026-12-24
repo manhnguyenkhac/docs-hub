@@ -14,7 +14,7 @@ import { errorMessage, failureMessage, publishErrorCode } from '@/lib/publish-er
 
 export type PublishJob = Pick<
   PublishOptions,
-  'slug' | 'meta' | 'files' | 'base' | 'note' | 'customerChange' | 'customer'
+  'slug' | 'meta' | 'files' | 'base' | 'note' | 'customerChange' | 'customer' | 'deleteCopiesFor'
 >
 
 export type PublishState =
@@ -49,8 +49,14 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** Runs one publish at a time and keeps its progress for the screen; leaving the screen cancels it. */
-export function usePublish(onDone: (job: PublishJob, commit: string, accessReset?: AccessReset) => void) {
+/**
+ * Runs one publish at a time and keeps its progress for the screen; leaving the screen cancels it. `onAsked` gets the
+ * names for which the hub wants to delete the copies of the page's data first (409 copies_deletion_required).
+ */
+export function usePublish(
+  onDone: (job: PublishJob, commit: string, accessReset?: AccessReset) => void,
+  onAsked: (names: readonly string[]) => void,
+) {
   const [state, setState] = useState<PublishState>({ status: 'idle' })
   const controller = useRef<AbortController | null>(null)
   /**
@@ -109,6 +115,7 @@ export function usePublish(onDone: (job: PublishJob, commit: string, accessReset
       if (code === 'commit_unknown' && !unanswered.current.has(attempt)) {
         unanswered.current.set(attempt, job.customerChange ?? null)
       }
+      if (code === 'copies_deletion_required' && error instanceof PublishError) onAsked(error.exclusions)
       const maybeDone = unanswered.current.has(attempt) && (code === 'slug_taken' || code === 'page_changed')
       setState({
         status: 'failed',

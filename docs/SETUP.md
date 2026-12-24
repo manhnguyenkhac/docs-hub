@@ -452,7 +452,7 @@ Bookmark là dấu mốc thời gian của D1, dùng để quay lại khi migrat
 5. Deploy riêng trang thử: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=trang-thu`.
 6. Kiểm tra đủ bảng ở 6.4 với `trang-thu`, kể cả dòng Fail closed.
 7. Khi tất cả đạt: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=all`.
-8. Kiểm từng trang có `sync: true` đã chạy gate mới, **trước khi** khai `syncExclude` cho trang đầu tiên. Mở trang từ hub, rồi trong cùng trình duyệt mở `https://<slug>.<pages-project>.pages.dev/__hub/sync.js` và tìm chuỗi `exclude=`. Có là đạt. Không có thì deploy lại riêng trang đó: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=<slug>`. Chưa đủ mọi trang thì chưa khai `syncExclude` cho trang nào.
+8. Bỏ qua bước này ở lần triển khai đầu tiên: tag gate đầu tiên đã biết so danh sách `syncExclude` (D-74, D-80). Chỉ làm khi nghi một trang còn chạy gate cũ hơn. Kiểm từng trang có `sync: true`: mở trang từ hub, rồi trong cùng trình duyệt mở `https://<slug>.<pages-project>.pages.dev/__hub/sync.js` và tìm chuỗi `exclude=`. Có là đạt. Không có thì deploy lại riêng trang đó: `gh workflow run deploy-pages.yml --repo <owner>/docs-hub-content -f slug=<slug>`. Chưa đủ mọi trang thì chưa thêm tên cho trang nào.
 
 Bước 8 cần làm lại sau **mỗi lần đưa `gate-ref` về một tag cũ**. Gate cũ không so danh sách `syncExclude`: khai tên cho một trang còn chạy gate cũ thì trang vẫn gửi phần đó lên hub (D-74).
 

@@ -876,7 +876,7 @@
 
 ### D-74 · Trang khai dữ liệu không đồng bộ trong `page.json` (T5.6, 22/12/2026)
 
-- **Trạng thái:** chủ sở hữu duyệt trường mới ngày 22/12/2026. Chưa trang nào khai `syncExclude` cho tới khi xong "Thứ tự triển khai" ở dưới.
+- **Trạng thái:** chủ sở hữu duyệt trường mới ngày 22/12/2026. Chưa trang nào khai `syncExclude` cho tới khi xong "Thứ tự triển khai" ở dưới. **Thay thế một phần bởi D-80:** form đăng phiên bản mới tự hỏi trước khi xoá bản dữ liệu, và lần triển khai đầu không cần bước kiểm gate.
 - **Phạm vi:** chỉ P1, P5 và P7 có thể cần trường này. P3 thành trang chỉ đọc và P8 không cần đồng bộ (chủ quyết định 22/12/2026), nên cả hai không bật `sync`. Trang có mã PIN hay khoá riêng phải khai tên trước hoặc cùng lúc bật `sync: true`.
 - **Bối cảnh:** `sync.js` chép toàn bộ localStorage và IndexedDB của trang. Danh sách loại trừ mặc định chỉ biết các SDK đăng nhập phổ biến (D-45); trang có mã PIN hay khoá riêng phải tự khai. Snapshot nằm trong D1 và repo sao lưu dưới dạng chữ thường (D-65, D-66). Một `page.json` thiếu tên có thể đến từ tab cũ, CLI cũ, phiên bản cũ hay một lần `git push` quên: hub không phân biệt được quên với cố ý bỏ.
 - **Nguyên tắc:** không chắc thì dừng đồng bộ, không gửi. Trang vẫn chạy, dữ liệu ở lại máy.
@@ -988,3 +988,62 @@
   - Bộ nhớ tạm chỉ giữ một thứ: sao chép địa chỉ thì ô mật khẩu thôi báo "Đã sao chép", để mật khẩu chỉ hiện một lần không bị ẩn đi khi chưa lưu.
   - Lịch sử bắt đầu với 5 bản mới nhất, xuống tới bản đang chạy. Bản đã hiện thì không bị giấu lại khi có bản mới hơn; hub nhớ theo từng trang tới khi tải lại.
 - **Đã loại:** đưa `PAGES_HOST` vào bản build của SPA (thêm một chỗ phải cấu hình và có thể lệch với Worker); chuyển "Đăng phiên bản mới" lên đầu màn hình ("Sửa thông tin" vẫn nằm dưới danh sách dài).
+
+### D-80 · Bật đồng bộ và khai dữ liệu không gửi lên hub ngay trong hub (T5.7, 22/12/2026)
+
+- **Bối cảnh:** D-74 có trường `syncExclude` và câu hỏi trước khi xoá bản dữ liệu, nhưng chỉ CLI và `git push` khai được tên, và công tắc đồng bộ trong hub bị khoá. Chủ dùng điện thoại nên cần làm được cả hai trong hub.
+- **Lựa chọn:**
+  - Công tắc và danh sách tên nằm trong một phần gập riêng ở form sửa thông tin, form trang mới và form phiên bản mới. Tiêu đề phần này luôn nói đang bật hay đang tắt, và phần tự mở khi lựa chọn khác với bản đã lưu: bản nháp giữ lại không được bật đồng bộ mà chủ không thấy.
+  - Đang bật đồng bộ thì tên đã lưu không có nút "Bỏ", vì hub giữ tên đó dù bản mới thiếu. Tắt đồng bộ thì bỏ được. Tắt, bỏ tên rồi bật lại trong cùng một lần sửa thì tên trở lại danh sách.
+  - Tên đang gõ mà chưa bấm "Thêm tên" thì không lưu được. Lưu lặng lẽ thì mã PIN mà chủ tưởng đã khai sẽ bị gửi đi.
+  - Tên có khoảng trắng ở hai đầu, dấu nháy bao quanh hoặc ký tự ẩn thì form hỏi lại, không tự sửa: D-74 coi chúng là một phần của tên, nhưng thường là do bàn phím điện thoại hoặc do chép từ câu trả lời của AI.
+  - **Form đăng phiên bản mới tự hỏi trước khi xoá bản dữ liệu** (thay một câu của D-74). Phiên bản đầu tiên có mã PIN là lúc cần khai tên nhất, còn chuyển sang form khác thì mất các file đã chọn. Nút lưu trữ vẫn chỉ sang form sửa thông tin.
+  - **Tắt đồng bộ luôn làm được**, kể cả khi trang có lỗi file. Hub chỉ kiểm luật `site/` khi bật. Tắt là việc phải làm gấp khi thấy dữ liệu bí mật đang được gửi đi.
+  - Tắt đồng bộ **không** dừng việc sao lưu bản dữ liệu mới nhất đang có trên hub: dữ liệu cuối cùng của trang vẫn nên có bản sao. Form nói rõ điều này, và chỉ cách để hub xoá các bản đang giữ: thêm tên vào danh sách.
+  - Tên mà `page.json` đánh mất được coi như mọi tên khác trong danh sách và được ghi lại ở mọi lần lưu.
+  - Danh sách đổi đồng thời ở máy khác được gộp theo từng tên, không báo xung đột.
+- **Lần triển khai đầu không cần bước kiểm gate của D-74:** chưa có tag `gate-v*` nào và chưa gate nào được deploy, nên gate đầu tiên đã biết so danh sách. Cần deploy cả hub và gate trước khi bật đồng bộ cho trang đầu tiên.
+- **Đã loại:** tự cắt khoảng trắng; ô văn bản nhiều dòng, mỗi dòng một tên (không gắn được lỗi và loại dữ liệu vào từng tên); đọc `GET /meta` ở màn hình trang (3 lượt gọi GitHub mỗi lần mở; hàng `sync:exclude:<slug>` là danh sách gate đang dùng).
+- **Chấp nhận:**
+  - Chỉ loại trừ được cả khoá localStorage hoặc cả cơ sở dữ liệu IndexedDB, không loại được một mục bên trong.
+  - Trang tạo lại qua hub ở một địa chỉ cũ bắt đầu với danh sách của chính nó (D-74) và nay bật được đồng bộ ngay. Thiết bị chọn "Giữ dữ liệu" khi đó gửi cả phần mà danh sách cũ từng giữ lại.
+  - Hub không biết file HTML là UTF-16 khi bật đồng bộ cho trang đã có: deploy dừng với lỗi rõ ràng, trang giữ bản cũ.
+
+### D-81 · Nạp dữ liệu của trang từ bản sao lưu (T5.8, 22/12/2026)
+
+- **Bối cảnh:** D-66 và D-68 sao lưu được dữ liệu, nhưng không có đường đưa bản sao trở lại khi hub đã mất nó. US7 cần cả hai chiều.
+- **Lựa chọn:**
+  - **Trình duyệt đọc file, hub chỉ nhận từng mảnh.** File là ZIP của hub, ZIP mà GitHub tạo từ repo `docs-hub-backup`, hoặc `manifest.json` cùng các file payload. Trình duyệt kiểm kích thước, CRC và SHA-256, đọc thử bằng chính bộ đọc của `sync.js`, bỏ phần trang khai là chỉ nằm trên thiết bị rồi mới gửi. Hub chỉ có 10 ms CPU một request (D-14), không giải nén hay đọc được 20 MB.
+  - **Hub gọi đúng đoạn mã nhận mảnh của gate** (`receiveChunk`), nên mọi giới hạn cũ giữ nguyên: 20 MB một bản, 60 MB một trang, 300 MB tất cả, hạn mức mảnh mỗi ngày, danh sách loại trừ, mốc đặt lại trang.
+  - Hub tự đặt mã thiết bị, thời điểm và lý do. Bản nạp mang giờ lúc nạp nên mọi thiết bị nhận nó như sau "Dùng lại" (D-70), và một thay đổi làm sau đó vẫn thắng. Mã thiết bị là một hằng số không trình duyệt nào có, vì giữ mã gốc thì chính thiết bị đó tưởng đây là bản nó vừa gửi.
+  - **Dữ liệu của khách hàng cũ:** phải đánh dấu một ô mới nạp được khi manifest ghi khách hàng khác, khi bản đó có từ trước lần đặt lại trang, hoặc khi manifest không ghi khách hàng nào. `manifest.json` vì vậy có thêm trường `customer`.
+  - Không nạp khi trang tắt đồng bộ, đã gỡ, không còn trong danh mục, hoặc hub chưa ghi được danh sách loại trừ.
+  - Chỉ phiên của chủ gọi được, không có scope nào cho token: bước lọc và lời cảnh báo khách hàng chỉ có ở trình duyệt.
+- **Đã loại:** một đường ghi thứ hai trong hub (hai bản của cùng một luật sẽ lệch nhau); cấm hẳn dữ liệu của khách hàng cũ (chủ có thể vừa sửa tên khách hàng và cần đúng dữ liệu đó).
+- **Chấp nhận:**
+  - Bản nạp thắng cả dữ liệu mới hơn còn trên một thiết bị chưa gửi. Dữ liệu đó vẫn được giữ thành một bản trong lịch sử. Khi hub chưa có bản nào của trang, hộp thoại nhắc mở trang trên thiết bị còn dữ liệu trước.
+  - Trang đã gần đầy 60 MB thì các bản cũ nhất bị xoá ngay từ mảnh đầu tiên, kể cả khi sau đó nạp không xong. Hộp thoại nói trước.
+  - File có hơn 20 bản của cùng một trang bị từ chối: bản sao lưu thật chỉ có một, còn file lạ có thể làm treo trình duyệt. SHA-256 chỉ chứng minh file không hỏng, không chứng minh file đến từ đâu, nên hộp thoại dặn chỉ dùng file do chính chủ tải về.
+  - Giờ sửa gốc chỉ còn trong bản sao lưu; danh sách của hub hiện giờ nạp.
+  - Mất cả D1 thì mốc đặt lại cũng mất, khi đó chỉ tên khách hàng trong manifest còn chặn được nhầm lẫn.
+  - Hub không tự kiểm nội dung của mảnh, giống như gate tin `sync.js`.
+- **CPU (24/12/2026):** đo trên máy local đang chậm khoảng 1,5 lần mức chuẩn của D-47: mảnh giữa 100 KB 9,9 ms, 250 KB 16 ms; mảnh vừa là đầu vừa là cuối 15,6 và 17,7 ms. Để tới mức đó, hub trả lời mảnh cuối không kèm danh sách (trình duyệt đọc riêng), và chỉ kiểm trang ở mảnh đầu và mảnh cuối. Mảnh lớn hơn 100 KB chỉ dùng khi dữ liệu trên khoảng 8 MB, và **có thể vượt 10 ms**. Khi Cloudflare cắt một request thì dữ liệu đang dùng không đổi, bấm lại là gửi tiếp.
+- **Theo dõi:** CPU của một mảnh phải đo trên production (T3.7) trước khi tin được với dữ liệu trên 8 MB.
+
+### D-82 · Giới hạn đo được với app nhiều ảnh, và báo khi dữ liệu không sao lưu được nữa (T5.5, 22/12/2026)
+
+- **Đo:** dữ liệu bịa theo đúng cách P7 lưu ảnh (IndexedDB, mỗi ảnh một data URL JPEG cạnh dài 1000 px, chất lượng 0,72, ở đây khoảng 115 KB mỗi ảnh), `sync.js` thật, Chromium với CPU chậm đi 4 lần, máy chủ giả trên cùng máy. Thời gian vì vậy chưa có phần mạng, và máy đang bận nên là số cao.
+
+| Ảnh | JPEG | Snapshot | Chunk | Đọc và mã hoá | Gửi | Lần khựng dài nhất | Khôi phục ở máy khác |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 25 | 2,9 MB | 3,8 MB | 16 | 1,0 s | 0,6 s | 0,4 s | 1,3 s |
+| 60 | 6,8 MB | 9,1 MB | 37 | 0,8 s | 1,5 s | 0,5 s | 2,0 s |
+| 125 | 14,3 MB | 19,0 MB | 77 | 1,4 s | 2,7 s | 0,8 s | 4,3 s |
+| 135 | 15,4 MB | vượt 20 MB | - | 0,7 s | không gửi | 0,3 s | - |
+
+- **Kết luận:** ảnh lưu dạng data URL phình thêm một phần ba, nên một trang chứa được khoảng **15 MB ảnh JPEG**. Giữ nguyên giới hạn 20 MB: nâng lên thì 60 MB của một trang không còn chứa được ba bản, và số chunk vượt con số mà gate và cron sao lưu được tính cho.
+- **Nhịp gửi:** `sync.js` đợi 15 giây cho mỗi chunk giữa hai lần gửi. Bản 19 MB vì vậy được gửi nhiều nhất khoảng 19 phút một lần, và 37 lần như thế dùng hết 2.900 chunk của ngày, chung cho mọi trang.
+- **CPU của gate** theo chunk chứ không theo cỡ snapshot: 9,4 ms cho chunk 250 KB (D-65, máy local). Con số trên production vẫn phải đo (T3.7).
+- **Báo cho chủ:** trước đây dữ liệu vượt 20 MB, hoặc có kiểu `sync.js` không mã hoá được, thì trang chỉ phát sự kiện `too-large` hay `failed`; chủ vẫn tưởng có bản sao lưu. Nay trang hiện thông báo một lần mỗi lượt mở, kèm link về hub. Chỉ chủ thấy, và không bao giờ che câu hỏi "Giữ hay xoá" sau khi trang bị đặt lại.
+- **Đã loại:** tự bỏ bớt ảnh khỏi snapshot (khôi phục ra dữ liệu thiếu mà không ai biết); nén snapshot (JPEG gần như không nén thêm được).
+- **Chưa kiểm:** điện thoại thật và mạng di động.

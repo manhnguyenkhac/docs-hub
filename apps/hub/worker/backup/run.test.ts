@@ -184,6 +184,16 @@ describe('a snapshot', () => {
     expect(commits).toEqual([0, 72, 144, 216])
   })
 
+  it('says whose page it was, when the page is in the catalog', async () => {
+    await seedPage(db, 'cua-khach', { customer: 'Khách A' })
+    await seedPage(db, 'cua-toi')
+    for (const slug of ['cua-khach', 'cua-toi', 'so-tay']) await addSnapshot(db, slug, payloadOf(100, slug), at(0))
+    await runAll()
+    expect(restore('cua-khach').manifest.customer).toBe('Khách A')
+    expect(restore('cua-toi').manifest.customer).toBeNull()
+    expect(restore('so-tay').manifest).not.toHaveProperty('customer')
+  })
+
   it('that nobody has edited says so in its manifest instead of a date', async () => {
     await addSnapshot(db, 'so-tay', payloadOf(100), at(0), { createdAt: new Date(1) })
     await run()

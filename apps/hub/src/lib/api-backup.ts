@@ -132,6 +132,7 @@ async function addSnapshot(
   zip: ReturnType<typeof createZip>,
   { slug, snapshot }: BackupPage,
   payload: Uint8Array<ArrayBuffer>,
+  customer: string | null | undefined,
 ): Promise<void> {
   const folder = `snapshots/${slug}`
   const file = zip.open(`${folder}/payload.json`)
@@ -141,7 +142,7 @@ async function addSnapshot(
   }
   file.push(new Uint8Array(), true)
   const version = payloadVersionOf(new TextDecoder().decode(payload.subarray(0, 20)))
-  zip.add(`${folder}/manifest.json`, backupJson(snapshotManifest(slug, snapshot, version, ['payload.json'])))
+  zip.add(`${folder}/manifest.json`, backupJson(snapshotManifest(slug, snapshot, version, ['payload.json'], customer)))
 }
 
 /**
@@ -181,7 +182,8 @@ export async function buildBackup(
     }
     // Leaving the screen is no missing page.
     signal.throwIfAborted()
-    if (payload) await addSnapshot(zip, page, payload)
+    const customer = catalog.pages.find(({ slug }) => slug === page.slug)?.customer
+    if (payload) await addSnapshot(zip, page, payload, customer)
     bytesBefore += page.snapshot.size
     progress.bytesDone = bytesBefore
     progress.pagesDone += 1

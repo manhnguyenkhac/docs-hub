@@ -6,6 +6,7 @@ import {
   fitEntry,
   formatBytes,
   removedPaths,
+  serviceWorkerIn,
   suggestEntry,
   withoutFile,
 } from './site-files'
@@ -120,6 +121,13 @@ describe('fitEntry', () => {
     expect(fitEntry(files('anh.png'), 'index.html')).toMatchObject({ files: files('anh.png'), change: null })
     expect(fitEntry([], 'index.html').change).toBeNull()
   })
+})
+
+it('knows a service worker by the usual names', () => {
+  for (const path of ['sw.js', 'app/sw.min.js', 'service-worker.js', 'serviceWorker.mjs', 'firebase-messaging-sw.js']) {
+    expect(serviceWorkerIn(['index.html', path]), path).toBe(path)
+  }
+  expect(serviceWorkerIn(['index.html', 'swiper.js', 'answer.js', 'sw.html', 'sw/app.js'])).toBeUndefined()
 })
 
 it('lists the files a new version drops', () => {

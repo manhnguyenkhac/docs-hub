@@ -52,6 +52,8 @@ export const SYNC_KEEP_SNAPSHOTS = 30
  * that lost a conflict, or the copy that the hub has just replaced by an older one, may be the only copy of.
  */
 export const SYNC_KEEP_UNEDITED = 3
+/** Bytes of all snapshots of one page, unfinished uploads included. Above it the page's oldest ones make room. */
+export const SYNC_PAGE_BUDGET_BYTES = 60_000_000
 /** Browsers allow 64 KiB of keepalive body per document; stay below it with room for the page's own beacons. */
 export const SYNC_KEEPALIVE_MAX_BYTES = 60_000
 

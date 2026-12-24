@@ -2,9 +2,11 @@ import {
   type CatalogPage,
   type CustomerChange,
   checkSiteFiles,
+  namesWithout,
   type PageMetaResponse,
   type PublishFile,
   type SiteProblem,
+  siteProblemMessage,
 } from '@docs-hub/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker } from '@tanstack/react-router'
@@ -35,8 +37,11 @@ import {
 import { errorCode, errorMessage } from '@/lib/publish-errors'
 import { readErrorMessage, readPickedFiles } from '@/lib/read-files'
 import { type ChosenFile, entryOptions, fitEntry, removedPaths, withoutFile } from '@/lib/site-files'
+import { excludeOf, listedNames, namesAfter } from '@/lib/sync-exclusions'
+import { useCopiesQuestion } from '@/lib/use-copies-question'
 import { useCustomerAnswer } from '@/lib/use-customer-answer'
 import { catalogValues, conflictText } from './catalog-values'
+import { CopiesQuestion } from './copies-question'
 import { Disclosure, TextField } from './field'
 import { MetaFields } from './meta-fields'
 import { Notice } from './notice'
@@ -78,7 +83,7 @@ export function PublishForm({
   const isNew = slug === null
 
   const [base, setBase] = useState(initialBase)
-  const saved = useMemo(() => (base ? draftOf(base.meta) : EMPTY_DRAFT), [base])
+  const saved = useMemo(() => (base ? draftOf(base.meta, base.missingExclusions) : EMPTY_DRAFT), [base])
   const [stored] = useState(() => loadDraft(key))
   /** The kept draft moved onto the version read now; fields that version changed as well are named to the owner. */
   const [rebased] = useState(() => stored && rebaseDraft(stored.draft, stored.saved, saved))
@@ -117,7 +122,7 @@ export function PublishForm({
   const entry = pickedEntry ?? site.entry
   const slugText = slug ?? typedSlug ?? suggestSlug(draft.title)
   const slugIssue = isNew ? slugProblem(slugText, pages ?? []) : null
-  const { findings, pending: scanning } = useContentScan(site.files)
+  const { findings, unsyncable, pending: scanning } = useContentScan(site.files)
   // The new version replaces all files: which ones go away must be known, or accepted unseen, before it is sent.
   const currentFiles = useQuery({ ...pageFilesQuery(slug ?? '', base?.commit ?? ''), enabled: base !== null })
   const listFailed = currentFiles.errorUpdateCount > 0
@@ -128,14 +133,31 @@ export function PublishForm({
   const replacing = JSON.stringify([base?.commit, site.files.map((file) => file.path)])
   const consentMissing = content !== null && filesUnknown && accepted !== replacing
 
+  /** The names on `syncExclude` now, and in the new version. */
+  const listed = listedNames(base?.meta ?? null, base?.missingExclusions)
+  const excluded = namesAfter(draft.syncExclude.names, draft.sync, listed)
+  const syncExclude = excludeOf(excluded, base?.meta ?? null)
   const siteProblems: SiteProblem[] = content
     ? checkSiteFiles(
         site.files.map(({ path, blob }) => ({ path, size: blob.size })),
-        { entry, spa: draft.spa, sync: draft.sync, syncExclude: base?.meta.syncExclude },
+        { entry, spa: draft.spa, sync: draft.sync, syncExclude },
       )
     : [{ code: 'no_files' }]
-  const parsed = useMemo(() => parseDraft({ ...draft, entry }, base?.meta ?? null), [draft, entry, base])
-  const fieldErrors = attempts > 0 ? (parsed.errors ?? NO_ERRORS) : NO_ERRORS
+  const workerProblem = siteProblems.find((problem) => problem.code === 'sync_service_worker')
+  /** Why this page cannot sync, said at the switch as soon as it is turned on. */
+  const syncError = workerProblem
+    ? siteProblemMessage(workerProblem)
+    : draft.sync && unsyncable
+      ? `Không bật được đồng bộ dữ liệu vì "${unsyncable}" lưu dạng UTF-16 hoặc UTF-32. Hãy lưu lại file dạng UTF-8 rồi chọn lại.`
+      : undefined
+  const parsed = useMemo(
+    () => parseDraft({ ...draft, entry }, base?.meta ?? null, base?.missingExclusions),
+    [draft, entry, base],
+  )
+  const fieldErrors: FieldErrors = {
+    ...(attempts > 0 ? parsed.errors : NO_ERRORS),
+    ...(syncError && { sync: syncError }),
+  }
   // An address that is taken or malformed shows at once; a missing one only after the owner tries to publish.
   const slugError = slugIssue && (attempts > 0 || slugText !== '') ? slugIssue : null
   const names = customerNames(draft, base?.meta ?? null)
@@ -144,20 +166,28 @@ export function PublishForm({
   const metaFields = new Set<MetaField>([
     ...(Object.keys(parsed.errors ?? {}) as MetaField[]),
     ...(unanswered ? (['customer'] as const) : []),
+    ...(syncError ? (['sync'] as const) : []),
   ])
+  const copies = useCopiesQuestion(base, { sync: draft.sync, names: excluded })
+  // The copies of a page that goes to another customer are deleted in any case.
+  const needsConsent = copies.names.length > 0 && answer !== 'transfer'
+  const lacksConsent = needsConsent && !copies.isAgreed
   const blockers = [
     ...(siteProblems.length > 0 ? ['File của trang'] : []),
     ...(consentMissing ? ['Xác nhận bỏ file cũ'] : []),
     ...(slugIssue ? ['Địa chỉ'] : []),
     ...[...metaFields].map((field) => META_FIELD_LABELS[field]),
+    ...(lacksConsent ? ['Xác nhận xoá các bản dữ liệu'] : []),
   ]
 
   const { state, start, cancel, reset } = usePublish((job: PublishJob, commit, accessReset) => {
     clearDraft(key)
     showMetaInCatalog(queryClient, job.slug, job.meta, catalogChange(job.customerChange ?? null, accessReset))
     onDone({ slug: job.slug, title: job.meta.title, commit, accessReset })
-  })
+  }, copies.onAsked)
   const running = state.status === 'running'
+  /** As in the editor of the metadata: the question about the copies, not a failure. */
+  const wasAsked = state.status === 'failed' && state.code === 'copies_deletion_required' && copies.asked !== null
   /** Something about the chosen files is not known yet. */
   const checking = reading || scanning || (content !== null && listing)
 
@@ -186,10 +216,12 @@ export function PublishForm({
     if (problemBox.current?.hasChildNodes()) problemBox.current.focus()
     else form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [attempts])
+  /** The question about the copies takes the focus itself. */
+  const failedOtherwise = state.status === 'failed' && state.code !== 'copies_deletion_required'
   useEffect(() => {
     if (state.status === 'running') progressBox.current?.focus()
-    if (state.status === 'failed') resultBox.current?.focus()
-  }, [state.status])
+    if (failedOtherwise) resultBox.current?.focus()
+  }, [state.status, failedOtherwise])
 
   const patch = (changes: Partial<MetaDraft>) => {
     const { entry: nextEntry, ...fields } = changes
@@ -269,7 +301,7 @@ export function PublishForm({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (running || checking) return
-    if (siteProblems.length > 0 || consentMissing || slugIssue || !parsed.meta || unanswered) {
+    if (blockers.length > 0 || !parsed.meta) {
       setAttempts((count) => count + 1)
       return
     }
@@ -287,6 +319,7 @@ export function PublishForm({
       note: note.trim(),
       // With the names it answers for: the hub asks again when it finds others.
       ...(answer && { customerChange: answer, ...(names && { customer: names }) }),
+      ...(needsConsent && { deleteCopiesFor: copies.names }),
     })
   }
 
@@ -303,7 +336,7 @@ export function PublishForm({
     setReloading(true)
     try {
       const latest = await fetchPageMeta(slug)
-      const rebased = rebaseDraft(draft, saved, draftOf(latest.meta))
+      const rebased = rebaseDraft(draft, saved, draftOf(latest.meta, latest.missingExclusions))
       setBase(latest)
       setDraft(rebased.draft)
       setReloadNote(
@@ -337,6 +370,8 @@ export function PublishForm({
       projects={projects}
       customers={customers}
       entries={entries}
+      paths={site.files.map((file) => file.path)}
+      lost={base?.missingExclusions}
       address={
         isNew && (
           <TextField
@@ -433,11 +468,25 @@ export function PublishForm({
                 hint="Hiện trong danh sách phiên bản, ví dụ: sửa bước 3."
               />
               {/* An update rarely touches the metadata. */}
-              <Disclosure title="Sửa tiêu đề, dự án và thông tin khác" hasError={metaError}>
+              <Disclosure
+                title="Sửa tiêu đề, dự án và thông tin khác"
+                // A kept draft must not turn data sync on or off unseen.
+                unfolded={draft.sync !== saved.sync}
+                hasError={metaError}
+              >
                 {fields}
               </Disclosure>
             </div>
           )}
+          <div className={needsConsent ? 'mt-4' : undefined}>
+            <CopiesQuestion
+              question={copies}
+              show={needsConsent}
+              added={namesWithout(excluded, listed)}
+              wasAsked={wasAsked}
+              missing={attempts > 0}
+            />
+          </div>
         </fieldset>
       </Section>
 
@@ -447,7 +496,7 @@ export function PublishForm({
         ) : (
           <>
             <div ref={resultBox} tabIndex={-1} className="outline-none empty:sr-only">
-              {state.status === 'failed' && (
+              {state.status === 'failed' && !wasAsked && (
                 <Failure
                   failure={state}
                   chosen={answer}

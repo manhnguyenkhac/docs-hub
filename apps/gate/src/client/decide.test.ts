@@ -5,6 +5,8 @@ import { newSyncMeta, type SyncMeta } from './meta'
 
 const ME = 'device-me'
 const OTHER = 'device-other'
+/** IMPORT_DEVICE_ID of packages/shared/src/snapshots.ts, which the page script cannot import. */
+const BACKUP = '00000000-0000-4000-8000-000000000000'
 /** All times below are seconds from here. */
 const DAY_0 = Date.UTC(2026, 11, 1)
 const timeOf = (at: number) => DAY_0 + Math.round(at * 1_000)
@@ -59,6 +61,38 @@ const basedOn = (id: number, at: number): Partial<SyncMeta> => ({
   lastPushed: { checksum: `sum-${id}`, id },
   baseVersion: id,
   baseCreatedAt: timeOf(at),
+})
+
+/** What the hub stores for a copy from a backup: made at that moment, from the copy that was in use (issue #64). */
+describe('a copy that the owner brought back from a backup', () => {
+  const imported = (id: number, at: number, baseVersion: number | null) => snapshot(id, at, BACKUP, baseVersion)
+
+  it('takes the place of the data everywhere without a notice, also where that data came from', () => {
+    expect(run([snapshot(1, 100, ME, null), imported(2, 200, 1)], basedOn(1, 100), { checksum: 'sum-1' })).toEqual(
+      restore(false, false),
+    )
+    expect(run([snapshot(1, 100, OTHER, null), imported(2, 200, 1)], basedOn(1, 100), { checksum: 'sum-1' })).toEqual(
+      restore(false, false),
+    )
+  })
+
+  it('reaches devices that have more than the hub does, which keeps what they have', () => {
+    // The hub lost everything: neither the base of the device nor its bytes are there.
+    expect(run([imported(7, 200, null)], basedOn(5, 100), { checksum: 'sum-5' })).toEqual(restore(true, false))
+    // A database made anew counts from 1 again, up to the id of the device's base or below it.
+    expect(run([imported(5, 200, null)], basedOn(5, 100), { checksum: 'sum-5-old' })).toMatchObject({ type: 'restore' })
+    expect(run([imported(1, 200, null)], basedOn(5, 100), { checksum: 'sum-5' })).toEqual(restore(true, false))
+  })
+
+  it('reaches a new device', () => {
+    const empty = { disposable: true, empty: true }
+    expect(run([imported(7, 200, null)], { fresh: true, startedEmpty: true }, empty)).toEqual(restore(false, false))
+  })
+
+  it('gives way to a change made after it', () => {
+    const changed = { ...basedOn(1, 100), changedAt: 250 }
+    expect(run([snapshot(1, 100, ME, null), imported(2, 200, 1)], changed)).toEqual(push)
+  })
 })
 
 describe('decide when a page opens', () => {

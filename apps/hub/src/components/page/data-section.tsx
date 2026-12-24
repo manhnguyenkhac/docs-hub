@@ -1,5 +1,5 @@
-import { type CatalogPage, formatDateTime, type PageSnapshot, type PageSnapshots, snapshotTime } from '@docs-hub/shared'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { CatalogPage, PageSnapshot, PageSnapshots } from '@docs-hub/shared'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleCheck, Download, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -10,6 +10,7 @@ import { Section } from '@/components/screen'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { CHECK_AGAIN, errorText, readSince } from '@/lib/api-access'
 import {
+  copyChangeKey,
   downloadSnapshot,
   isPruned,
   reuseSnapshot,
@@ -17,7 +18,8 @@ import {
   snapshotFileName,
   snapshotsQuery,
 } from '@/lib/api-snapshots'
-import { formatBytes } from '@/lib/versions/labels'
+import { backupTimeText, detailsText, timeText } from './copy-text'
+import { ImportCopy } from './import-copy'
 
 const TITLE = 'Dữ liệu đã lưu'
 const HEADING_ID = 'data-heading'
@@ -67,17 +69,6 @@ function SlowLoading() {
   )
 }
 
-/** What the times of a copy say, as the start of a sentence. */
-function timeText(snapshot: PageSnapshot): string {
-  const time = snapshotTime(snapshot)
-  if (time.kind === 'unedited') return 'Chưa ai sửa'
-  return `${time.kind === 'reused' ? 'Dùng lại lúc' : 'Sửa lần cuối'} ${formatDateTime(time.at)}`
-}
-
-/** With no-break spaces, so that the id of the device does not stand alone on a line. */
-const detailsText = ({ receivedAt, device, size }: PageSnapshot) =>
-  `Nhận lúc ${formatDateTime(receivedAt)} · Thiết\u00a0bị\u00a0${device} · ${formatBytes(size)}`
-
 function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
   const { missingExclusions = [], snapshots } = saved
   const isPaused = missingExclusions.length > 0
@@ -86,12 +77,15 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
   const queryClient = useQueryClient()
   const refresh = () => void queryClient.invalidateQueries({ queryKey: snapshotsQuery(slug).queryKey })
   const [asking, setAsking] = useState<PageSnapshot | null>(null)
-  const [reused, setReused] = useState<PageSnapshot | null>(null)
+  /** The change made last, in a sentence. */
+  const [done, setDone] = useState<{ text: string; isOvertaken?: boolean } | null>(null)
   const result = useRef<HTMLParagraphElement>(null)
+  const isChanging = useIsMutating({ mutationKey: copyChangeKey(slug) }) > 0
   const reuse = useMutation({
+    mutationKey: copyChangeKey(slug),
     mutationFn: (snapshot: PageSnapshot) => reuseSnapshot(queryClient, slug, snapshot.id),
     onSuccess: (_, snapshot) => {
-      setReused(snapshot)
+      setDone({ text: `Đã chuyển sang bản “${timeText(snapshot)}”.` })
       setAsking(null)
     },
     // The list is out of date: the copy was pruned, or the change was made and only its answer got lost.
@@ -113,8 +107,24 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
 
   // The copy has moved to the top of the list, away from where the owner was, and its button is gone.
   useEffect(() => {
-    if (reused) result.current?.focus()
-  }, [reused])
+    if (done) result.current?.focus()
+  }, [done])
+
+  /** What the devices do after a change; shown before it. */
+  const effect = (
+    <>
+      <p>
+        {sync
+          ? 'Mọi thiết bị của bạn nhận bản này ở lần mở trang tiếp theo, thay cho dữ liệu đang có trên thiết bị.'
+          : `Trang đang ${isPaused ? 'tạm dừng' : 'tắt'} đồng bộ, nên các thiết bị chỉ nhận bản này sau khi trang đồng bộ lại.`}
+      </p>
+      {sync && (
+        <p>
+          Nếu trang đang mở ở thiết bị nào, hãy tải lại trang đó trước khi sửa tiếp, vì bản sửa sau cùng luôn được dùng.
+        </p>
+      )}
+    </>
+  )
 
   return (
     <>
@@ -149,11 +159,13 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
         tabIndex={-1}
         className="mt-3 rounded-lg border border-border bg-muted/60 p-3 text-sm outline-none empty:sr-only"
       >
-        {reused &&
-          `Đã chuyển sang bản “${timeText(reused)}”. ${
-            sync
-              ? 'Các thiết bị của bạn nhận bản này ở lần mở trang tiếp theo.'
-              : 'Các thiết bị nhận bản này sau khi trang đồng bộ lại.'
+        {done &&
+          `${done.text} ${
+            done.isOvertaken
+              ? 'Nhưng một thiết bị vừa gửi bản mới hơn, và bản đó đang được dùng. Muốn dùng bản vừa nạp thì bấm “Dùng lại bản này” trong danh sách.'
+              : sync
+                ? 'Các thiết bị của bạn nhận bản này ở lần mở trang tiếp theo.'
+                : 'Các thiết bị nhận bản này sau khi trang đồng bộ lại.'
           }`}
       </p>
       {/* The dialog was closed before the answer came. */}
@@ -183,7 +195,7 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
                 key={snapshot.id}
                 slug={slug}
                 snapshot={snapshot}
-                locked={reuse.isPending}
+                locked={isChanging}
                 reusing={reuse.isPending && reuse.variables?.id === snapshot.id}
                 onReuse={() => setAsking(snapshot)}
                 onRefresh={refresh}
@@ -213,19 +225,21 @@ function SavedCopies({ slug, saved }: { slug: string; saved: PageSnapshots }) {
             {detailsText(asking)}
           </p>
         )}
-        <p>
-          {sync
-            ? 'Mọi thiết bị của bạn nhận bản này ở lần mở trang tiếp theo, thay cho dữ liệu đang có trên thiết bị.'
-            : `Trang đang ${isPaused ? 'tạm dừng' : 'tắt'} đồng bộ, nên các thiết bị chỉ nhận bản này sau khi trang đồng bộ lại.`}
-        </p>
+        {effect}
         <p>Bản đang dùng hiện nay vẫn nằm trong danh sách này.</p>
-        {sync && (
-          <p>
-            Nếu trang đang mở ở thiết bị nào, hãy tải lại trang đó trước khi sửa tiếp, vì bản sửa sau cùng luôn được
-            dùng.
-          </p>
-        )}
       </ConfirmDialog>
+      {saved.sync ? (
+        <ImportCopy
+          slug={slug}
+          saved={saved}
+          effect={effect}
+          onImported={({ manifest }, isCurrent) =>
+            setDone({ text: `Đã nạp bản “${backupTimeText(manifest)}” từ bản sao lưu.`, isOvertaken: !isCurrent })
+          }
+        />
+      ) : (
+        <p className="mt-3 text-muted-foreground text-sm">Muốn nạp dữ liệu từ bản sao lưu thì bật đồng bộ trước.</p>
+      )}
     </>
   )
 }
@@ -243,7 +257,7 @@ function SavedCopy({
 }: {
   slug: string
   snapshot: PageSnapshot
-  /** Another copy is being put in use. */
+  /** A copy is being put in use, from the list or from a backup. */
   locked: boolean
   /** This copy is being put in use, also after its dialog was closed. */
   reusing: boolean

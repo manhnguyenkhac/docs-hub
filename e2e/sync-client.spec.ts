@@ -25,6 +25,7 @@ import {
   openSampleApp,
   parsePayload,
   saveNote,
+  setRole,
   sha256,
   showPage,
   snapshotPosts,
@@ -536,6 +537,37 @@ test.describe('sync.js', () => {
     })
     expect(preflight.ok()).toBe(false)
     expect(Object.keys(preflight.headers()).filter((h) => h.startsWith('access-control-'))).toEqual([])
+  })
+
+  test('tells the owner, and nobody else, that the data has become too large to copy', async ({ context, page }) => {
+    const testId = await openSampleApp(context, page, 'viewer')
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('album-lon', 1)
+        request.onupgradeneeded = () => request.result.createObjectStore('photos')
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const tx = db.transaction('photos', 'readwrite')
+      for (let i = 0; i < 21; i++) tx.objectStore('photos').put('a'.repeat(1_000_000), i)
+      await new Promise((resolve) => {
+        tx.oncomplete = resolve
+      })
+      db.close()
+    })
+    await page.reload()
+    await expect(appStatus(page)).toHaveText('Sẵn sàng')
+    await waitForSyncEvent(page, { type: 'disabled' })
+    await expect(page.getByText('quá 20 MB')).toHaveCount(0)
+
+    await setRole(context, 'owner', testId)
+    await page.reload()
+    await waitForSyncEvent(page, { type: 'too-large' })
+    const told = page.getByRole('status').filter({ hasText: 'quá 20 MB' })
+    await expect(told).toContainText('Dữ liệu vẫn còn trên máy này')
+    await expect(told.getByRole('link', { name: 'Xem trên hub' })).toBeVisible()
+    await told.getByRole('button', { name: 'Đóng' }).click()
+    await expect(told).toHaveCount(0)
   })
 
   test('sync.js is one small IIFE without globals', async ({ context, page }, testInfo) => {

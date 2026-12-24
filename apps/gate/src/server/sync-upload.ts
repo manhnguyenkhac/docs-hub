@@ -1,5 +1,6 @@
 // POST /__hub/sync/snapshot: one chunk of a snapshot per request (docs/ARCHITECTURE.md §4.6). Each request is checked
-// on its own within the CPU limit; the checksum of the whole payload is only compared, never computed here.
+// on its own within the CPU limit; the checksum of the whole payload is only compared, never computed here. The hub
+// takes a copy from a backup the same way (receiveChunk; apps/hub/worker/routes/snapshots.ts).
 import { toHex } from '@docs-hub/shared/gate'
 import * as z from '@docs-hub/shared/zod-mini'
 import {
@@ -51,9 +52,10 @@ const metaSchema = z
   })
   .check(z.refine((meta) => meta.idx < meta.count && meta.chunkSize <= meta.size))
 
-function readMeta(header: string | null): SyncUploadMeta | null {
+/** The metadata of a chunk, null when anything is wrong with it; `fixed` goes over what the request says. */
+export function readMeta(header: string | null, fixed: Partial<SyncUploadMeta> = {}): SyncUploadMeta | null {
   try {
-    return metaSchema.safeParse(JSON.parse(header ?? '')).data ?? null
+    return metaSchema.safeParse({ ...JSON.parse(header ?? ''), ...fixed }).data ?? null
   } catch {
     return null
   }
@@ -83,8 +85,17 @@ async function readText(request: Request, meta: SyncUploadMeta): Promise<string 
   }
 }
 
-const refused = (status: 400 | 409 | 412 | 413 | 503 | 507, error: string) => json(status, { v: 1, error })
-const answer = (status: 200 | 201 | 202, body: SyncUploadResponse) => json(status, body)
+/** What became of a chunk. `retryAfter`: seconds until an upload can begin again. */
+export type ChunkResult =
+  | { ok: true; status: 200 | 201 | 202; body: SyncUploadResponse }
+  | { ok: false; status: 400 | 404 | 409 | 412 | 413 | 429 | 503 | 507; error: string; retryAfter?: number }
+
+const refused = (status: (ChunkResult & { ok: false })['status'], error: string): ChunkResult => ({
+  ok: false,
+  status,
+  error,
+})
+const answer = (status: 200 | 201 | 202, body: SyncUploadResponse): ChunkResult => ({ ok: true, status, body })
 
 /** Every chunk of one upload describes the same snapshot. */
 const isSameUpload = (row: SnapshotRow, meta: SyncUploadMeta) =>
@@ -94,15 +105,28 @@ const isSameUpload = (row: SnapshotRow, meta: SyncUploadMeta) =>
   row.deviceId === meta.deviceId &&
   row.baseVersion === meta.baseVersion
 
-export async function handleUpload({ request, config, db, slug, now }: Visit): Promise<Response> {
+export async function handleUpload(visit: Visit): Promise<Response> {
+  const { request, config } = visit
   const meta = readMeta(request.headers.get(SYNC_META_HEADER))
-  if (!meta) return refused(400, 'bad_meta')
+  if (!meta) return json(400, { v: 1, error: 'bad_meta' })
+  const result = await receiveChunk(visit, meta)
+  if (result.ok) return json(result.status, result.body)
+  const { status, error, retryAfter } = result
+  if (status === 404) return notFound(request, config.hubOrigin)
+  return json(status, { v: 1, error }, retryAfter === undefined ? {} : { 'Retry-After': String(retryAfter) })
+}
+
+/** Checks the body of the request against `meta` and stores it, for a caller who may write the data of the page. */
+export async function receiveChunk(
+  { request, db, slug, now }: Pick<Visit, 'request' | 'db' | 'slug' | 'now'>,
+  meta: SyncUploadMeta,
+): Promise<ChunkResult> {
   if (meta.chunkSize > SYNC_CHUNK_MAX_BYTES || meta.size > SYNC_MAX_PAYLOAD_BYTES) return refused(413, 'too_large')
   const text = await readText(request, meta)
   if (text === null) return refused(400, 'bad_chunk')
 
   const page = await readSnapshots(db, slug, now)
-  if (!page) return notFound(request, config.hubOrigin)
+  if (!page) return refused(404, 'not_found')
   // Its list is not the page's: the snapshot can hold what must never be uploaded, or lack what may be.
   if ((meta.exclude ?? '') !== page.exclude) return refused(SYNC_EXCLUDE_CHANGED_STATUS, 'exclude_changed')
   // The device has not heard yet that the page was reset: its data is the earlier page's, perhaps another customer's.
@@ -110,9 +134,9 @@ export async function handleUpload({ request, config, db, slug, now }: Visit): P
   const isLast = meta.idx === meta.count - 1
   const latest = page.complete[0]
   // 429 and 5xx: sync.js keeps the data on the device and tries again later.
-  const overLimit = (count: number) => {
-    const seconds = secondsToWait(page, count, now)
-    return seconds === null ? null : json(429, { v: 1, error: 'daily_limit' }, { 'Retry-After': String(seconds) })
+  const overLimit = (count: number): ChunkResult | null => {
+    const retryAfter = secondsToWait(page, count, now)
+    return retryAfter === null ? null : { ok: false, status: 429, error: 'daily_limit', retryAfter }
   }
   const duplicateOf = async ({ id }: SnapshotRow) => {
     const refusal = meta.edited ? overLimit(1) : null

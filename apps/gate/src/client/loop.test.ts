@@ -525,6 +525,21 @@ describe('sync loop', () => {
     expect(t.events.at(-1)).toEqual({ type: 'failed', reason: 'start', status: null, error: 'boom' })
   })
 
+  it('tells the owner that data of an unknown kind is not copied, but not about an upload that fails', async () => {
+    const t = setup()
+    t.setPrepare(async () => {
+      throw new SyncCodecError('cannot encode a value of type Error')
+    })
+    await t.loop.start(enabled)
+    await t.loop.flush('hidden')
+    expect(t.notices).toEqual(['unsupported'])
+
+    const failing = setup()
+    failing.failUploads(new Error('boom'))
+    await failing.loop.start(enabled)
+    expect(failing.notices).toEqual([])
+  })
+
   it('PayloadTooLargeError emits too-large and SyncCodecError emits failed, without uploading', async () => {
     const t = setup()
     t.setPrepare(async () => {
@@ -543,6 +558,8 @@ describe('sync loop', () => {
       error: 'cannot encode a value of type Error',
     })
     expect(t.uploads).toEqual([])
+    // Once per page load, whatever stops it next.
+    expect(t.notices).toEqual(['large'])
   })
 
   it('success saves lastPushed and baseVersion, and the next upload uses the new baseVersion', async () => {

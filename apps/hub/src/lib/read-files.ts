@@ -6,21 +6,23 @@ import { UnzipError, type UnzipReply } from './unzip'
 
 const isZip = (file: File) => /\.zip$/i.test(file.name)
 
-/** Runs the unzip in its own worker; aborting stops it. */
-function unzipInWorker(archive: File, signal: AbortSignal): Promise<UnzipReply> {
+/** Sends one message to a worker and ends the worker with its answer; aborting stops it. */
+export function askWorker<T>(worker: Worker, message: unknown, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./unzip.worker.ts', import.meta.url), { type: 'module' })
     const finish = (settle: () => void) => {
       worker.terminate()
       settle()
     }
-    worker.onmessage = (event: MessageEvent<UnzipReply>) => finish(() => resolve(event.data))
+    worker.onmessage = (event: MessageEvent<T>) => finish(() => resolve(event.data))
     // Also reached when the phone runs out of memory in the worker.
     worker.onerror = () => finish(() => reject(new UnzipError('unreadable')))
     signal.addEventListener('abort', () => finish(() => reject(signal.reason)), { once: true })
-    worker.postMessage(archive)
+    worker.postMessage(message)
   })
 }
+
+const unzipInWorker = (archive: File, signal: AbortSignal) =>
+  askWorker<UnzipReply>(new Worker(new URL('./unzip.worker.ts', import.meta.url), { type: 'module' }), archive, signal)
 
 /**
  * The picked files as a page. A single `.zip` is unpacked; a `.zip` among other files is a download of the page and

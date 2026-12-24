@@ -7,7 +7,7 @@ import {
   type SyncPushReason,
   type SyncSnapshotInfo,
 } from '../sync-protocol'
-import { PayloadTooLargeError } from './codec'
+import { PayloadTooLargeError, SyncCodecError } from './codec'
 import { cannotBeat, decide, findUnconfirmed, isRewrite, isWiped } from './decide'
 import { MAX_RESTORE_TRIES, type PendingRestore, type SyncMeta, UNKNOWN_DATA } from './meta'
 import type { NoticeKind } from './notice'
@@ -140,6 +140,10 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   /** The page was reset, and the owner has not said yet whose data this is: nothing is sent or restored. */
   let unanswered: SyncState | null = null
   let savedChange: number | null = null
+  /** The gate has let the owner in, and he has nothing to answer about a reset: he can be told what cannot be copied. */
+  let isAdmitted = false
+  /** He knows it: once per page load is enough. */
+  let isStuckTold = false
 
   /** Now on the gate's clock. */
   const now = () => deps.now() + (meta?.clockSkew ?? 0)
@@ -178,6 +182,11 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
   const reportError = (error: unknown, reason: SyncPushReason | null) => {
     if (error instanceof PayloadTooLargeError) emit({ type: 'too-large', size: error.size })
     else emit({ type: 'failed', reason, status: null, error: error instanceof Error ? error.message : String(error) })
+    // Trying again does not help: without a word the owner would go on believing that there is a backup.
+    const isLarge = error instanceof PayloadTooLargeError
+    if (!isAdmitted || isStuckTold || !(isLarge || error instanceof SyncCodecError)) return
+    isStuckTold = true
+    deps.notify(isLarge ? 'large' : 'unsupported')
   }
 
   const isCurrent = (snap: PreparedSnapshot | null): snap is PreparedSnapshot => snap !== null && snap.gen === gen
@@ -453,6 +462,7 @@ export function createSyncLoop(deps: SyncLoopDeps): SyncLoop {
     emit({ type: 'enabled', deviceId: current.deviceId })
     await align(current, state.skew)
     if (!(await settleReset(current, state))) return
+    isAdmitted = true
     await catchUp(current, state)
     const { restored } = current
     const tries = Math.max(deps.restoreTries, restored ? (restored.tries ?? MAX_RESTORE_TRIES) : 0)

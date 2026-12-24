@@ -149,11 +149,18 @@
 - [~] **T5.4** Cron sao lưu snapshot sang `docs-hub-backup` + nút tải bản sao lưu. #49
       Xong khi: snapshot đổi thì có commit trong `docs-hub-backup` trong ≤ 24 giờ; tải được file zip từ hub.
       Đã kiểm (D-66, D-68): `worker/backup/run.test.ts` (repo giả: commit sau khi snapshot đổi, hai bản 20 MB liên tiếp xong dưới 24 giờ), `worker/cron/index.test.ts`, `routes/backup.test.ts`, `e2e/backup.spec.ts` (tải zip, zip thiếu trang). Còn lại: `docs-hub-backup` thật (T1.6) và CPU trên production (T3.7).
-- [ ] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7).
+- [~] **T5.5** Đo giới hạn với app có IndexedDB lớn (P7). #67
       Xong khi: số đo kích thước snapshot và CPU ghi vào DECISIONS.
+      Đã kiểm (D-82): cỡ snapshot, thời gian và lần khựng dài nhất với 25 tới 135 ảnh bịa; trang báo cho chủ khi dữ liệu quá 20 MB (`e2e/sync-client.spec.ts`, `loop.test.ts`). Còn lại: CPU của gate trên production (T3.7) và điện thoại thật.
 - [~] **T5.6** `prepare-site` ghi thuộc tính `data-sync-exclude` vào thẻ `sync.js` từ một trường mới của `page.json`, `syncExclude` (D-74, chủ duyệt 22/12/2026; ARCHITECTURE §4.6 "Loại trừ"). Đổi danh sách loại trừ thì xoá snapshot cũ của trang, vì chúng còn chứa phần vừa loại trừ. Phải xong trước khi bật `sync: true` cho bất kỳ trang nào. #57
       Xong khi: unit test `page.json` có và không có trường mới, giá trị được escape trong thuộc tính; e2e `sync.js` bỏ qua đúng khoá/DB được khai báo.
       Đã kiểm (D-74): `prepare-site` có và không có trường, escape trong thuộc tính; `sync-exclude.test.ts` (shared, hub), `exclusions.test.ts`, CLI và MCP; gate với D1 trong workerd (`sync.test.ts`, `sync-upload.test.ts`); mô hình nhiều máy `devices.test.ts`; e2e `meta`, `versions`, `snapshots`, `sync-client`, `sync-restore`, `sync-double`. Còn lại: schema và hướng dẫn trong `docs-hub-content`, `docs/SETUP.md` "Cập nhật về sau" bước 8 trên gate thật. Chỉ P1, P5, P7 có thể cần khai: P3 thành trang chỉ đọc, P8 không cần đồng bộ.
+- [~] **T5.7** Bật, tắt đồng bộ và khai dữ liệu không gửi lên hub ngay trong hub (F6, D-80). #65
+      Xong khi: e2e hai khung điện thoại: bật và tắt đồng bộ của một trang, thêm và bỏ tên, hai câu trả lời khi hub đang giữ bản dữ liệu; tắt được đồng bộ cả khi trang có lỗi file. Trên hub thật: khai một tên ở trang thử, deploy xong thì dữ liệu mang tên đó không có trong bản mới.
+      Đã kiểm: `e2e/sync-fields.spec.ts`, `content.test.ts`, `meta-form.test.ts`, `site-errors.test.ts`. Còn lại: cả chuỗi hub → deploy → gate thật.
+- [~] **T5.8** Nạp lại dữ liệu của một trang từ bản sao lưu (US7, D-81). #64
+      Xong khi: tải ZIP từ hub, hub mất mọi bản của trang, nạp ZIP thì thiết bị mới nhận lại đúng dữ liệu; tên đã loại trừ không quay về; dữ liệu của khách hàng cũ phải xác nhận mới nạp được. CPU mỗi mảnh dưới 10 ms trên production.
+      Đã kiểm: `routes/snapshots-import.test.ts` (D1 trong workerd), `e2e/backup-import.spec.ts` (hub, gate và `sync.js` thật trên máy). Còn lại: CPU trên production (T3.7) và file ZIP tải từ repo `docs-hub-backup` thật.
 
 ## M6 — Chuyển 8 trang
 

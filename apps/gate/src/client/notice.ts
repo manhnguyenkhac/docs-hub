@@ -3,9 +3,10 @@
 
 /**
  * replaced: the other device's newer data is used. kept: this device's. newer: a reload would use the other's. reset:
- * asks whose data this is, because the hub has reset the page since.
+ * asks whose data this is, because the hub has reset the page since. large, unsupported: the data cannot be copied, so
+ * from now on only this device has it.
  */
-export type NoticeKind = 'replaced' | 'kept' | 'newer' | 'failed' | 'reset'
+export type NoticeKind = 'replaced' | 'kept' | 'newer' | 'failed' | 'reset' | 'large' | 'unsupported'
 
 const TEXTS: Record<NoticeKind, string> = {
   replaced:
@@ -16,6 +17,10 @@ const TEXTS: Record<NoticeKind, string> = {
   reset:
     'Trang này đã được đặt lại trên hub (đổi khách hàng hoặc tạo lại trang). Dữ liệu trên máy này có từ trước đó và ' +
     'chưa được đồng bộ. Giữ cho trang hiện tại, hay xoá khỏi máy này?',
+  large: 'Dữ liệu của trang đã quá 20 MB nên thay đổi mới không được sao lưu và đồng bộ. Dữ liệu vẫn còn trên máy này.',
+  unsupported:
+    'Trang có dữ liệu mà hub không sao chép được, nên thay đổi mới không được sao lưu và đồng bộ. Dữ liệu vẫn còn ' +
+    'trên máy này.',
 }
 
 /** Time for a screen reader to notice the empty status region before its text arrives. */

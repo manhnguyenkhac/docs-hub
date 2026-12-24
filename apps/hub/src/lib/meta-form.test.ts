@@ -61,10 +61,57 @@ describe('parseDraft', () => {
   })
 
   it('keeps the exclusions of the saved version when other fields change, also after sync is turned off', () => {
-    const edited = { ...draftOf(META), title: 'Tên mới', sync: false }
-    expect(parseDraft(edited, META).meta).toEqual({ ...META, title: 'Tên mới', sync: false })
+    const edited = (meta: PageMeta) => ({ ...draftOf(meta), title: 'Tên mới', sync: false })
+    expect(parseDraft(edited(META), META).meta).toEqual({ ...META, title: 'Tên mới', sync: false })
     const { syncExclude: _none, ...without } = META
-    expect(parseDraft(edited, without).meta).not.toHaveProperty('syncExclude')
+    expect(parseDraft(edited(without), without).meta).not.toHaveProperty('syncExclude')
+  })
+
+  it('writes the list of the form, without losing a saved name while the page syncs', () => {
+    const list = (names: string[], sync: boolean) => ({
+      ...draftOf(META),
+      sync,
+      syncExclude: { names, typed: '', kind: 'localStorage' as const },
+    })
+    expect(parseDraft(list(['localStorage:pin'], true), META).meta?.syncExclude).toEqual({
+      localStorage: ['nháp:*', 'pin'],
+      indexedDB: ['khoá'],
+    })
+    expect(parseDraft(list(['localStorage:pin'], false), META).meta?.syncExclude).toEqual({ localStorage: ['pin'] })
+    expect(parseDraft(list([], false), META).meta).not.toHaveProperty('syncExclude')
+    const tooMany = Array.from({ length: 50 }, (_, index) => `localStorage:k${index}`)
+    expect(parseDraft(list(tooMany, true), META).errors).toEqual({
+      syncExclude: 'Mỗi loại tối đa 50 tên, mỗi tên tối đa 200 ký tự.',
+    })
+  })
+
+  it('keeps names that page.json has lost, unless the owner takes them off with sync turned off', () => {
+    const lost = ['localStorage:pin']
+    const start = draftOf(META, lost)
+    expect(start.syncExclude.names).toEqual([...draftOf(META).syncExclude.names, 'localStorage:pin'])
+    // With sync off the hub would drop them otherwise, and get the data once the page syncs again.
+    for (const sync of [true, false]) {
+      expect(parseDraft({ ...start, sync }, META, lost).meta).toEqual({
+        ...META,
+        sync,
+        syncExclude: { localStorage: ['nháp:*', 'pin'], indexedDB: ['khoá'] },
+      })
+    }
+    const taken = { ...start, sync: false, syncExclude: draftOf(META).syncExclude }
+    expect(parseDraft(taken, META, lost).meta).toEqual({ ...META, sync: false })
+  })
+
+  it('does not save a page that syncs, or did, while a name is typed but not on the list', () => {
+    const typed = (text: string, sync: boolean) =>
+      draft({ sync, syncExclude: { names: [], typed: text, kind: 'localStorage' } })
+    expect(parseDraft(typed('pin', true), null).errors).toEqual({
+      syncExclude: 'Tên này chưa vào danh sách. Bấm “Thêm tên”, hoặc xoá chữ trong ô.',
+    })
+    expect(parseDraft(typed(' ', true), null).errors).toBeNull()
+    expect(parseDraft(typed('pin', false), null).errors).toBeNull()
+    // The owner turns sync off and adds what must go from the hub: without the name its copies would stay.
+    expect(parseDraft(typed('pin', false), META).errors).toHaveProperty('syncExclude')
+    expect(parseDraft(typed('pin', false), { ...META, sync: false }).errors).toBeNull()
   })
 
   it('leaves blank optional fields out and cleans the tags', () => {
@@ -107,6 +154,51 @@ describe('rebaseDraft', () => {
       conflicts: ['summary'],
     })
     expect(sameDraft(rebaseDraft(saved, saved, current).draft, current)).toBe(true)
+  })
+
+  it('merges the list of what stays on the device name by name', () => {
+    // Without sync: only then can the owner have taken a name off.
+    const saved = draftOf({ ...META, sync: false })
+    const list = (...names: string[]) => ({ ...saved.syncExclude, names })
+    const typed = { ...saved, syncExclude: { ...list('indexedDB:khoá', 'localStorage:pin'), typed: 'dở' } }
+    const current = { ...saved, syncExclude: list(...saved.syncExclude.names, 'localStorage:token') }
+    const { draft: rebased, conflicts } = rebaseDraft(typed, saved, current)
+    expect(rebased.syncExclude).toEqual({
+      names: ['indexedDB:khoá', 'localStorage:token', 'localStorage:pin'],
+      typed: 'dở',
+      kind: 'localStorage',
+    })
+    expect(conflicts).toEqual([])
+    // Another version turned sync on meanwhile: no name goes off its list, so it is in the draft again.
+    expect(rebaseDraft(typed, saved, { ...current, sync: true }).draft.syncExclude.names).toEqual([
+      'indexedDB:khoá',
+      'localStorage:nháp:*',
+      'localStorage:token',
+      'localStorage:pin',
+    ])
+  })
+
+  it('keeps a name that another version took off when the owner is turning sync on', () => {
+    const saved = draftOf({ ...META, sync: false })
+    const current = { ...saved, syncExclude: { ...saved.syncExclude, names: ['indexedDB:khoá'] } }
+    expect(rebaseDraft({ ...saved, sync: true }, saved, current).draft.syncExclude.names).toEqual([
+      'indexedDB:khoá',
+      'localStorage:nháp:*',
+    ])
+    expect(rebaseDraft({ ...saved, title: 'x' }, saved, current).draft.syncExclude.names).toEqual(['indexedDB:khoá'])
+  })
+})
+
+describe('sameDraft', () => {
+  it('sees a name and a typed text, but not the order or the kind chosen for the next name', () => {
+    const saved = draftOf(META)
+    const change = (patch: Partial<MetaDraft['syncExclude']>) => ({
+      ...saved,
+      syncExclude: { ...saved.syncExclude, ...patch },
+    })
+    expect(sameDraft(change({ names: saved.syncExclude.names.toReversed(), kind: 'indexedDB' }), saved)).toBe(true)
+    expect(sameDraft(change({ names: [] }), saved)).toBe(false)
+    expect(sameDraft(change({ typed: 'p' }), saved)).toBe(false)
   })
 })
 

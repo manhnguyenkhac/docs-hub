@@ -6,17 +6,19 @@ import { copyFile, lstat, mkdir, open, readdir, readFile, stat, writeFile } from
 import path from 'node:path'
 import {
   COMMIT_SHA_PATTERN,
+  ENCODING_PREFIX_LENGTH,
   HUB_DIR,
   isReservedSiteName,
   isSecretSiteName,
   isUnsafeSiteSegment,
+  isUnsupportedEncoding,
   isValidSlug,
   PAGE_INFO_FILE,
   type PageInfo,
   type PageMeta,
   SYNC_SCRIPT_FILE,
 } from '@docs-hub/shared'
-import { ENCODING_PREFIX_LENGTH, injectSyncScript, isUnsupportedEncoding, syncScriptTag } from './html.ts'
+import { injectSyncScript, syncScriptTag } from './html.ts'
 import { notFoundPage } from './not-found.ts'
 
 export interface PrepareSiteOptions {

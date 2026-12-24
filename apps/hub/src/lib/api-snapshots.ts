@@ -6,7 +6,10 @@ import { ChecksumError, readPayload } from './api-backup'
 
 // The saved app data of a page (T5.3; contract in @docs-hub/shared snapshots.ts).
 
-const snapshotsPath = (slug: string) => `/api/pages/${encodeURIComponent(slug)}/snapshots`
+export const snapshotsPath = (slug: string) => `/api/pages/${encodeURIComponent(slug)}/snapshots`
+
+/** Of every mutation that puts a copy in use: a second one meanwhile would take back what the owner chose first. */
+export const copyChangeKey = (slug: string) => ['pages', slug, 'snapshots', 'change']
 
 export const snapshotsQuery = (slug: string) =>
   queryOptions({
@@ -20,12 +23,17 @@ export const snapshotsQuery = (slug: string) =>
  * tells whether the copy is in use now.
  */
 export async function reuseSnapshot(queryClient: QueryClient, slug: string, id: number): Promise<void> {
-  const { queryKey } = snapshotsQuery(slug)
   const saved = await sendChecked(
     async () => PageSnapshotsSchema.parse(await sendJson('POST', `${snapshotsPath(slug)}/${id}/use`)),
     () => readNow<PageSnapshots>(queryClient, snapshotsQuery(slug)),
     (list) => (list.snapshots.find((snapshot) => snapshot.current)?.id === id ? list : undefined),
   )
+  await showSnapshots(queryClient, slug, saved)
+}
+
+/** Puts the list after a change on screen. */
+export async function showSnapshots(queryClient: QueryClient, slug: string, saved: PageSnapshots): Promise<void> {
+  const { queryKey } = snapshotsQuery(slug)
   // An answer asked for before the change must not replace the list after it.
   await queryClient.cancelQueries({ queryKey })
   queryClient.setQueryData(queryKey, saved)

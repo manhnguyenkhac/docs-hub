@@ -25,6 +25,7 @@ export function RestoreDialog({
   slug,
   version,
   gone,
+  isApp,
   open,
   onClose,
   onRestored,
@@ -33,6 +34,8 @@ export function RestoreDialog({
   version: PageVersion
   /** The page was taken down, and stays so whatever is restored. */
   gone: boolean
+  /** The page may keep data in the browser. */
+  isApp: boolean
   open: boolean
   onClose: () => void
   onRestored: (commit: string, note: string | null) => void
@@ -151,6 +154,12 @@ export function RestoreDialog({
                 Một phiên bản mới được tạo với nội dung của bản này, gồm mọi file và cả thông tin mô tả. Các phiên bản
                 hiện có vẫn còn nguyên trong lịch sử.
               </p>
+              {isApp && (
+                <p>
+                  Đồng bộ dữ liệu cũng bật hoặc tắt theo bản này; danh sách dữ liệu chỉ nằm trên thiết bị không mất tên
+                  nào.
+                </p>
+              )}
               {gone ? (
                 <p>
                   Trang đang ở trạng thái Đã gỡ và vẫn như vậy sau khi khôi phục: chưa ai mở được cho tới khi bạn đặt

@@ -389,17 +389,17 @@ test('keeps a page that was taken down gone with either answer', async ({ page }
   await expect(page.getByText('Trang đã được gỡ', { exact: true })).toBeVisible()
 })
 
-test('warns before data sync is turned off, which the hub cannot undo', async ({ page }) => {
+test('says what stops before data sync is turned off', async ({ page }) => {
   await mockApi(page)
   await page.goto('/pages/cai-dat')
   await editButton(page).click()
-  await section(page).getByText('Nâng cao: file mở đầu tiên').click()
+  await section(page).getByText('Đồng bộ dữ liệu giữa các thiết bị').click()
   const sync = page.getByLabel('Đồng bộ dữ liệu trình duyệt')
-  const warning = section(page).getByText('Sau khi lưu, hub ngừng sao lưu và đồng bộ dữ liệu của trang này')
+  const warning = section(page).getByText('Sau khi lưu, hub ngừng đồng bộ dữ liệu của trang này')
   await expect(sync).toBeChecked()
   await expect(warning).toBeHidden()
   await sync.uncheck()
-  await expect(warning).toContainText('không bật lại được từ hub')
+  await expect(warning).toContainText('bản mới nhất vẫn có thể được sao lưu vào repo docs-hub-backup trong vài giờ tới')
   await sync.check()
   await expect(warning).toBeHidden()
 })
@@ -754,8 +754,8 @@ test('saves without a change when page.json has lost names of its list, and look
   await editButton(page).click()
   await saveButton(page).click()
   await expect(outcome(page)).toContainText('Đã lưu.')
-  // The hub writes the names back itself.
-  expect(state.saves).toEqual([{ meta: META, baseTree: BASE.tree }])
+  // With the names, so that page.json itself shows whether a save went through.
+  expect(state.saves).toEqual([{ meta: { ...META, syncExclude: { localStorage: ['pin'] } }, baseTree: BASE.tree }])
   await expect(paused).toHaveCount(0)
 })
 
